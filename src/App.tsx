@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FilePreviewModal } from './components/FilePreviewModal';
 import { Page2DndLists } from './components/Page2DndLists';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
-import { SegmentSummaryGrid } from './components/SegmentSummaryGrid';
+import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
 import { TopControlBar } from './components/TopControlBar';
 import {
   AUTO_PATH_DEFINITIONS,
   DEFAULT_PATHS,
   LOCAL_PATH_DEFINITIONS,
-  LOCAL_STORAGE_COLUMN_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
   PATH_DEFINITIONS,
+  SEGMENTS,
 } from './lib/defaultPaths';
 import type {
   AppPage,
   CallDetailsFilterConfig,
-  ColumnMappingRule,
   LoadDataResponse,
   PathKey,
   PathMap,
-  PreviewTarget,
   ProcessingQueueItem,
+  SegmentId,
   StagedMatchInfo,
 } from './types';
 
@@ -56,7 +54,7 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   };
 }
 
-const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB chunks stay safely under Cloud Run's 32 MB body cap
+const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
 
 function loadLocalPaths(): PathMap {
   try {
@@ -72,25 +70,6 @@ function loadLocalPaths(): PathMap {
 function saveLocalPaths(paths: PathMap): void {
   try {
     window.localStorage.setItem(LOCAL_STORAGE_PATHS_KEY, JSON.stringify(paths));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function loadLocalColumnMappings(): ColumnMappingRule[] {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_COLUMN_MAPPINGS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveLocalColumnMappings(mappings: ColumnMappingRule[]): void {
-  try {
-    window.localStorage.setItem(LOCAL_STORAGE_COLUMN_MAPPINGS_KEY, JSON.stringify(mappings));
   } catch {
     // Ignore storage quota errors
   }
@@ -155,7 +134,6 @@ function buildQueueFromMatches(
     return {
       key: def.key,
       fileName: isAuto ? `${def.label} (Google Sheet)` : stagedFile?.name || fallbackName,
-      fileTypeLabel: isAuto ? 'csv' : def.fileType.toLowerCase(),
       sizeLabel: isAuto
         ? 'Live CSV'
         : stagedFile
@@ -164,7 +142,7 @@ function buildQueueFromMatches(
       ruleBadge: isAuto
         ? 'Auto Google Sheet'
         : def.key === 'previous_month'
-        ? 'Sheet1 = Dialed | Sheet2 = Answered'
+        ? 'Sheet1 = Dial | Sheet2 = Answer'
         : undefined,
       status: 'queued',
       progressPct: 0,
@@ -176,9 +154,6 @@ function buildQueueFromMatches(
 
 export default function App() {
   const [paths, setPaths] = useState<PathMap>(() => loadLocalPaths());
-  const [columnMappings, setColumnMappings] = useState<ColumnMappingRule[]>(() =>
-    loadLocalColumnMappings()
-  );
   const [selectedFolderName, setSelectedFolderName] = useState<string>('');
   const [lastScannedFiles, setLastScannedFiles] = useState<
     Array<{ file: File; relPath: string; displayRelPath: string }>
@@ -186,7 +161,7 @@ export default function App() {
   const [stagedMatches, setStagedMatches] = useState<Partial<Record<PathKey, StagedMatchInfo>>>({});
   const [scanSummary, setScanSummary] = useState<string | null>(null);
 
-  // Sequential queue & smart process button state
+  // Unified sequential processing state
   const [queueItems, setQueueItems] = useState<ProcessingQueueItem[]>(() =>
     buildQueueFromMatches(loadLocalPaths(), {})
   );
@@ -195,19 +170,15 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const timerRef = useRef<number | null>(null);
 
-  // Page & Results, preview modal, drawer
+  // Tabs & modals
   const [activePage, setActivePage] = useState<AppPage>('loader');
   const [callDetailsFilters, setCallDetailsFilters] = useState<CallDetailsFilterConfig>(() =>
     createDefaultCallFilters()
   );
-  const [shuffleLeadLists, setShuffleLeadLists] = useState<boolean>(false);
   const [dataVersion, setDataVersion] = useState<number>(0);
-
-  const [loadResult, setLoadResult] = useState<LoadDataResponse | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
-  const [mappingVersion, setMappingVersion] = useState<number>(0);
+  const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
+  const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -218,38 +189,27 @@ export default function App() {
     };
   }, []);
 
-  // Sync config.json on mount (paths + columnMappings)
+  // Sync config.json on mount
   useEffect(() => {
     let cancelled = false;
     const syncConfig = async () => {
       try {
-        const hasLocalPaths = Boolean(window.localStorage.getItem(LOCAL_STORAGE_PATHS_KEY));
-        const hasLocalMappings = Boolean(
-          window.localStorage.getItem(LOCAL_STORAGE_COLUMN_MAPPINGS_KEY)
-        );
-        if (hasLocalPaths || hasLocalMappings) {
+        const hasLocal = Boolean(window.localStorage.getItem(LOCAL_STORAGE_PATHS_KEY));
+        if (hasLocal) {
           await fetch('/api/config', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              paths: loadLocalPaths(),
-              columnMappings: loadLocalColumnMappings(),
-            }),
+            body: JSON.stringify({ paths: loadLocalPaths() }),
           });
         } else {
           const res = await fetch('/api/config');
           if (res.ok) {
             const data = await res.json();
             if (!cancelled && data?.paths) {
-              const mergedPaths = { ...DEFAULT_PATHS, ...data.paths };
-              const serverMappings = Array.isArray(data.columnMappings)
-                ? data.columnMappings
-                : [];
-              setPaths(mergedPaths);
-              setColumnMappings(serverMappings);
-              saveLocalPaths(mergedPaths);
-              saveLocalColumnMappings(serverMappings);
-              setQueueItems(buildQueueFromMatches(mergedPaths, {}));
+              const merged = { ...DEFAULT_PATHS, ...data.paths };
+              setPaths(merged);
+              saveLocalPaths(merged);
+              setQueueItems(buildQueueFromMatches(merged, {}));
             }
           }
         }
@@ -263,7 +223,6 @@ export default function App() {
     };
   }, []);
 
-  // Fast recursive filename-only matching across main folder + all subfolders (<50ms)
   const applyFolderEntriesAgainstPaths = useCallback(
     (
       entries: Array<{ file: File; relPath: string; displayRelPath: string }>,
@@ -311,20 +270,9 @@ export default function App() {
         setSelectedFolderName(rootFolder);
       }
 
-      const subfolderCount = new Set(
-        entries
-          .map((e) => {
-            const parts = e.displayRelPath.split('/');
-            return parts.length > 2 ? parts.slice(0, -1).join('/') : '';
-          })
-          .filter(Boolean)
-      ).size;
-
       const totalMatched = Object.keys(nextMatches).length;
       setScanSummary(
-        `Scanned ${entries.length.toLocaleString()} files${
-          subfolderCount > 0 ? ` across ${subfolderCount} subfolders` : ''
-        } in ${scanMs}ms · ${totalMatched} of ${LOCAL_PATH_DEFINITIONS.length} local matched + 1 Auto Cloud`
+        `Scanned ${entries.length.toLocaleString()} files across folder & subfolders in ${scanMs}ms · ${totalMatched} of ${LOCAL_PATH_DEFINITIONS.length} local matched + 1 Auto`
       );
     },
     []
@@ -348,23 +296,17 @@ export default function App() {
     [applyFolderEntriesAgainstPaths, paths]
   );
 
-  const handleSaveSettings = async (
-    nextPaths: PathMap,
-    nextMappings: ColumnMappingRule[]
-  ) => {
-    setIsSavingSettings(true);
+  const handleSavePaths = async (nextPaths: PathMap) => {
+    setIsSavingPaths(true);
     setApiError(null);
     try {
       setPaths(nextPaths);
-      setColumnMappings(nextMappings);
       saveLocalPaths(nextPaths);
-      saveLocalColumnMappings(nextMappings);
-      setMappingVersion((v) => v + 1);
 
       await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: nextPaths, columnMappings: nextMappings }),
+        body: JSON.stringify({ paths: nextPaths }),
       });
 
       if (lastScannedFiles.length > 0) {
@@ -377,22 +319,19 @@ export default function App() {
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
-      setIsSavingSettings(false);
+      setIsSavingPaths(false);
     }
   };
 
   const handleResetDefaults = async () => {
     const defaults = { ...DEFAULT_PATHS };
     setPaths(defaults);
-    setColumnMappings([]);
     saveLocalPaths(defaults);
-    saveLocalColumnMappings([]);
-    setMappingVersion((v) => v + 1);
     try {
       await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: defaults, columnMappings: [] }),
+        body: JSON.stringify({ paths: defaults }),
       });
     } catch {
       // Non-blocking
@@ -439,12 +378,9 @@ export default function App() {
         body: JSON.stringify({ paths, selectedKeys: keysToProcess }),
       });
 
-      let latestData: LoadDataResponse | null = null;
-
       for (let i = 0; i < initialQueue.length; i++) {
         const item = initialQueue[i];
         const stagedFile = stagedMatches[item.key]?.file;
-        const fileStart = performance.now();
 
         updateQueueItem(item.key, {
           status: 'active',
@@ -453,6 +389,8 @@ export default function App() {
         });
 
         try {
+          let latestData: LoadDataResponse;
+
           if (stagedFile) {
             const totalChunks = item.totalSteps;
             const uploadId = `${item.key}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -516,27 +454,21 @@ export default function App() {
             latestData = (await res.json()) as LoadDataResponse;
           }
 
-          if (latestData) {
-            setLoadResult(latestData);
-            const fileRes = latestData.files[item.key];
-            const durMs = Math.round(performance.now() - fileStart);
-            if (fileRes?.status === 'success') {
-              updateQueueItem(item.key, {
-                status: 'done',
-                progressPct: 100,
-                completedSteps: item.totalSteps,
-                rowCount: fileRes.rowCount,
-                durationMs: durMs,
-              });
-            } else {
-              updateQueueItem(item.key, {
-                status: 'error',
-                progressPct: 100,
-                completedSteps: item.totalSteps,
-                durationMs: durMs,
-                error: fileRes?.error || 'Failed to read source',
-              });
-            }
+          const fileRes = latestData.files[item.key];
+          if (fileRes?.status === 'success') {
+            updateQueueItem(item.key, {
+              status: 'done',
+              progressPct: 100,
+              completedSteps: item.totalSteps,
+              rowCount: fileRes.rowCount,
+            });
+          } else {
+            updateQueueItem(item.key, {
+              status: 'error',
+              progressPct: 100,
+              completedSteps: item.totalSteps,
+              error: fileRes?.error || 'Failed to read source',
+            });
           }
         } catch (fileErr) {
           const msg =
@@ -545,7 +477,6 @@ export default function App() {
             status: 'error',
             progressPct: 100,
             completedSteps: item.totalSteps,
-            durationMs: Math.round(performance.now() - fileStart),
             error: msg,
           });
         }
@@ -573,7 +504,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Controls & Page Switcher */}
       <TopControlBar
         activePage={activePage}
         onChangePage={setActivePage}
@@ -588,7 +518,7 @@ export default function App() {
         onOpenSettings={() => setIsDrawerOpen(true)}
       />
 
-      <main className="mx-auto max-w-[1440px] px-6 py-6 space-y-6">
+      <main className="mx-auto max-w-[1440px] px-6 py-6 space-y-5">
         {apiError && (
           <div
             role="alert"
@@ -600,74 +530,71 @@ export default function App() {
 
         {activePage === 'loader' ? (
           <>
-            {/* Main Sequential Processing Table (One File at a Time) */}
+            {/* Top Segment Count Strip (Click any segment to view/edit paths in popup) */}
+            <section
+              aria-label="Segment Path Counts"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {SEGMENTS.map((seg) => {
+                const segDefs = PATH_DEFINITIONS.filter((d) => d.segment === seg.id);
+                const segMatched = segDefs.filter(
+                  (d) => d.fileType === 'GOOGLE SHEET - AUTO' || Boolean(stagedMatches[d.key])
+                ).length;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    onClick={() => setActiveSegmentModal(seg.id)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50/40 whitespace-nowrap"
+                  >
+                    <span>{seg.shortLabel}</span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {segDefs.length}
+                    </span>
+                    {segMatched > 0 && (
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
+                        {segMatched} ready
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </section>
+
+            {/* Unified Fast Sequential Processing Table */}
             <SequentialProcessTable
               items={queueItems}
-              columnMappings={columnMappings}
               isProcessing={isProcessing}
               isCompletedForSelection={isCompletedForSelection}
               elapsedMs={elapsedMs}
-              onPreviewFile={(key, fileName) => {
-                const def = PATH_DEFINITIONS.find((d) => d.key === key);
-                if (def) {
-                  setPreviewTarget({
-                    title: fileName,
-                    segment: def.segment,
-                    sourceKey: key,
-                  });
-                }
-              }}
-            />
-
-            {/* Segment-Wise File Preview & Count Section */}
-            <SegmentSummaryGrid
-              stagedMatches={stagedMatches}
-              loadResult={loadResult}
-              columnMappings={columnMappings}
-              onPreviewSegment={(segment, title) =>
-                setPreviewTarget({
-                  title,
-                  segment,
-                  sourceKey: 'all',
-                })
-              }
-              onPreviewFile={(segment, key, title) =>
-                setPreviewTarget({
-                  title,
-                  segment,
-                  sourceKey: key,
-                })
-              }
             />
           </>
         ) : (
           <Page2DndLists
             filters={callDetailsFilters}
             onChangeFilters={setCallDetailsFilters}
-            shuffleLeadLists={shuffleLeadLists}
-            onToggleShuffle={() => setShuffleLeadLists((s) => !s)}
             dataVersion={dataVersion}
           />
         )}
       </main>
 
-      {/* Individual File / Segment Preview Modal (always shows mapped new columns) */}
-      <FilePreviewModal
-        target={previewTarget}
-        apiBaseUrl=""
-        loadResult={loadResult}
-        mappingVersion={mappingVersion}
-        onClose={() => setPreviewTarget(null)}
+      {/* Per-Segment Popup Modal for quick viewing/editing */}
+      <SegmentPathsModal
+        segmentId={activeSegmentModal}
+        paths={paths}
+        isSaving={isSavingPaths}
+        onClose={() => setActiveSegmentModal(null)}
+        onSavePaths={handleSavePaths}
       />
 
-      {/* 4. Simple Three-Dot (⋮) Drawer: Path Inputs + New Column Mapping */}
+      {/* Full Path Settings Drawer */}
       <PathConfigDrawer
         isOpen={isDrawerOpen}
         paths={paths}
-        columnMappings={columnMappings}
-        isSaving={isSavingSettings}
+        isSaving={isSavingPaths}
         onClose={() => setIsDrawerOpen(false)}
-        onSaveSettings={handleSaveSettings}
+        onSavePaths={handleSavePaths}
         onResetDefaults={handleResetDefaults}
       />
     </div>

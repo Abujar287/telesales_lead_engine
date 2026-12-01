@@ -5,16 +5,10 @@ import type { MsisdnListId, MsisdnPreviewResponse } from '../types';
 interface MsisdnViewModalProps {
   listId: MsisdnListId | null;
   title: string;
-  shuffled: boolean;
   onClose: () => void;
 }
 
-export function MsisdnViewModal({
-  listId,
-  title,
-  shuffled,
-  onClose,
-}: MsisdnViewModalProps) {
+export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps) {
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [page, setPage] = useState<number>(1);
@@ -57,7 +51,6 @@ export function MsisdnViewModal({
         const params = new URLSearchParams({
           listId,
           search: debouncedSearch,
-          shuffled: String(shuffled),
           page: String(page),
           pageSize: String(pageSize),
         });
@@ -74,14 +67,14 @@ export function MsisdnViewModal({
     return () => {
       cancelled = true;
     };
-  }, [listId, debouncedSearch, shuffled, page, pageSize]);
+  }, [listId, debouncedSearch, page, pageSize]);
 
   if (!listId) return null;
 
   const handleCopyAll = async () => {
     try {
       const res = await fetch(
-        `/api/msisdn-list/export?listId=${encodeURIComponent(listId)}&shuffled=${String(shuffled)}&format=txt`
+        `/api/msisdn-list/export?listId=${encodeURIComponent(listId)}&format=txt`
       );
       if (!res.ok) return;
       const text = await res.text();
@@ -89,7 +82,7 @@ export function MsisdnViewModal({
       setCopiedAll(true);
       window.setTimeout(() => setCopiedAll(false), 1800);
     } catch {
-      // Clipboard blocked fallback ignored
+      // Clipboard blocked
     }
   };
 
@@ -107,29 +100,26 @@ export function MsisdnViewModal({
       />
 
       <div className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
-        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="min-w-0">
             <h2 id="msisdn-modal-title" className="text-sm font-bold text-slate-900 truncate">
-              {title}
+              {listId}
             </h2>
             <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-              {listId} · {data ? `${data.totalCount.toLocaleString()} unique 11-digit MSISDNs` : 'Loading...'}
-              {shuffled ? ' · Shuffled' : ''}
+              {title} · {data ? `${data.totalCount.toLocaleString()} MSISDNs` : 'Loading...'}
             </p>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close MSISDN Preview"
+            aria-label="Close Preview"
             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Search & Copy/Export Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-slate-50/70 px-5 py-2.5">
           <div className="relative flex-1 min-w-[180px]">
             <Search
@@ -140,8 +130,8 @@ export function MsisdnViewModal({
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Filter MSISDN (e.g. 017...)"
-              aria-label="Filter MSISDN"
+              placeholder="Search MSISDN..."
+              aria-label="Search MSISDN"
               className="w-full rounded-md border border-slate-200 bg-white py-1 pl-8 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
@@ -161,18 +151,18 @@ export function MsisdnViewModal({
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  <span>Copy All</span>
+                  <span>Copy</span>
                 </>
               )}
             </button>
 
             <a
-              href={`/api/msisdn-list/export?listId=${encodeURIComponent(listId)}&shuffled=${String(shuffled)}&format=csv`}
+              href={`/api/msisdn-list/export?listId=${encodeURIComponent(listId)}&format=csv`}
               download={`${listId}.csv`}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-              <span>CSV</span>
+              <span>Download CSV</span>
             </a>
 
             <select
@@ -191,7 +181,6 @@ export function MsisdnViewModal({
           </div>
         </div>
 
-        {/* MSISDN List Body */}
         <div className="flex-1 overflow-auto">
           {isLoading && !data ? (
             <div className="p-8 text-center text-xs text-slate-500">Loading MSISDNs...</div>
@@ -200,7 +189,7 @@ export function MsisdnViewModal({
               <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500">
                 <tr>
                   <th className="py-2 pl-5 pr-3 font-mono w-16">#</th>
-                  <th className="py-2 px-3 font-semibold">Normalized 11-Digit MSISDN</th>
+                  <th className="py-2 px-3 font-semibold">MSISDN</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -221,12 +210,11 @@ export function MsisdnViewModal({
             </table>
           ) : (
             <div className="p-10 text-center text-xs text-slate-500">
-              No MSISDNs available in this list yet. Load data on Page 1 first.
+              No MSISDNs loaded in this list yet.
             </div>
           )}
         </div>
 
-        {/* Pagination Footer */}
         {data && data.items.length > 0 && (
           <div className="flex items-center justify-between border-t border-slate-200 bg-white px-5 py-2.5 text-xs text-slate-600 tabular-nums">
             <span>

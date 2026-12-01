@@ -8,7 +8,6 @@ import { createServer as createViteServer } from 'vite';
 import { DEFAULT_PATHS, PATH_DEFINITIONS } from './src/lib/defaultPaths.ts';
 import type {
   CallDetailsFilterConfig,
-  ColumnMappingRule,
   DashboardSummary,
   FileLoadResult,
   LoadDataResponse,
@@ -35,7 +34,6 @@ interface CachedSourceDataset {
 
 let cachedDatasets: Partial<Record<PathKey, CachedSourceDataset>> = {};
 let lastFileResults: Partial<Record<PathKey, FileLoadResult>> = {};
-let cachedColumnMappings: ColumnMappingRule[] = [];
 const uploadedFileOverrides: Partial<
   Record<PathKey, { buffer: Buffer; fileName: string; pathAtUpload: string }>
 > = {};
@@ -54,92 +52,26 @@ function sanitizePaths(input: unknown): PathMap {
   return merged;
 }
 
-const VALID_PATH_KEYS = new Set<string>(PATH_DEFINITIONS.map((d) => d.key));
-
-function sanitizeColumnMappings(input: unknown): ColumnMappingRule[] {
-  if (!Array.isArray(input)) return [];
-  const clean: ColumnMappingRule[] = [];
-  for (const item of input) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
-    const targetKey = typeof rec.targetKey === 'string' ? rec.targetKey.trim() : '';
-    const columnName = typeof rec.columnName === 'string' ? rec.columnName.trim() : '';
-    const expression = typeof rec.expression === 'string' ? rec.expression : '';
-    const id =
-      typeof rec.id === 'string' && rec.id.trim()
-        ? rec.id.trim()
-        : `${targetKey}_${columnName}_${clean.length}`;
-    if (VALID_PATH_KEYS.has(targetKey) && columnName) {
-      clean.push({
-        id,
-        targetKey: targetKey as PathKey,
-        columnName,
-        expression,
-      });
-    }
-  }
-  return clean;
-}
-
-async function readFullConfig(): Promise<{
-  paths: PathMap;
-  columnMappings: ColumnMappingRule[];
-}> {
+async function readConfigFile(): Promise<PathMap> {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const raw = await fs.promises.readFile(CONFIG_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
-        const paths = sanitizePaths(parsed.paths);
-        const columnMappings = sanitizeColumnMappings(parsed.columnMappings);
-        cachedColumnMappings = columnMappings;
-        return { paths, columnMappings };
+        return sanitizePaths(parsed.paths);
       }
-      const paths = sanitizePaths(parsed);
-      return { paths, columnMappings: cachedColumnMappings };
+      return sanitizePaths(parsed);
     }
   } catch {
     // Fallback to defaults if config.json is unreadable or malformed
   }
-  const defaults = { paths: { ...DEFAULT_PATHS }, columnMappings: [] as ColumnMappingRule[] };
-  await writeFullConfig(defaults.paths, defaults.columnMappings);
+  const defaults = { ...DEFAULT_PATHS };
+  await writeConfigFile(defaults);
   return defaults;
 }
 
-async function readConfigFile(): Promise<PathMap> {
-  const cfg = await readFullConfig();
-  return cfg.paths;
-}
-
-async function writeFullConfig(
-  paths: PathMap,
-  columnMappings: ColumnMappingRule[]
-): Promise<void> {
-  cachedColumnMappings = columnMappings;
-  await fs.promises.writeFile(
-    CONFIG_FILE,
-    JSON.stringify({ paths, columnMappings }, null, 2),
-    'utf-8'
-  );
-}
-
 async function writeConfigFile(paths: PathMap): Promise<void> {
-  await writeFullConfig(paths, cachedColumnMappings);
-}
-
-function evaluateColumnExpression(
-  expression: string,
-  row: Record<string, string>,
-  sourceKey: PathKey,
-  segment: SegmentId
-): string {
-  if (!expression.includes('{')) return expression;
-  return expression.replace(/\{([^}]+)\}/g, (_match, token: string) => {
-    const key = token.trim();
-    if (key === '_source_file' || key === '_file_key') return sourceKey;
-    if (key === '_segment') return segment;
-    return row[key] ?? '';
-  });
+  await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(paths, null, 2), 'utf-8');
 }
 
 function detectDelimiter(sampleText: string): string {
@@ -674,32 +606,20 @@ function extractUniqueMsisdns(ds: CachedSourceDataset | undefined): string[] {
   return Array.from(seen);
 }
 
-function shuffleArray<T>(input: T[]): T[] {
-  const copy = [...input];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = copy[i];
-    copy[i] = copy[j];
-    copy[j] = tmp;
-  }
-  return copy;
-}
-
 let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
-let cachedShuffledLists: Partial<Record<MsisdnListId, string[]>> = {};
 
 const DND_EXCLUDE_SPECS: Array<{
   id: MsisdnListId;
   sourceKey: PathKey;
   sourceLabel: string;
 }> = [
-  { id: 'recent_ordered_customer_msisdn', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
-  { id: 'metabase_dnd_msisdn', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
-  { id: 'kam_tagged_msisdn', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
-  { id: 'manual_exclude_xlsx_msisdn', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
-  { id: 'manual_exclude_gsheet_msisdn', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
-  { id: 'partner_ordered_msisdn', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
-  { id: 'out_of_area_msisdn', sourceKey: 'out_of_area', sourceLabel: 'Out Of Area & S Manager Customer.xlsx' },
+  { id: 'recent_ordered_customer', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
+  { id: 'metabase_dnd', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
+  { id: 'kam', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
+  { id: 'manual_exclude_xlsx', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
+  { id: 'manual_exclude_gsheet', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
+  { id: 'partner_ordered', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
+  { id: 'out_of_area', sourceKey: 'out_of_area', sourceLabel: 'Out Of Area & S Manager Customer.xlsx' },
 ];
 
 const LEAD_SOURCE_SPECS: Array<{
@@ -707,13 +627,13 @@ const LEAD_SOURCE_SPECS: Array<{
   sourceKey: PathKey;
   sourceLabel: string;
 }> = [
-  { id: 'main_cohort_msisdn', sourceKey: 'main_cohort', sourceLabel: 'Main Cohort.xlsx' },
-  { id: 'new_reg_msisdn', sourceKey: 'new_reg', sourceLabel: 'new_reg.xlsx' },
-  { id: 'internal_cold_msisdn', sourceKey: 'internal_cold_raw', sourceLabel: 'Internal Cold Call Raw.xlsx' },
-  { id: 'external_cold_msisdn', sourceKey: 'external_cold_main_raw', sourceLabel: 'All City Cold.csv' },
-  { id: 'plus_45_msisdn', sourceKey: 'plus_45', sourceLabel: 'plus_45.csv' },
-  { id: 'ib_call_msisdn', sourceKey: 'ib_call', sourceLabel: 'ib_called_non_ordered_lead.csv' },
-  { id: 'info_call_msisdn', sourceKey: 'info_call', sourceLabel: 'info_calls.xlsx' },
+  { id: 'main_cohort', sourceKey: 'main_cohort', sourceLabel: 'Main Cohort.xlsx' },
+  { id: 'new_reg', sourceKey: 'new_reg', sourceLabel: 'new_reg.xlsx' },
+  { id: 'internal_cold', sourceKey: 'internal_cold_raw', sourceLabel: 'Internal Cold Call Raw.xlsx' },
+  { id: 'external_cold', sourceKey: 'external_cold_main_raw', sourceLabel: 'All City Cold.csv' },
+  { id: 'plus_45', sourceKey: 'plus_45', sourceLabel: 'plus_45.csv' },
+  { id: 'ib_call', sourceKey: 'ib_call', sourceLabel: 'ib_called_non_ordered_lead.csv' },
+  { id: 'info_call', sourceKey: 'info_call', sourceLabel: 'info_calls.xlsx' },
 ];
 
 function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnListsResponse {
@@ -726,12 +646,9 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
     nextLists[spec.id] = list;
     dndLists.push({
       id: spec.id,
-      group: 'dnd_exclude',
-      sourceKey: spec.sourceKey,
+      group: 'dnd',
       sourceLabel: spec.sourceLabel,
-      sourceBadge: 'Exclude File',
-      uniqueCount: list.length,
-      rawRowCount: ds?.rows.length ?? 0,
+      rowCount: list.length,
       isLoaded: Boolean(ds),
     });
   }
@@ -745,9 +662,6 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
   const retDialSet = new Set<string>();
   const retAnsSet = new Set<string>();
 
-  let dialRawCount = 0;
-  let ansRawCount = 0;
-
   if (prevDs && phoneCol) {
     for (const row of prevDs.rows) {
       const msisdn = normalizeMsisdn11(row[phoneCol] || '');
@@ -756,7 +670,6 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
       const rowDateIso = dateCol ? parseCellDateToIso(row[dateCol] || '') : null;
 
       if (status === 'Dialed') {
-        dialRawCount++;
         const inAcq =
           !dateCol ||
           !rowDateIso ||
@@ -775,7 +688,6 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
           retDialSet.add(msisdn);
         }
       } else if (status === 'Answered') {
-        ansRawCount++;
         const inAcq =
           !dateCol ||
           !rowDateIso ||
@@ -797,107 +709,50 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
     }
   }
 
-  nextLists.acquisition_dial_dnd = Array.from(acqDialSet);
-  nextLists.acquisition_ans_dnd = Array.from(acqAnsSet);
-  nextLists.retention_dial_dnd = Array.from(retDialSet);
-  nextLists.retention_ans_dnd = Array.from(retAnsSet);
+  nextLists.acquisition_dial = Array.from(acqDialSet);
+  nextLists.acquisition_ans = Array.from(acqAnsSet);
+  nextLists.retention_dial = Array.from(retDialSet);
+  nextLists.retention_ans = Array.from(retAnsSet);
 
-  const callSpecs: Array<{
-    id: MsisdnListId;
-    label: string;
-    detail: string;
-    rawCount: number;
-  }> = [
-    {
-      id: 'acquisition_dial_dnd',
-      label: 'Sheet1 (Dial) · Acquisition',
-      detail: `${filters.acquisition.dial.days}d (${filters.acquisition.dial.startDate} to ${filters.acquisition.dial.endDate})`,
-      rawCount: dialRawCount,
-    },
-    {
-      id: 'acquisition_ans_dnd',
-      label: 'Sheet2 (Answer) · Acquisition',
-      detail: `${filters.acquisition.answer.days}d (${filters.acquisition.answer.startDate} to ${filters.acquisition.answer.endDate})`,
-      rawCount: ansRawCount,
-    },
-    {
-      id: 'retention_dial_dnd',
-      label: 'Sheet1 (Dial) · Retention',
-      detail: `${filters.retention.dial.days}d (${filters.retention.dial.startDate} to ${filters.retention.dial.endDate})`,
-      rawCount: dialRawCount,
-    },
-    {
-      id: 'retention_ans_dnd',
-      label: 'Sheet2 (Answer) · Retention',
-      detail: `${filters.retention.answer.days}d (${filters.retention.answer.startDate} to ${filters.retention.answer.endDate})`,
-      rawCount: ansRawCount,
-    },
+  const callSpecs: Array<{ id: MsisdnListId; label: string }> = [
+    { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.dial.days}d)` },
+    { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.answer.days}d)` },
+    { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.dial.days}d)` },
+    { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.answer.days}d)` },
   ];
 
   for (const cs of callSpecs) {
     const arr = nextLists[cs.id] ?? [];
     dndLists.push({
       id: cs.id,
-      group: 'dnd_call',
-      sourceKey: 'previous_month',
+      group: 'dnd',
       sourceLabel: cs.label,
-      sourceBadge: 'Call Filter',
-      uniqueCount: arr.length,
-      rawRowCount: cs.rawCount,
+      rowCount: arr.length,
       isLoaded: Boolean(prevDs),
-      ruleDetail: cs.detail,
     });
   }
 
-  const leadLists: MsisdnListSummary[] = [];
-  const combinedPoolSet = new Set<string>();
-  let totalRawLeadRows = 0;
-
+  const readyMsisdnLists: MsisdnListSummary[] = [];
   for (const spec of LEAD_SOURCE_SPECS) {
     const ds = cachedDatasets[spec.sourceKey];
     const list = extractUniqueMsisdns(ds);
     nextLists[spec.id] = list;
-    for (const num of list) {
-      combinedPoolSet.add(num);
-    }
-    const rawCount = ds?.rows.length ?? 0;
-    totalRawLeadRows += rawCount;
-    leadLists.push({
+    readyMsisdnLists.push({
       id: spec.id,
-      group: 'lead_source',
-      sourceKey: spec.sourceKey,
+      group: 'ready_msisdn',
       sourceLabel: spec.sourceLabel,
-      sourceBadge: 'Lead Source',
-      uniqueCount: list.length,
-      rawRowCount: rawCount,
+      rowCount: list.length,
       isLoaded: Boolean(ds),
     });
   }
 
-  const combinedArr = Array.from(combinedPoolSet);
-  nextLists.combined_lead_pool = combinedArr;
-
   cachedMsisdnLists = nextLists;
-  cachedShuffledLists = {};
 
   return {
     dndLists,
-    leadLists,
-    combinedLeadPool: {
-      id: 'combined_lead_pool',
-      group: 'lead_pool',
-      sourceLabel: 'Combined Lead Pool (All 7 Sources)',
-      sourceBadge: 'Combined Pool',
-      uniqueCount: combinedArr.length,
-      rawRowCount: totalRawLeadRows,
-      isLoaded: leadLists.some((l) => l.isLoaded),
-    },
-    callDetailsStats: {
-      loaded: Boolean(prevDs),
-      totalRows: prevDs?.rows.length ?? 0,
-      detectedDateColumn: dateCol,
-      detectedPhoneColumn: phoneCol,
-    },
+    readyMsisdnLists,
+    callDetailsLoaded: Boolean(prevDs),
+    callDetailsRows: prevDs?.rows.length ?? 0,
     computedAt: new Date().toISOString(),
   };
 }
@@ -1003,20 +858,15 @@ async function startServer() {
   });
 
   app.get('/api/config', async (_req, res) => {
-    const cfg = await readFullConfig();
-    res.json(cfg);
+    const paths = await readConfigFile();
+    res.json({ paths });
   });
 
   app.post('/api/config', async (req, res) => {
-    const existing = await readFullConfig();
-    const incomingPaths = req.body?.paths ?? (req.body?.columnMappings ? existing.paths : req.body);
+    const incomingPaths = req.body?.paths ?? req.body;
     const sanitizedPaths = sanitizePaths(incomingPaths);
-    const sanitizedMappings =
-      'columnMappings' in (req.body || {})
-        ? sanitizeColumnMappings(req.body.columnMappings)
-        : existing.columnMappings;
-    await writeFullConfig(sanitizedPaths, sanitizedMappings);
-    res.json({ paths: sanitizedPaths, columnMappings: sanitizedMappings });
+    await writeConfigFile(sanitizedPaths);
+    res.json({ paths: sanitizedPaths });
   });
 
   const pendingChunks = new Map<string, { chunks: Buffer[]; totalChunks: number; createdAt: number }>();
@@ -1033,7 +883,6 @@ async function startServer() {
     cachedDatasets = {};
     lastFileResults = {};
     cachedMsisdnLists = {};
-    cachedShuffledLists = {};
     pendingChunks.clear();
     for (const def of PATH_DEFINITIONS) {
       if (!selectedSet.has(def.key)) {
@@ -1265,7 +1114,7 @@ async function startServer() {
     res.json(payload);
   });
 
-  app.get('/api/preview', async (req, res) => {
+  app.get('/api/preview', (req, res) => {
     const segment = (req.query.segment as SegmentId) || 'retention_raw';
     const sourceKey = (req.query.sourceKey as string) || 'all';
     const callStatus = (req.query.callStatus as 'all' | 'Dialed' | 'Answered') || 'all';
@@ -1273,16 +1122,11 @@ async function startServer() {
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize) || 50));
 
-    if (cachedColumnMappings.length === 0) {
-      await readFullConfig();
-    }
-
     const segmentDefs = PATH_DEFINITIONS.filter((d) => d.segment === segment);
     const activeDefs =
       sourceKey === 'all' ? segmentDefs : segmentDefs.filter((d) => d.key === sourceKey);
 
     const colSet = new Set<string>();
-    const mappedColSet = new Set<string>();
     const includeSourceColumn = sourceKey === 'all' && activeDefs.length > 1;
     if (includeSourceColumn) {
       colSet.add('_source_file');
@@ -1296,28 +1140,8 @@ async function startServer() {
       for (const col of ds.columns) {
         colSet.add(col);
       }
-      const rulesForSource = cachedColumnMappings.filter((r) => r.targetKey === def.key);
-      for (const rule of rulesForSource) {
-        colSet.add(rule.columnName);
-        mappedColSet.add(rule.columnName);
-      }
-
       for (const row of ds.rows) {
-        let enriched: Record<string, string> = includeSourceColumn
-          ? { _source_file: def.key, ...row }
-          : row;
-        if (rulesForSource.length > 0) {
-          enriched = { ...enriched };
-          for (const rule of rulesForSource) {
-            enriched[rule.columnName] = evaluateColumnExpression(
-              rule.expression,
-              enriched,
-              def.key,
-              def.segment
-            );
-          }
-        }
-        combinedRows.push(enriched);
+        combinedRows.push(includeSourceColumn ? { _source_file: def.key, ...row } : row);
       }
     }
 
@@ -1350,7 +1174,6 @@ async function startServer() {
       filteredRows,
       totalPages,
       columns: Array.from(colSet),
-      mappedColumns: Array.from(mappedColSet),
       rows: pagedRows,
     };
 
@@ -1380,20 +1203,12 @@ async function startServer() {
   });
 
   app.get('/api/msisdn-list/preview', (req, res) => {
-    const listId = (req.query.listId as MsisdnListId) || 'main_cohort_msisdn';
+    const listId = (req.query.listId as MsisdnListId) || 'main_cohort';
     const search = ((req.query.search as string) || '').trim();
-    const shuffled = req.query.shuffled === 'true';
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize) || 50));
 
-    let sourceArr = cachedMsisdnLists[listId] ?? [];
-    if (shuffled && sourceArr.length > 0) {
-      if (!cachedShuffledLists[listId]) {
-        cachedShuffledLists[listId] = shuffleArray(sourceArr);
-      }
-      sourceArr = cachedShuffledLists[listId] ?? sourceArr;
-    }
-
+    const sourceArr = cachedMsisdnLists[listId] ?? [];
     const totalCount = sourceArr.length;
     const filtered = search
       ? sourceArr.filter((num) => num.includes(search))
@@ -1410,25 +1225,15 @@ async function startServer() {
       totalCount,
       filteredCount,
       totalPages,
-      shuffled,
       items: filtered.slice(startIdx, startIdx + pageSize),
     };
     res.json(response);
   });
 
   app.get('/api/msisdn-list/export', (req, res) => {
-    const listId = (req.query.listId as MsisdnListId) || 'main_cohort_msisdn';
-    const shuffled = req.query.shuffled === 'true';
-    const reshuffle = req.query.reshuffle === 'true';
+    const listId = (req.query.listId as MsisdnListId) || 'main_cohort';
     const format = ((req.query.format as string) || 'json').toLowerCase();
-
-    let sourceArr = cachedMsisdnLists[listId] ?? [];
-    if (shuffled && sourceArr.length > 0) {
-      if (reshuffle || !cachedShuffledLists[listId]) {
-        cachedShuffledLists[listId] = shuffleArray(sourceArr);
-      }
-      sourceArr = cachedShuffledLists[listId] ?? sourceArr;
-    }
+    const sourceArr = cachedMsisdnLists[listId] ?? [];
 
     if (format === 'txt') {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');

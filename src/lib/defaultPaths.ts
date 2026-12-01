@@ -29,8 +29,8 @@ export const SEGMENTS: SegmentDefinition[] = [
     id: 'previous_month',
     order: 4,
     title: 'Segment 4: Telesales Called Customers File',
-    shortLabel: 'Prev Month',
-    tabLabel: 'Previous Month (Dialed / Answered)',
+    shortLabel: 'Called Customers',
+    tabLabel: 'Previous Month (Dial / Answer)',
     description: '1 Local File',
   },
   {

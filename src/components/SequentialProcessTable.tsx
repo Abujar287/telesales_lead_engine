@@ -1,22 +1,18 @@
-import { AlertCircle, CheckCircle2, Eye, Loader2 } from 'lucide-react';
-import type { ColumnMappingRule, PathKey, ProcessingQueueItem } from '../types';
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import type { ProcessingQueueItem } from '../types';
 
 interface SequentialProcessTableProps {
   items: ProcessingQueueItem[];
-  columnMappings: ColumnMappingRule[];
   isProcessing: boolean;
   isCompletedForSelection: boolean;
   elapsedMs: number;
-  onPreviewFile: (key: PathKey, fileName: string) => void;
 }
 
 export function SequentialProcessTable({
   items,
-  columnMappings,
   isProcessing,
   isCompletedForSelection,
   elapsedMs,
-  onPreviewFile,
 }: SequentialProcessTableProps) {
   const totalCount = items.length;
   const completedCount = items.filter(
@@ -30,25 +26,19 @@ export function SequentialProcessTable({
       ? Math.round(items.reduce((sum, item) => sum + item.progressPct, 0) / totalCount)
       : 0;
 
-  const elapsedSec = elapsedMs / 1000;
-  let timeStatusText = 'Ready';
-  if (isProcessing) {
-    if (overallPct >= 8 && overallPct < 100) {
-      const estRemaining = (elapsedSec * (100 - overallPct)) / overallPct;
-      timeStatusText = `${elapsedSec.toFixed(1)}s · Est. ${estRemaining.toFixed(1)}s`;
-    } else {
-      timeStatusText = `${elapsedSec.toFixed(1)}s`;
-    }
-  } else if (isCompletedForSelection || completedCount > 0) {
-    timeStatusText = `Done in ${elapsedSec.toFixed(1)}s`;
-  }
+  const elapsedSec = (elapsedMs / 1000).toFixed(1);
+  const timeText = isProcessing
+    ? `${elapsedSec}s`
+    : isCompletedForSelection || completedCount > 0
+    ? `Done in ${elapsedSec}s`
+    : 'Ready';
 
   return (
     <section
-      aria-label="Sequential File Processing"
+      aria-label="Unified Sequential Processing"
       className="overflow-hidden rounded-lg border border-slate-200 bg-white"
     >
-      {/* Compact Header with Live Timing & Overall Progress */}
+      {/* Compact Progress Header */}
       <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -62,10 +52,10 @@ export function SequentialProcessTable({
             <h2 className="text-xs font-bold text-slate-900 truncate">
               {activeItem
                 ? `Processing: ${activeItem.fileName}`
-                : 'Sequential File Processing'}
+                : 'Unified Processing Queue (Google Sheet + XLSX + CSV)'}
             </h2>
             <span className="font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-              ({completedCount}/{totalCount} files)
+              ({completedCount}/{totalCount})
             </span>
           </div>
 
@@ -83,7 +73,7 @@ export function SequentialProcessTable({
                   : 'text-slate-500'
               }
             >
-              {timeStatusText}
+              {timeText}
             </span>
           </div>
         </div>
@@ -108,20 +98,15 @@ export function SequentialProcessTable({
         </div>
       </div>
 
-      {/* Exact 6-Column Sequential Queue Table */}
+      {/* Exact 3-Column Table: File Name | Size | Progress & Ratio */}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-white text-[11px] text-slate-500">
               <th className="py-2.5 pl-5 pr-3 font-semibold">File Name</th>
-              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-24">Type</th>
-              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Row Count</th>
-              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Size</th>
-              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-64">
-                Process Bar & Ratio
-              </th>
-              <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-24">
-                Preview
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-32">Size</th>
+              <th className="py-2.5 pl-3 pr-5 font-semibold whitespace-nowrap w-72">
+                Progress & Ratio
               </th>
             </tr>
           </thead>
@@ -130,7 +115,6 @@ export function SequentialProcessTable({
               const isDone = item.status === 'done';
               const isError = item.status === 'error';
               const isActive = item.status === 'active';
-              const mappedCount = columnMappings.filter((m) => m.targetKey === item.key).length;
 
               return (
                 <tr
@@ -141,11 +125,6 @@ export function SequentialProcessTable({
                   <td className="py-2.5 pl-5 pr-3 align-middle">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-slate-900">{item.fileName}</span>
-                      {mappedCount > 0 && (
-                        <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700">
-                          +{mappedCount} {mappedCount === 1 ? 'col' : 'cols'}
-                        </span>
-                      )}
                       {item.ruleBadge && (
                         <span
                           className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
@@ -157,6 +136,11 @@ export function SequentialProcessTable({
                           {item.ruleBadge}
                         </span>
                       )}
+                      {isDone && item.rowCount !== undefined && (
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          · {item.rowCount.toLocaleString()} rows
+                        </span>
+                      )}
                     </div>
                     {isError && item.error && (
                       <p className="mt-0.5 text-[11px] text-red-600 break-all">
@@ -165,29 +149,15 @@ export function SequentialProcessTable({
                     )}
                   </td>
 
-                  {/* 2. Type */}
-                  <td className="py-2.5 px-3 align-middle whitespace-nowrap">
-                    <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700">
-                      {item.fileTypeLabel}
-                    </span>
-                  </td>
-
-                  {/* 3. Row Count */}
-                  <td className="py-2.5 px-3 align-middle font-mono text-[11px] text-slate-800 tabular-nums whitespace-nowrap">
-                    {isDone && item.rowCount !== undefined
-                      ? item.rowCount.toLocaleString()
-                      : '—'}
-                  </td>
-
-                  {/* 4. Size */}
+                  {/* 2. Size */}
                   <td className="py-2.5 px-3 align-middle font-mono text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
                     {item.sizeLabel}
                   </td>
 
-                  {/* 5. Process Bar & Ratio */}
-                  <td className="py-2.5 px-3 align-middle whitespace-nowrap">
+                  {/* 3. Progress & Ratio */}
+                  <td className="py-2.5 pl-3 pr-5 align-middle whitespace-nowrap">
                     <div className="flex items-center gap-2.5">
-                      <div className="h-1.5 w-28 overflow-hidden rounded-full bg-slate-200 shrink-0">
+                      <div className="h-1.5 w-32 overflow-hidden rounded-full bg-slate-200 shrink-0">
                         <div
                           className={`h-full transition-all duration-150 ${
                             isDone
@@ -218,19 +188,6 @@ export function SequentialProcessTable({
                           : `${item.progressPct}% (${item.completedSteps}/${item.totalSteps})`}
                       </span>
                     </div>
-                  </td>
-
-                  {/* 6. Preview */}
-                  <td className="py-2.5 pl-3 pr-5 align-middle text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      disabled={!isDone}
-                      onClick={() => onPreviewFile(item.key, item.fileName)}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Eye className="h-3 w-3" aria-hidden="true" />
-                      <span>Preview</span>
-                    </button>
                   </td>
                 </tr>
               );

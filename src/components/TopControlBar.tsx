@@ -54,9 +54,8 @@ export function TopControlBar({
             Telesales Lead Engine
           </h1>
 
-          {/* 2-Page Switcher */}
           <nav
-            aria-label="Workspace Pages"
+            aria-label="Workspace Tabs"
             className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5"
           >
             <button
@@ -68,7 +67,7 @@ export function TopControlBar({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              1. File Loader
+              1. Processing & Paths
             </button>
             <button
               type="button"
@@ -79,13 +78,13 @@ export function TopControlBar({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              2. DND & MSISDN Lists
+              2. DND & Ready MSISDN
             </button>
           </nav>
 
           {activePage === 'loader' && selectedFolderName && (
             <span
-              className="hidden lg:inline-block max-w-[220px] truncate rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600"
+              className="hidden lg:inline-block max-w-[200px] truncate rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600"
               title={selectedFolderName}
             >
               {selectedFolderName}
@@ -96,18 +95,16 @@ export function TopControlBar({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {activePage === 'loader' && (
             <>
-              {/* Folder Picker */}
               <button
                 type="button"
                 disabled={isProcessing}
                 onClick={() => folderInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
                 <span>Select Folder</span>
               </button>
 
-              {/* Live Local Match Counter (X out of 15) */}
               <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs tabular-nums whitespace-nowrap shrink-0">
                 <span className="font-mono font-bold text-slate-900">
                   {matchedLocalCount} out of {totalLocalCount}
@@ -116,12 +113,11 @@ export function TopControlBar({
                 <span className="font-medium text-blue-700">1 Auto</span>
               </div>
 
-              {/* Smart Process Button */}
               <button
                 type="button"
                 disabled={isProcessing}
                 onClick={onProcess}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:opacity-60 whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 ${
                   isCompletedForSelection && !isProcessing
                     ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                     : 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
@@ -145,15 +141,15 @@ export function TopControlBar({
             </>
           )}
 
-          {/* Three-Dot Settings Menu */}
           <button
             type="button"
             onClick={onOpenSettings}
-            title="Paths & Column Mapping"
-            aria-label="Paths and Column Mapping"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0"
+            title="Path Settings"
+            aria-label="Path Settings"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 shrink-0"
           >
-            <MoreVertical className="h-4 w-4" aria-hidden="true" />
+            <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Path Settings</span>
           </button>
         </div>
       </div>

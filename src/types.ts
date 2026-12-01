@@ -27,13 +27,6 @@ export type PathKey =
 
 export type PathMap = Record<PathKey, string>;
 
-export interface ColumnMappingRule {
-  id: string;
-  targetKey: PathKey;
-  columnName: string;
-  expression: string;
-}
-
 export interface PathFieldDefinition {
   key: PathKey;
   segment: SegmentId;
@@ -125,7 +118,6 @@ export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error';
 export interface ProcessingQueueItem {
   key: PathKey;
   fileName: string;
-  fileTypeLabel: string;
   sizeLabel: string;
   ruleBadge?: string;
   status: QueueItemStatus;
@@ -133,87 +125,71 @@ export interface ProcessingQueueItem {
   completedSteps: number;
   totalSteps: number;
   rowCount?: number;
-  durationMs?: number;
   error?: string;
 }
 
 export interface PreviewTarget {
   title: string;
   segment: SegmentId;
-  sourceKey: string; // 'all' or specific PathKey
+  sourceKey: string;
 }
 
 export type AppPage = 'loader' | 'dnd_lists';
 
 export interface DateRangeRule {
   days: number;
-  startDate: string; // YYYY-MM-DD
-  endDate: string; // YYYY-MM-DD
+  startDate: string;
+  endDate: string;
 }
 
 export interface CallDetailsFilterConfig {
   acquisition: {
-    dial: DateRangeRule; // Default 14 days (Sheet1)
-    answer: DateRangeRule; // Default 30 days (Sheet2)
+    dial: DateRangeRule;
+    answer: DateRangeRule;
   };
   retention: {
-    dial: DateRangeRule; // Default 7 days (Sheet1)
-    answer: DateRangeRule; // Default 45 days (Sheet2)
+    dial: DateRangeRule;
+    answer: DateRangeRule;
   };
 }
 
-export type DndExcludeListId =
-  | 'recent_ordered_customer_msisdn'
-  | 'metabase_dnd_msisdn'
-  | 'kam_tagged_msisdn'
-  | 'manual_exclude_xlsx_msisdn'
-  | 'manual_exclude_gsheet_msisdn'
-  | 'partner_ordered_msisdn'
-  | 'out_of_area_msisdn';
+export type DndListId =
+  | 'recent_ordered_customer'
+  | 'metabase_dnd'
+  | 'kam'
+  | 'manual_exclude_xlsx'
+  | 'manual_exclude_gsheet'
+  | 'partner_ordered'
+  | 'out_of_area'
+  | 'acquisition_dial'
+  | 'acquisition_ans'
+  | 'retention_dial'
+  | 'retention_ans';
 
-export type DndCallFilterListId =
-  | 'acquisition_dial_dnd'
-  | 'acquisition_ans_dnd'
-  | 'retention_dial_dnd'
-  | 'retention_ans_dnd';
+export type ReadyMsisdnListId =
+  | 'main_cohort'
+  | 'new_reg'
+  | 'internal_cold'
+  | 'external_cold'
+  | 'plus_45'
+  | 'ib_call'
+  | 'info_call';
 
-export type LeadSourceListId =
-  | 'main_cohort_msisdn'
-  | 'new_reg_msisdn'
-  | 'internal_cold_msisdn'
-  | 'external_cold_msisdn'
-  | 'plus_45_msisdn'
-  | 'ib_call_msisdn'
-  | 'info_call_msisdn';
-
-export type MsisdnListId =
-  | DndExcludeListId
-  | DndCallFilterListId
-  | LeadSourceListId
-  | 'combined_lead_pool';
+export type MsisdnListId = DndListId | ReadyMsisdnListId;
 
 export interface MsisdnListSummary {
   id: MsisdnListId;
-  group: 'dnd_exclude' | 'dnd_call' | 'lead_source' | 'lead_pool';
-  sourceKey?: PathKey;
+  group: 'dnd' | 'ready_msisdn';
   sourceLabel: string;
-  sourceBadge: 'Exclude File' | 'Call Filter' | 'Lead Source' | 'Combined Pool';
-  uniqueCount: number;
-  rawRowCount: number;
+  rowCount: number;
   isLoaded: boolean;
-  ruleDetail?: string;
 }
 
 export interface MsisdnListsResponse {
   dndLists: MsisdnListSummary[];
-  leadLists: MsisdnListSummary[];
-  combinedLeadPool: MsisdnListSummary;
-  callDetailsStats: {
-    loaded: boolean;
-    totalRows: number;
-    detectedDateColumn: string | null;
-    detectedPhoneColumn: string | null;
-  };
+  readyMsisdnLists: MsisdnListSummary[];
+  callDetailsLoaded: boolean;
+  callDetailsRows: number;
   computedAt: string;
 }
 
@@ -224,6 +200,5 @@ export interface MsisdnPreviewResponse {
   totalCount: number;
   filteredCount: number;
   totalPages: number;
-  shuffled: boolean;
   items: string[];
 }
