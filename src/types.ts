@@ -120,6 +120,7 @@ export interface ProcessingQueueItem {
   fileName: string;
   sizeLabel: string;
   ruleBadge?: string;
+  stageLabel?: string;
   status: QueueItemStatus;
   progressPct: number;
   completedSteps: number;

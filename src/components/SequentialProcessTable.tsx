@@ -69,7 +69,7 @@ export function SequentialProcessTable({
             ) : null}
             <h2 className="text-xs font-bold text-slate-900 truncate">
               {activeItem
-                ? `Processing: ${activeItem.fileName}`
+                ? `Processing: ${activeItem.fileName}${activeItem.stageLabel ? ` — ${activeItem.stageLabel}` : ''}`
                 : 'Unified Processing Queue (Google Sheet + XLSX + CSV)'}
             </h2>
             <span className="font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
@@ -161,6 +161,11 @@ export function SequentialProcessTable({
                       {isDone && item.rowCount !== undefined && (
                         <span className="font-mono text-[11px] text-slate-500 tabular-nums">
                           · {item.rowCount.toLocaleString()} rows
+                        </span>
+                      )}
+                      {isActive && item.stageLabel && (
+                        <span className="font-mono text-[11px] text-blue-700">
+                          · {item.stageLabel}
                         </span>
                       )}
                     </div>

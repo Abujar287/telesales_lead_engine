@@ -30,6 +30,8 @@ export interface CachedLeadDataset {
   rows: Array<Record<string, string>>;
 }
 
+export type ProgressCallback = (pct: number, stageLabel?: string) => void;
+
 let cachedDatasets: Partial<Record<PathKey, CachedSourceDataset>> = {};
 let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
 let cachedLeadDatasets: Partial<Record<ReadyLeadListId, CachedLeadDataset>> = {};
@@ -82,11 +84,19 @@ function normalizeCellValue(val: unknown): string {
   return String(val).trim();
 }
 
+function escapeCsvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
 async function normalizeRecordsIncremental(
   rawRows: Array<Record<string, unknown>>,
   startPct: number,
   endPct: number,
-  onProgress?: (pct: number) => void,
+  onProgress?: ProgressCallback,
+  stageLabel?: string,
   extraTransform?: (cleanRow: Record<string, string>) => void,
   forcedColumns?: string[]
 ): Promise<{
@@ -114,13 +124,12 @@ async function normalizeRecordsIncremental(
   const columns = Array.from(colSet);
   const total = rawRows.length;
   if (total === 0) {
-    onProgress?.(roundDecimalPct(endPct));
+    onProgress?.(roundDecimalPct(endPct), stageLabel);
     return { columns, rows: [] };
   }
 
   const rows: Array<Record<string, string>> = new Array(total);
-  // Divide normalization into ~25 smooth incremental ticks so progress visibly advances in decimals
-  const tickCount = Math.min(25, Math.max(1, Math.ceil(total / 200)));
+  const tickCount = Math.min(25, Math.max(1, Math.ceil(total / 150)));
   const batchSize = Math.max(1, Math.ceil(total / tickCount));
 
   for (let startIdx = 0; startIdx < total; startIdx += batchSize) {
@@ -140,26 +149,83 @@ async function normalizeRecordsIncremental(
 
     const ratio = endIdx / total;
     const pct = roundDecimalPct(startPct + ratio * (endPct - startPct));
-    onProgress?.(pct);
+    onProgress?.(pct, stageLabel);
     await nextFrame();
   }
 
   return { columns, rows };
 }
 
+async function serializeRawRowsToCleanCsvIncremental(
+  rawRows: Array<Record<string, unknown>>,
+  startPct: number,
+  endPct: number,
+  onProgress?: ProgressCallback,
+  stageLabel = 'Converting to clean CSV'
+): Promise<string> {
+  const colSet = new Set<string>();
+  const sampleLimit = Math.min(rawRows.length, 500);
+  for (let i = 0; i < sampleLimit; i++) {
+    for (const key of Object.keys(rawRows[i])) {
+      if (key) colSet.add(key);
+    }
+  }
+  for (let i = sampleLimit; i < rawRows.length; i++) {
+    for (const key of Object.keys(rawRows[i])) {
+      if (key && !colSet.has(key)) colSet.add(key);
+    }
+  }
+  const columns = Array.from(colSet);
+  if (columns.length === 0) {
+    onProgress?.(roundDecimalPct(endPct), stageLabel);
+    return '';
+  }
+
+  const total = rawRows.length;
+  const lines: string[] = new Array(total + 1);
+  lines[0] = columns.map(escapeCsvCell).join(',');
+
+  if (total === 0) {
+    onProgress?.(roundDecimalPct(endPct), stageLabel);
+    return lines[0];
+  }
+
+  const tickCount = Math.min(18, Math.max(1, Math.ceil(total / 200)));
+  const batchSize = Math.max(1, Math.ceil(total / tickCount));
+
+  for (let startIdx = 0; startIdx < total; startIdx += batchSize) {
+    const endIdx = Math.min(total, startIdx + batchSize);
+    for (let i = startIdx; i < endIdx; i++) {
+      const raw = rawRows[i];
+      const cells = new Array<string>(columns.length);
+      for (let c = 0; c < columns.length; c++) {
+        cells[c] = escapeCsvCell(normalizeCellValue(raw[columns[c]]));
+      }
+      lines[i + 1] = cells.join(',');
+    }
+
+    const ratio = endIdx / total;
+    const pct = roundDecimalPct(startPct + ratio * (endPct - startPct));
+    onProgress?.(pct, stageLabel);
+    await nextFrame();
+  }
+
+  return lines.join('\n');
+}
+
 async function readFileBytesIncremental(
   file: File,
   startPct: number,
   endPct: number,
-  onProgress?: (pct: number) => void
+  onProgress?: ProgressCallback,
+  stageLabel = 'Reading file'
 ): Promise<Uint8Array> {
   const totalBytes = file.size;
   if (totalBytes === 0) {
-    onProgress?.(roundDecimalPct(endPct));
+    onProgress?.(roundDecimalPct(endPct), stageLabel);
     return new Uint8Array(0);
   }
 
-  // Read in ~16 slices (minimum 512 KB per slice) so browser byte reading visibly ticks decimal %
   const sliceCount = totalBytes < 512 * 1024 ? 4 : Math.min(18, Math.ceil(totalBytes / (512 * 1024)));
   const sliceBytes = Math.max(64 * 1024, Math.ceil(totalBytes / sliceCount));
   const out = new Uint8Array(totalBytes);
@@ -172,7 +238,7 @@ async function readFileBytesIncremental(
     offset = end;
 
     const pct = roundDecimalPct(startPct + (offset / totalBytes) * (endPct - startPct));
-    onProgress?.(pct);
+    onProgress?.(pct, stageLabel);
     await nextFrame();
   }
 
@@ -220,7 +286,7 @@ function parseCsvRawWithPapa(
 function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourceDataset): void {
   cachedDatasets[def.key] = dataset;
 
-  // Rule 2: Main Cohort.xlsx -> split into retention_lead & zero_served_lead
+  // Main Cohort split logic on Customer_Status_Details
   if (def.key === 'main_cohort') {
     const statusCol =
       dataset.columns.find((c) => c === 'Customer_Status_Details') ??
@@ -251,7 +317,6 @@ function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourc
     return;
   }
 
-  // Rule 3 & 4: Direct 1-to-1 Ready Lead Lists
   const sourceToLeadMap: Partial<Record<PathKey, ReadyLeadListId>> = {
     new_reg: 'new_reg_lead',
     info_call: 'info_call_lead',
@@ -271,21 +336,195 @@ function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourc
   }
 }
 
+const CONVERT_TO_CSV_XLSX_KEYS = new Set<PathKey>(['main_cohort', 'internal_cold_raw']);
+
+async function parseExcelBytesViaCsvFirst(
+  def: PathFieldDefinition,
+  targetPath: string,
+  bytes: Uint8Array,
+  fileName: string,
+  startTime: number,
+  onProgress?: ProgressCallback
+): Promise<FileLoadResult> {
+  let simPct = 26.0;
+  onProgress?.(simPct, 'Loading workbook');
+  await nextFrame();
+
+  const ticker = window.setInterval(() => {
+    simPct = Math.min(44.8, roundDecimalPct(simPct + 1.3));
+    onProgress?.(simPct, 'Loading workbook');
+  }, 55);
+
+  let workbook: XLSX.WorkBook;
+  try {
+    workbook = XLSX.read(bytes, {
+      type: 'array',
+      dense: true,
+      cellStyles: false,
+      cellFormula: false,
+      cellHTML: false,
+    });
+  } finally {
+    window.clearInterval(ticker);
+  }
+
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error(`No worksheets found in ${fileName}`);
+  }
+
+  // Step 1: Convert XLSX sheet into CSV format in memory
+  let convPct = 46.0;
+  onProgress?.(convPct, 'Converting XLSX to CSV');
+  await nextFrame();
+
+  const convTicker = window.setInterval(() => {
+    convPct = Math.min(57.6, roundDecimalPct(convPct + 1.2));
+    onProgress?.(convPct, 'Converting XLSX to CSV');
+  }, 55);
+
+  let convertedCsvText = '';
+  try {
+    convertedCsvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName], {
+      FS: ',',
+      RS: '\n',
+      blankrows: false,
+    });
+  } finally {
+    window.clearInterval(convTicker);
+  }
+
+  onProgress?.(60.0, 'Reading converted CSV');
+  await nextFrame();
+
+  // Step 2: Read & parse from that converted CSV
+  const parsedFromCsv = parseCsvRawWithPapa(convertedCsvText, { autoSep: false });
+  onProgress?.(68.5, 'Parsing converted CSV');
+  await nextFrame();
+
+  // Step 3: Normalize rows incrementally & apply downstream split/mapping rules
+  const normalized = await normalizeRecordsIncremental(
+    parsedFromCsv.rawRows,
+    68.5,
+    99.2,
+    onProgress,
+    'Applying lead rules'
+  );
+
+  const dataset: CachedSourceDataset = {
+    key: def.key,
+    segment: def.segment,
+    columns: normalized.columns,
+    rows: normalized.rows,
+  };
+  applyPostProcessingRules(def, dataset);
+  onProgress?.(100, 'Done');
+
+  return {
+    key: def.key,
+    segment: def.segment,
+    fileType: def.fileType,
+    path: targetPath,
+    status: 'success',
+    rowCount: normalized.rows.length,
+    loadTimeMs: Math.round(performance.now() - startTime),
+    columns: normalized.columns,
+    detectedSeparator: ',',
+    sourceMode: 'browser_upload',
+    uploadedFileName: fileName,
+  };
+}
+
+async function parseAllCityColdViaCleanCsv(
+  def: PathFieldDefinition,
+  targetPath: string,
+  bytes: Uint8Array,
+  fileName: string,
+  startTime: number,
+  onProgress?: ProgressCallback
+): Promise<FileLoadResult> {
+  // Step 1: Decode raw latin1 bytes & auto-detect original delimiter
+  onProgress?.(26.5, 'Decoding latin1 CSV');
+  await nextFrame();
+
+  const rawText = new TextDecoder('iso-8859-1').decode(bytes);
+  onProgress?.(32.0, 'Detecting delimiter');
+  await nextFrame();
+
+  const parsedRaw = parseCsvRawWithPapa(rawText, { autoSep: true });
+  onProgress?.(44.0, 'Converting to clean CSV');
+  await nextFrame();
+
+  // Step 2: Convert / standardize into a clean UTF-8 comma-separated CSV buffer
+  const cleanCsvText = await serializeRawRowsToCleanCsvIncremental(
+    parsedRaw.rawRows,
+    44.0,
+    66.0,
+    onProgress,
+    'Converting to clean CSV'
+  );
+
+  const cleanCsvBuffer = new TextEncoder().encode(cleanCsvText);
+  onProgress?.(70.5, 'Reading converted CSV');
+  await nextFrame();
+
+  // Step 3: Read & parse directly from the converted clean CSV buffer
+  const standardizedText = new TextDecoder('utf-8').decode(cleanCsvBuffer);
+  const parsedClean = parseCsvRawWithPapa(standardizedText, { autoSep: false });
+  onProgress?.(77.5, 'Parsing converted CSV');
+  await nextFrame();
+
+  const normalized = await normalizeRecordsIncremental(
+    parsedClean.rawRows,
+    77.5,
+    99.2,
+    onProgress,
+    'Finalizing external_aqn_lead'
+  );
+
+  const dataset: CachedSourceDataset = {
+    key: def.key,
+    segment: def.segment,
+    columns: normalized.columns,
+    rows: normalized.rows,
+  };
+  applyPostProcessingRules(def, dataset);
+  onProgress?.(100, 'Done');
+
+  return {
+    key: def.key,
+    segment: def.segment,
+    fileType: def.fileType,
+    path: targetPath,
+    status: 'success',
+    rowCount: normalized.rows.length,
+    loadTimeMs: Math.round(performance.now() - startTime),
+    columns: normalized.columns,
+    detectedSeparator: parsedRaw.detectedSeparator,
+    sourceMode: 'browser_upload',
+    uploadedFileName: fileName,
+  };
+}
+
 async function parseExcelBytesIncremental(
   def: PathFieldDefinition,
   targetPath: string,
   bytes: Uint8Array,
   fileName: string,
   startTime: number,
-  onProgress?: (pct: number) => void
+  onProgress?: ProgressCallback
 ): Promise<FileLoadResult> {
+  if (CONVERT_TO_CSV_XLSX_KEYS.has(def.key)) {
+    return parseExcelBytesViaCsvFirst(def, targetPath, bytes, fileName, startTime, onProgress);
+  }
+
   let simPct = 36.0;
-  onProgress?.(simPct);
+  onProgress?.(simPct, 'Loading workbook');
   await nextFrame();
 
   const ticker = window.setInterval(() => {
     simPct = Math.min(62.8, roundDecimalPct(simPct + 1.4));
-    onProgress?.(simPct);
+    onProgress?.(simPct, 'Loading workbook');
   }, 60);
 
   let workbook: XLSX.WorkBook;
@@ -301,7 +540,7 @@ async function parseExcelBytesIncremental(
     window.clearInterval(ticker);
   }
 
-  onProgress?.(65.0);
+  onProgress?.(65.0, 'Reading sheets');
   await nextFrame();
 
   if (def.key === 'previous_month') {
@@ -324,7 +563,7 @@ async function parseExcelBytesIncremental(
           raw: false,
         }) ?? [])
       : [];
-    onProgress?.(71.5);
+    onProgress?.(71.5, 'Reading Sheet2');
     await nextFrame();
 
     const sheet2Raw = sheet2Name
@@ -333,7 +572,7 @@ async function parseExcelBytesIncremental(
           raw: false,
         }) ?? [])
       : [];
-    onProgress?.(78.0);
+    onProgress?.(78.0, 'Normalizing rows');
     await nextFrame();
 
     const combined: Array<Record<string, unknown>> = new Array(sheet1Raw.length + sheet2Raw.length);
@@ -349,6 +588,7 @@ async function parseExcelBytesIncremental(
       78.0,
       99.2,
       onProgress,
+      'Normalizing rows',
       undefined,
       ['call_status']
     );
@@ -360,7 +600,7 @@ async function parseExcelBytesIncremental(
       rows: normalized.rows,
     };
     applyPostProcessingRules(def, dataset);
-    onProgress?.(100);
+    onProgress?.(100, 'Done');
 
     return {
       key: def.key,
@@ -386,7 +626,7 @@ async function parseExcelBytesIncremental(
     workbook.Sheets[firstSheetName],
     { defval: '', raw: false }
   );
-  onProgress?.(74.0);
+  onProgress?.(74.0, 'Normalizing rows');
   await nextFrame();
 
   const isPlus45 = def.key === 'plus_45';
@@ -395,6 +635,7 @@ async function parseExcelBytesIncremental(
     74.0,
     99.2,
     onProgress,
+    'Normalizing rows',
     isPlus45
       ? (row) => {
           row.CLM_Mapping = 'plus_80_sec_lead';
@@ -410,7 +651,7 @@ async function parseExcelBytesIncremental(
     rows: normalized.rows,
   };
   applyPostProcessingRules(def, dataset);
-  onProgress?.(100);
+  onProgress?.(100, 'Done');
 
   return {
     key: def.key,
@@ -430,14 +671,24 @@ export async function processLocalFileClient(
   def: PathFieldDefinition,
   targetPath: string,
   file: File,
-  onProgress?: (pct: number) => void
+  onProgress?: ProgressCallback
 ): Promise<FileLoadResult> {
   const start = performance.now();
   try {
-    onProgress?.(1.0);
+    onProgress?.(1.0, 'Reading file');
     await nextFrame();
 
-    const bytes = await readFileBytesIncremental(file, 1.0, 35.0, onProgress);
+    const isConvertXlsx = CONVERT_TO_CSV_XLSX_KEYS.has(def.key);
+    const isAllCityCold = def.key === 'external_cold_main_raw';
+    const readEndPct = isConvertXlsx || isAllCityCold ? 25.0 : 35.0;
+
+    const bytes = await readFileBytesIncremental(
+      file,
+      1.0,
+      readEndPct,
+      onProgress,
+      'Reading file'
+    );
 
     const lowerName = file.name.toLowerCase();
     const isCsv =
@@ -446,18 +697,21 @@ export async function processLocalFileClient(
       lowerName.endsWith('.csv') ||
       lowerName.endsWith('.txt');
 
+    if (isAllCityCold && isCsv) {
+      return await parseAllCityColdViaCleanCsv(def, targetPath, bytes, file.name, start, onProgress);
+    }
+
     if (isCsv) {
-      const isLatinAuto = def.key === 'external_cold_main_raw';
-      const decoder = new TextDecoder(isLatinAuto ? 'iso-8859-1' : 'utf-8');
-      onProgress?.(38.5);
+      const decoder = new TextDecoder('utf-8');
+      onProgress?.(38.5, 'Decoding CSV');
       await nextFrame();
 
       const text = decoder.decode(bytes);
-      onProgress?.(46.0);
+      onProgress?.(46.0, 'Parsing CSV');
       await nextFrame();
 
       const parsedRaw = parseCsvRawWithPapa(text, { autoSep: true });
-      onProgress?.(58.0);
+      onProgress?.(58.0, 'Normalizing rows');
       await nextFrame();
 
       const isPlus45 = def.key === 'plus_45';
@@ -466,6 +720,7 @@ export async function processLocalFileClient(
         58.0,
         99.2,
         onProgress,
+        isPlus45 ? 'Mapping CLM_Mapping' : 'Normalizing rows',
         isPlus45
           ? (row) => {
               row.CLM_Mapping = 'plus_80_sec_lead';
@@ -481,7 +736,7 @@ export async function processLocalFileClient(
         rows: normalized.rows,
       };
       applyPostProcessingRules(def, dataset);
-      onProgress?.(100);
+      onProgress?.(100, 'Done');
 
       return {
         key: def.key,
@@ -520,7 +775,7 @@ export async function processLocalFileClient(
 export async function processGoogleSheetClient(
   def: PathFieldDefinition,
   url: string,
-  onProgress?: (pct: number) => void
+  onProgress?: ProgressCallback
 ): Promise<FileLoadResult> {
   const start = performance.now();
   const trimmedUrl = (url || '').trim();
@@ -541,7 +796,7 @@ export async function processGoogleSheetClient(
   }
 
   try {
-    onProgress?.(1.5);
+    onProgress?.(1.5, 'Fetching Google Sheet');
     await nextFrame();
 
     const controller = new AbortController();
@@ -583,17 +838,17 @@ export async function processGoogleSheetClient(
           } else {
             streamPct = Math.min(48.5, roundDecimalPct(streamPct + 2.3));
           }
-          onProgress?.(streamPct);
+          onProgress?.(streamPct, 'Downloading CSV');
           await nextFrame();
         }
       }
       csvText += decoder.decode();
     } else {
-      onProgress?.(25.0);
+      onProgress?.(25.0, 'Downloading CSV');
       csvText = await response.text();
     }
 
-    onProgress?.(52.0);
+    onProgress?.(52.0, 'Parsing CSV');
     await nextFrame();
 
     if (
@@ -607,14 +862,15 @@ export async function processGoogleSheetClient(
     }
 
     const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: false });
-    onProgress?.(60.0);
+    onProgress?.(60.0, 'Normalizing rows');
     await nextFrame();
 
     const normalized = await normalizeRecordsIncremental(
       parsedRaw.rawRows,
       60.0,
       99.2,
-      onProgress
+      onProgress,
+      'Normalizing rows'
     );
 
     const dataset: CachedSourceDataset = {
@@ -624,7 +880,7 @@ export async function processGoogleSheetClient(
       rows: normalized.rows,
     };
     applyPostProcessingRules(def, dataset);
-    onProgress?.(100);
+    onProgress?.(100, 'Done');
 
     return {
       key: def.key,
@@ -673,17 +929,25 @@ const READY_LEAD_SPECS: Array<{
   {
     id: 'retention_lead',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Customer_Status_Details != "0 Served cold"',
+    ruleNote: 'CSV-first · Customer_Status_Details != "0 Served cold"',
   },
   {
     id: 'zero_served_lead',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Customer_Status_Details == "0 Served cold"',
+    ruleNote: 'CSV-first · Customer_Status_Details == "0 Served cold"',
   },
   { id: 'new_reg_lead', sourceLabel: 'new_reg.xlsx' },
   { id: 'info_call_lead', sourceLabel: 'info_calls.xlsx' },
-  { id: 'internal_aqn_lead', sourceLabel: 'Internal Cold Call Raw.xlsx' },
-  { id: 'external_aqn_lead', sourceLabel: 'All City Cold.csv' },
+  {
+    id: 'internal_aqn_lead',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'CSV-first',
+  },
+  {
+    id: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'Clean CSV-first (latin1, auto-sep)',
+  },
   { id: 'ib_called_non_ordered_lead', sourceLabel: 'ib_called_non_ordered_lead.csv' },
   {
     id: 'plus_80_sec_lead',
@@ -766,13 +1030,6 @@ export function getDatasetPreview(
     columns: ds.columns,
     rows: filtered.slice(startIdx, startIdx + pageSize),
   };
-}
-
-function escapeCsvCell(value: string): string {
-  if (/[",\r\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
 }
 
 export function getDatasetExportCsv(target: DatasetPreviewTarget): string {

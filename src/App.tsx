@@ -328,18 +328,19 @@ export default function App() {
         updateQueueItem(item.key, {
           status: 'active',
           progressPct: 1.0,
+          stageLabel: 'Reading file',
           completedSteps: 0,
         });
 
         try {
           const result =
             def.fileType === 'GOOGLE SHEET - AUTO'
-              ? await processGoogleSheetClient(def, paths[def.key], (pct) => {
-                  updateQueueItem(item.key, { progressPct: pct });
+              ? await processGoogleSheetClient(def, paths[def.key], (pct, stageLabel) => {
+                  updateQueueItem(item.key, { progressPct: pct, stageLabel });
                 })
               : stagedFile
-              ? await processLocalFileClient(def, paths[def.key], stagedFile, (pct) => {
-                  updateQueueItem(item.key, { progressPct: pct });
+              ? await processLocalFileClient(def, paths[def.key], stagedFile, (pct, stageLabel) => {
+                  updateQueueItem(item.key, { progressPct: pct, stageLabel });
                 })
               : {
                   key: def.key,
@@ -357,6 +358,7 @@ export default function App() {
             updateQueueItem(item.key, {
               status: 'done',
               progressPct: 100,
+              stageLabel: undefined,
               completedSteps: 1,
               rowCount: result.rowCount,
             });
@@ -364,6 +366,7 @@ export default function App() {
             updateQueueItem(item.key, {
               status: 'error',
               progressPct: 100,
+              stageLabel: undefined,
               completedSteps: 1,
               error: result.error || 'Failed to read source',
             });
@@ -374,6 +377,7 @@ export default function App() {
           updateQueueItem(item.key, {
             status: 'error',
             progressPct: 100,
+            stageLabel: undefined,
             completedSteps: 1,
             error: msg,
           });
