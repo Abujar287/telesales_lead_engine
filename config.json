@@ -1,0 +1,18 @@
+{
+  "main_cohort": "H:/My Drive/Python/Telesales_Lead/Main Cohort.xlsx",
+  "new_reg": "H:/My Drive/Python/Telesales_Lead/new_reg.xlsx",
+  "internal_cold_raw": "H:/My Drive/Python/Telesales_Lead/Internal Cold Call Raw.xlsx",
+  "external_cold_main_raw": "H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\All City Cold.csv",
+  "plus_45": "H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\plus_45.csv",
+  "ib_call": "H:\\My Drive\\Python\\Telesales_Lead\\ib_called_non_ordered_lead.csv",
+  "info_call": "H:/My Drive/Python/Telesales_Lead/info_calls.xlsx",
+  "metabase_DND": "H:/My Drive/Python/Telesales_Lead/metabase dnd list.xlsx",
+  "kam": "H:/My Drive/Python/Telesales_Lead/KAM Tagged Customer List.xlsx",
+  "recent_ordered_customer": "H:/My Drive/Python/Telesales_Lead/recent_ordered_customer.xlsx",
+  "extra_dnd_list_lead": "H:/My Drive/Python/Telesales_Lead/extra_dnd_list_lead.xlsx",
+  "manual_exclude": "https://docs.google.com/spreadsheets/d/1CHppcj1IU6oI2H35_P74GmJMag70e85lx3mYatAXpUE/export?format=csv",
+  "manual_exclude_xlsx": "H:/My Drive/Python/Telesales_Lead/Manual Exclude list.xlsx",
+  "previous_month": "H:/My Drive/Python/Telesales_Lead/Extra_File/Call_Details_For_TS_Cohort.xlsx",
+  "ordered_customer": "H:/My Drive/Python/Telesales_Lead/Partner Ordered Customer list.xlsx",
+  "out_of_area": "H:/My Drive/Python/Telesales_Lead/Extra_File/Out Of Area & S Manager Customer.xlsx"
+}
