@@ -1,17 +1,21 @@
-import { AlertCircle, CheckCircle2, Eye, Loader2, Lock } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Eye, Loader2, Lock, XCircle } from 'lucide-react';
 import type { ProcessingQueueItem } from '../types';
 
 interface SequentialProcessTableProps {
   items: ProcessingQueueItem[];
   isProcessing: boolean;
   isCompletedForSelection: boolean;
+  isCancelled?: boolean;
   elapsedMs: number;
+  queueResetVersion: number;
   onPreviewFile: (item: ProcessingQueueItem) => void;
+  onCancel?: () => void;
 }
 
 function formatDecimalPct(pct: number): string {
   if (pct <= 0) return '0%';
-  if (pct >= 100) return '100%';
+  if (pct >= 99.95) return '100%';
   return `${pct.toFixed(1)}%`;
 }
 
@@ -19,9 +23,109 @@ export function SequentialProcessTable({
   items,
   isProcessing,
   isCompletedForSelection,
+  isCancelled = false,
   elapsedMs,
+  queueResetVersion,
   onPreviewFile,
+  onCancel,
 }: SequentialProcessTableProps) {
+  const [displayMap, setDisplayMap] = useState<Record<string, number>>({});
+  const displayRef = useRef<Record<string, number>>({});
+  const itemsRef = useRef<ProcessingQueueItem[]>(items);
+  itemsRef.current = items;
+
+  // Hard reset smoothed progress on new run / folder change / reset
+  useEffect(() => {
+    const fresh: Record<string, number> = {};
+    for (const item of itemsRef.current) {
+      fresh[item.key] = item.status === 'done' ? 100 : 0;
+    }
+    displayRef.current = fresh;
+    setDisplayMap(fresh);
+  }, [queueResetVersion]);
+
+  // Smooth requestAnimationFrame interpolator for continuous, non-jumping progress
+  useEffect(() => {
+    let rafId: number | null = null;
+    let lastTs = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0.008, (now - lastTs) / 1000));
+      lastTs = now;
+
+      const currentItems = itemsRef.current;
+      const prevMap = displayRef.current;
+      let changed = false;
+      let needsMoreFrames = false;
+      const nextMap: Record<string, number> = { ...prevMap };
+
+      for (const item of currentItems) {
+        const cur = prevMap[item.key] ?? 0;
+
+        if (item.status === 'queued' && item.progressPct === 0) {
+          if (cur !== 0) {
+            nextMap[item.key] = 0;
+            changed = true;
+          }
+          continue;
+        }
+
+        if (item.status === 'cancelled') {
+          continue;
+        }
+
+        const target =
+          item.status === 'done' || item.status === 'error'
+            ? 100
+            : Math.max(0, Math.min(100, item.progressPct));
+
+        if (target > cur) {
+          const speed = item.status === 'done' ? 18 : 11;
+          const factor = 1 - Math.exp(-dt * speed);
+          const delta = Math.max(0.25, (target - cur) * factor);
+          const nextVal = cur + delta >= target - 0.12 ? target : Math.round((cur + delta) * 10) / 10;
+
+          if (nextVal !== cur) {
+            nextMap[item.key] = Math.min(target, nextVal);
+            changed = true;
+          }
+          if (nextMap[item.key] < target) {
+            needsMoreFrames = true;
+          }
+        } else if (item.status === 'done' && cur < 100) {
+          nextMap[item.key] = 100;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        displayRef.current = nextMap;
+        setDisplayMap(nextMap);
+      }
+
+      if (needsMoreFrames || isProcessing) {
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
+
+    const hasPendingAnimation = items.some((item) => {
+      const cur = displayRef.current[item.key] ?? 0;
+      if ((item.status === 'done' || item.status === 'error') && cur < 100) return true;
+      if (item.status === 'active' && cur < item.progressPct) return true;
+      return false;
+    });
+
+    if (isProcessing || hasPendingAnimation) {
+      rafId = window.requestAnimationFrame(step);
+    }
+
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [items, isProcessing]);
+
   const totalCount = items.length;
   const completedCount = items.filter(
     (item) => item.status === 'done' || item.status === 'error'
@@ -35,15 +139,28 @@ export function SequentialProcessTable({
     totalCount > 0 &&
     items.every((item) => item.status === 'done' || item.status === 'error');
 
+  const getRowDisplayPct = (item: ProcessingQueueItem): number => {
+    if (item.status === 'queued' && item.progressPct === 0) return 0;
+    const smoothed = displayMap[item.key];
+    if (smoothed !== undefined) return smoothed;
+    if (item.status === 'done') return 100;
+    return item.progressPct;
+  };
+
   const rawOverallPct =
     totalCount > 0
-      ? items.reduce((sum, item) => sum + item.progressPct, 0) / totalCount
+      ? items.reduce((sum, item) => sum + getRowDisplayPct(item), 0) / totalCount
       : 0;
-  const overallPct = Math.round(rawOverallPct * 10) / 10;
+  const overallPct =
+    allFilesFinished && items.every((item) => getRowDisplayPct(item) >= 99.95)
+      ? 100
+      : Math.round(rawOverallPct * 10) / 10;
 
   const elapsedSec = (elapsedMs / 1000).toFixed(1);
   const timeText = isProcessing
     ? `${elapsedSec}s`
+    : isCancelled
+    ? `Cancelled at ${elapsedSec}s`
     : isCompletedForSelection || completedCount > 0
     ? `Done in ${elapsedSec}s`
     : 'Ready';
@@ -62,6 +179,8 @@ export function SequentialProcessTable({
           <div className="flex items-center gap-2 min-w-0">
             {isProcessing ? (
               <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" aria-hidden="true" />
+            ) : isCancelled ? (
+              <XCircle className="h-4 w-4 text-rose-600 shrink-0" aria-hidden="true" />
             ) : completedCount > 0 && errorCount === 0 ? (
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
             ) : errorCount > 0 ? (
@@ -70,6 +189,8 @@ export function SequentialProcessTable({
             <h2 className="text-xs font-bold text-slate-900 truncate">
               {activeItem
                 ? `Processing: ${activeItem.fileName}${activeItem.stageLabel ? ` — ${activeItem.stageLabel}` : ''}`
+                : isCancelled
+                ? 'Processing Cancelled'
                 : 'Unified Processing Queue (Google Sheet + XLSX + CSV)'}
             </h2>
             <span className="font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
@@ -86,6 +207,8 @@ export function SequentialProcessTable({
               className={
                 isProcessing
                   ? 'text-blue-700 font-medium'
+                  : isCancelled
+                  ? 'text-rose-700 font-semibold'
                   : completedCount > 0 && errorCount === 0
                   ? 'text-emerald-700 font-semibold'
                   : 'text-slate-500'
@@ -93,6 +216,16 @@ export function SequentialProcessTable({
             >
               {timeText}
             </span>
+            {isProcessing && onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2.5 py-0.5 font-sans text-[11px] font-semibold text-rose-700 transition-colors hover:bg-rose-100"
+              >
+                <XCircle className="h-3 w-3" aria-hidden="true" />
+                <span>Cancel</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -104,14 +237,16 @@ export function SequentialProcessTable({
           aria-valuemax={100}
         >
           <div
-            className={`h-full transition-[width] duration-75 ${
-              !isProcessing && completedCount === totalCount && totalCount > 0 && errorCount === 0
+            className={`h-full ${
+              isCancelled
+                ? 'bg-rose-500'
+                : !isProcessing && completedCount === totalCount && totalCount > 0 && errorCount === 0
                 ? 'bg-emerald-600'
                 : errorCount > 0 && !isProcessing
                 ? 'bg-amber-600'
                 : 'bg-blue-600'
             }`}
-            style={{ width: `${Math.min(100, overallPct)}%` }}
+            style={{ width: `${Math.min(100, Math.max(0, overallPct))}%` }}
           />
         </div>
       </div>
@@ -136,12 +271,21 @@ export function SequentialProcessTable({
               const isDone = item.status === 'done';
               const isError = item.status === 'error';
               const isActive = item.status === 'active';
+              const isItemCancelled = item.status === 'cancelled';
               const unlocked = canPreviewKey(item);
+              const rowPct = isDone ? Math.max(getRowDisplayPct(item), 0) : getRowDisplayPct(item);
+              const displayRatioSteps = isDone ? item.totalSteps : item.completedSteps;
 
               return (
                 <tr
                   key={item.key}
-                  className={isActive ? 'bg-blue-50/40' : 'hover:bg-slate-50/70'}
+                  className={
+                    isActive
+                      ? 'bg-blue-50/40'
+                      : isItemCancelled
+                      ? 'bg-rose-50/30'
+                      : 'hover:bg-slate-50/70'
+                  }
                 >
                   {/* 1. File Name */}
                   <td className="py-2.5 pl-5 pr-3 align-middle">
@@ -186,16 +330,18 @@ export function SequentialProcessTable({
                     <div className="flex items-center gap-2.5">
                       <div className="h-1.5 w-32 overflow-hidden rounded-full bg-slate-200 shrink-0">
                         <div
-                          className={`h-full transition-[width] duration-75 ${
+                          className={`h-full ${
                             isDone
                               ? 'bg-emerald-600'
                               : isError
                               ? 'bg-red-600'
+                              : isItemCancelled
+                              ? 'bg-rose-500'
                               : isActive
                               ? 'bg-blue-600'
                               : 'bg-slate-300'
                           }`}
-                          style={{ width: `${Math.min(100, item.progressPct)}%` }}
+                          style={{ width: `${Math.min(100, Math.max(0, rowPct))}%` }}
                         />
                       </div>
 
@@ -205,6 +351,8 @@ export function SequentialProcessTable({
                             ? 'font-semibold text-emerald-700'
                             : isError
                             ? 'font-semibold text-red-700'
+                            : isItemCancelled
+                            ? 'font-semibold text-rose-700'
                             : isActive
                             ? 'font-semibold text-blue-700'
                             : 'text-slate-400'
@@ -212,7 +360,9 @@ export function SequentialProcessTable({
                       >
                         {isError
                           ? 'Failed'
-                          : `${formatDecimalPct(item.progressPct)} (${item.completedSteps}/${item.totalSteps})`}
+                          : isItemCancelled
+                          ? `Cancelled (${item.completedSteps}/${item.totalSteps})`
+                          : `${formatDecimalPct(rowPct)} (${displayRatioSteps}/${item.totalSteps})`}
                       </span>
                     </div>
                   </td>

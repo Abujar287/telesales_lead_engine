@@ -8,8 +8,10 @@ import { createServer as createViteServer } from 'vite';
 import { DEFAULT_PATHS, PATH_DEFINITIONS } from './src/lib/defaultPaths.ts';
 import type {
   CallDetailsFilterConfig,
+  CustomDndSource,
   DashboardSummary,
   FileLoadResult,
+  LeadDndMappingMap,
   LoadDataResponse,
   MsisdnListId,
   MsisdnListSummary,
@@ -19,6 +21,7 @@ import type {
   PathFieldDefinition,
   PathKey,
   PathMap,
+  ReadyLeadListId,
   SegmentId,
 } from './src/types.ts';
 
@@ -38,6 +41,23 @@ const uploadedFileOverrides: Partial<
   Record<PathKey, { buffer: Buffer; fileName: string; pathAtUpload: string }>
 > = {};
 
+const VALID_READY_LEAD_IDS: ReadyLeadListId[] = [
+  'retention_lead',
+  'zero_served_lead',
+  'new_reg_lead',
+  'info_call_lead',
+  'internal_aqn_lead',
+  'external_aqn_lead',
+  'ib_called_non_ordered_lead',
+  'plus_80_sec_lead',
+];
+
+interface FullConfigFileData {
+  paths: PathMap;
+  dndMappings?: Partial<LeadDndMappingMap>;
+  customDndSources?: CustomDndSource[];
+}
+
 function sanitizePaths(input: unknown): PathMap {
   const merged: PathMap = { ...DEFAULT_PATHS };
   if (input && typeof input === 'object') {
@@ -52,26 +72,111 @@ function sanitizePaths(input: unknown): PathMap {
   return merged;
 }
 
-async function readConfigFile(): Promise<PathMap> {
+function sanitizeDndMappings(input: unknown): Partial<LeadDndMappingMap> | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const record = input as Record<string, unknown>;
+  const out: Partial<LeadDndMappingMap> = {};
+  let hasAny = false;
+  for (const leadId of VALID_READY_LEAD_IDS) {
+    const rawArr = record[leadId];
+    if (Array.isArray(rawArr)) {
+      hasAny = true;
+      out[leadId] = Array.from(
+        new Set(rawArr.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))
+      );
+    }
+  }
+  return hasAny ? out : undefined;
+}
+
+function sanitizeCustomDndSources(input: unknown): CustomDndSource[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const seen = new Set<string>();
+  const out: CustomDndSource[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const label = typeof rec.label === 'string' ? rec.label.trim() : id;
+    const sourcePath = typeof rec.path === 'string' ? rec.path.trim() : '';
+    const rawType = typeof rec.fileType === 'string' ? rec.fileType.toUpperCase() : 'XLSX';
+    const fileType: CustomDndSource['fileType'] =
+      rawType === 'CSV' || rawType === 'URL' ? rawType : 'XLSX';
+    if (id && sourcePath && !seen.has(id)) {
+      seen.add(id);
+      out.push({ id, label: label || id, path: sourcePath, fileType });
+    }
+  }
+  return out;
+}
+
+async function readFullConfigFile(): Promise<FullConfigFileData> {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const raw = await fs.promises.readFile(CONFIG_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
-        return sanitizePaths(parsed.paths);
+        return {
+          paths: sanitizePaths(parsed.paths),
+          dndMappings: sanitizeDndMappings(parsed.dndMappings),
+          customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
+        };
       }
-      return sanitizePaths(parsed);
+      return { paths: sanitizePaths(parsed) };
     }
   } catch {
     // Fallback to defaults if config.json is unreadable or malformed
   }
   const defaults = { ...DEFAULT_PATHS };
   await writeConfigFile(defaults);
-  return defaults;
+  return { paths: defaults };
+}
+
+async function readConfigFile(): Promise<PathMap> {
+  const full = await readFullConfigFile();
+  return full.paths;
+}
+
+async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
+  const payload: Record<string, unknown> = {
+    paths: data.paths,
+  };
+  if (data.dndMappings !== undefined) {
+    payload.dndMappings = data.dndMappings;
+  }
+  if (data.customDndSources !== undefined) {
+    payload.customDndSources = data.customDndSources;
+  }
+  await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(payload, null, 2), 'utf-8');
 }
 
 async function writeConfigFile(paths: PathMap): Promise<void> {
-  await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(paths, null, 2), 'utf-8');
+  let existing: FullConfigFileData | null = null;
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const raw = await fs.promises.readFile(CONFIG_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
+        existing = {
+          paths: sanitizePaths(parsed.paths),
+          dndMappings: sanitizeDndMappings(parsed.dndMappings),
+          customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
+        };
+      }
+    }
+  } catch {
+    existing = null;
+  }
+
+  if (existing && (existing.dndMappings !== undefined || existing.customDndSources !== undefined)) {
+    await writeFullConfigFile({
+      paths,
+      dndMappings: existing.dndMappings,
+      customDndSources: existing.customDndSources,
+    });
+  } else {
+    await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(paths, null, 2), 'utf-8');
+  }
 }
 
 function detectDelimiter(sampleText: string): string {
@@ -615,6 +720,7 @@ const DND_EXCLUDE_SPECS: Array<{
 }> = [
   { id: 'recent_ordered_customer', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
   { id: 'metabase_dnd', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
+  { id: 'extra_dnd_list_lead', sourceKey: 'extra_dnd_list_lead', sourceLabel: 'extra_dnd_list_lead.xlsx' },
   { id: 'kam', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
   { id: 'manual_exclude_xlsx', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
   { id: 'manual_exclude_gsheet', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
@@ -858,15 +964,30 @@ async function startServer() {
   });
 
   app.get('/api/config', async (_req, res) => {
-    const paths = await readConfigFile();
-    res.json({ paths });
+    const config = await readFullConfigFile();
+    res.json(config);
   });
 
   app.post('/api/config', async (req, res) => {
-    const incomingPaths = req.body?.paths ?? req.body;
-    const sanitizedPaths = sanitizePaths(incomingPaths);
-    await writeConfigFile(sanitizedPaths);
-    res.json({ paths: sanitizedPaths });
+    const existing = await readFullConfigFile();
+    const incomingPaths = req.body?.paths !== undefined ? req.body.paths : req.body?.dndMappings === undefined && req.body?.customDndSources === undefined ? req.body : undefined;
+    const nextPaths = incomingPaths ? sanitizePaths(incomingPaths) : existing.paths;
+    const nextDndMappings =
+      req.body?.dndMappings !== undefined
+        ? sanitizeDndMappings(req.body.dndMappings) ?? {}
+        : existing.dndMappings;
+    const nextCustomDndSources =
+      req.body?.customDndSources !== undefined
+        ? sanitizeCustomDndSources(req.body.customDndSources) ?? []
+        : existing.customDndSources;
+
+    const payload: FullConfigFileData = {
+      paths: nextPaths,
+      dndMappings: nextDndMappings,
+      customDndSources: nextCustomDndSources,
+    };
+    await writeFullConfigFile(payload);
+    res.json(payload);
   });
 
   const pendingChunks = new Map<string, { chunks: Buffer[]; totalChunks: number; createdAt: number }>();

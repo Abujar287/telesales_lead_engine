@@ -2,6 +2,7 @@ import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import type {
   CallDetailsFilterConfig,
+  CustomDndSource,
   DatasetPreviewResponse,
   DndListId,
   FileLoadResult,
@@ -32,7 +33,34 @@ export interface CachedLeadDataset {
   rowMsisdns: string[];
 }
 
-export type ProgressCallback = (pct: number, stageLabel?: string) => void;
+import type { WorkerOutboundMessage, WorkerRequest } from './parseWorker';
+
+export type ProgressCallback = (
+  pct: number,
+  stageLabel?: string,
+  completedSteps?: number
+) => void;
+
+export function getTotalStepsForPathKey(key: PathKey, isGoogleSheet: boolean): number {
+  if (isGoogleSheet) return 3;
+  if (
+    key === 'main_cohort' ||
+    key === 'internal_cold_raw' ||
+    key === 'external_cold_main_raw' ||
+    key === 'previous_month'
+  ) {
+    return 4;
+  }
+  return 1;
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error && (err.name === 'AbortError' || err.message === 'Cancelled')) {
+    return true;
+  }
+  return false;
+}
 
 interface PreParsedCallRecord {
   msisdn: string;
@@ -239,8 +267,13 @@ async function readFileBytesIncremental(
   startPct: number,
   endPct: number,
   onProgress?: ProgressCallback,
-  stageLabel = 'Reading file'
+  stageLabel = 'Reading file',
+  signal?: AbortSignal
 ): Promise<Uint8Array> {
+  if (signal?.aborted) {
+    throw new DOMException('Cancelled', 'AbortError');
+  }
+
   const totalBytes = file.size;
   if (totalBytes === 0) {
     onProgress?.(roundDecimalPct(endPct), stageLabel);
@@ -253,8 +286,14 @@ async function readFileBytesIncremental(
   let offset = 0;
 
   while (offset < totalBytes) {
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
     const end = Math.min(totalBytes, offset + sliceBytes);
     const chunkBuf = await file.slice(offset, end).arrayBuffer();
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
     out.set(new Uint8Array(chunkBuf), offset);
     offset = end;
 
@@ -802,15 +841,127 @@ async function parseExcelBytesIncremental(
   };
 }
 
+interface WorkerTaskResult {
+  columns: string[];
+  rows: Array<Record<string, string>>;
+  detectedSeparator?: string;
+  dialedCount?: number;
+  answeredCount?: number;
+}
+
+function runParseWorkerTask(
+  request: WorkerRequest,
+  initialPct: number,
+  initialStage: string,
+  onProgress?: ProgressCallback,
+  signal?: AbortSignal
+): Promise<WorkerTaskResult> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Cancelled', 'AbortError'));
+      return;
+    }
+
+    const worker = new Worker(new URL('./parseWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+
+    let settled = false;
+    let currentPct = initialPct;
+    let currentStage = initialStage;
+    let currentStep: number | undefined = undefined;
+
+    // Gentle non-blocking creep ticker while worker runs synchronous XLSX/CSV work
+    const creepTicker = window.setInterval(() => {
+      if (settled) return;
+      // Gently advance toward 92% ceiling without stalling, decelerating as it approaches cap
+      const cap = currentPct < 55 ? 54 : currentPct < 80 ? 79 : 94;
+      if (currentPct < cap) {
+        const step = Math.max(0.2, (cap - currentPct) * 0.06);
+        currentPct = roundDecimalPct(Math.min(cap, currentPct + step));
+        onProgress?.(currentPct, currentStage, currentStep);
+      }
+    }, 80);
+
+    const cleanup = () => {
+      window.clearInterval(creepTicker);
+      signal?.removeEventListener('abort', onAbort);
+      worker.terminate();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException('Cancelled', 'AbortError'));
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    worker.onmessage = (ev: MessageEvent<WorkerOutboundMessage>) => {
+      if (settled) return;
+      const msg = ev.data;
+      if (msg.type === 'progress') {
+        currentPct = Math.max(currentPct, msg.pct);
+        currentStage = msg.stageLabel;
+        if (msg.completedSteps !== undefined) {
+          currentStep = msg.completedSteps;
+        }
+        onProgress?.(currentPct, currentStage, currentStep);
+        return;
+      }
+
+      if (msg.type === 'done') {
+        settled = true;
+        cleanup();
+        resolve({
+          columns: msg.columns,
+          rows: msg.rows,
+          detectedSeparator: msg.detectedSeparator,
+          dialedCount: msg.dialedCount,
+          answeredCount: msg.answeredCount,
+        });
+        return;
+      }
+
+      if (msg.type === 'error') {
+        settled = true;
+        cleanup();
+        reject(new Error(msg.message));
+      }
+    };
+
+    worker.onerror = (ev) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(ev.message || 'Worker execution failed'));
+    };
+
+    const transferList: Transferable[] = [];
+    if ('buffer' in request && request.buffer instanceof ArrayBuffer) {
+      transferList.push(request.buffer);
+    }
+    worker.postMessage(request, transferList);
+  });
+}
+
 export async function processLocalFileClient(
   def: PathFieldDefinition,
   targetPath: string,
   file: File,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  signal?: AbortSignal
 ): Promise<FileLoadResult> {
   const start = performance.now();
+  const totalSteps = getTotalStepsForPathKey(def.key, false);
+
   try {
-    onProgress?.(1.0, 'Reading file');
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+
+    onProgress?.(1.0, 'Reading file', 0);
     await nextFrame();
 
     const isConvertXlsx = CONVERT_TO_CSV_XLSX_KEYS.has(def.key);
@@ -822,8 +973,13 @@ export async function processLocalFileClient(
       1.0,
       readEndPct,
       onProgress,
-      'Reading file'
+      'Reading file',
+      signal
     );
+
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
 
     const lowerName = file.name.toLowerCase();
     const isCsv =
@@ -832,8 +988,66 @@ export async function processLocalFileClient(
       lowerName.endsWith('.csv') ||
       lowerName.endsWith('.txt');
 
+    if (typeof Worker !== 'undefined') {
+      const bufferCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      const workerReq: WorkerRequest =
+        isAllCityCold && isCsv
+          ? { kind: 'csv_all_city_cold', buffer: bufferCopy }
+          : isCsv
+          ? { kind: 'csv_standard', buffer: bufferCopy, forcePlus45: def.key === 'plus_45' }
+          : isConvertXlsx
+          ? { kind: 'xlsx_to_csv', buffer: bufferCopy }
+          : def.key === 'previous_month'
+          ? { kind: 'xlsx_previous_month', buffer: bufferCopy }
+          : { kind: 'xlsx_single', buffer: bufferCopy, forcePlus45: def.key === 'plus_45' };
+
+      if (totalSteps > 1) {
+        onProgress?.(readEndPct, 'Processing in worker', 1);
+      }
+
+      const workerOut = await runParseWorkerTask(
+        workerReq,
+        readEndPct,
+        isCsv ? 'Parsing CSV' : 'Loading workbook',
+        onProgress,
+        signal
+      );
+
+      if (signal?.aborted) {
+        throw new DOMException('Cancelled', 'AbortError');
+      }
+
+      const dataset: CachedSourceDataset = {
+        key: def.key,
+        segment: def.segment,
+        columns: workerOut.columns,
+        rows: workerOut.rows,
+      };
+      const finalDataset = applyPostProcessingRules(def, dataset);
+      onProgress?.(100, 'Done', totalSteps);
+
+      return {
+        key: def.key,
+        segment: def.segment,
+        fileType: def.fileType,
+        path: targetPath,
+        status: 'success',
+        rowCount: finalDataset.rows.length,
+        loadTimeMs: Math.round(performance.now() - start),
+        columns: finalDataset.columns,
+        detectedSeparator: workerOut.detectedSeparator,
+        dialedCount: workerOut.dialedCount,
+        answeredCount: workerOut.answeredCount,
+        sourceMode: 'browser_upload',
+        uploadedFileName: file.name,
+      };
+    }
+
+    // Fallback when Worker is unavailable
     if (isAllCityCold && isCsv) {
-      return await parseAllCityColdViaCleanCsv(def, targetPath, bytes, file.name, start, onProgress);
+      const res = await parseAllCityColdViaCleanCsv(def, targetPath, bytes, file.name, start, onProgress);
+      onProgress?.(100, 'Done', totalSteps);
+      return res;
     }
 
     if (isCsv) {
@@ -871,7 +1085,7 @@ export async function processLocalFileClient(
         rows: normalized.rows,
       };
       const finalDataset = applyPostProcessingRules(def, dataset);
-      onProgress?.(100, 'Done');
+      onProgress?.(100, 'Done', totalSteps);
 
       return {
         key: def.key,
@@ -888,8 +1102,13 @@ export async function processLocalFileClient(
       };
     }
 
-    return await parseExcelBytesIncremental(def, targetPath, bytes, file.name, start, onProgress);
+    const res = await parseExcelBytesIncremental(def, targetPath, bytes, file.name, start, onProgress);
+    onProgress?.(100, 'Done', totalSteps);
+    return res;
   } catch (err) {
+    if (isAbortError(err)) {
+      throw err;
+    }
     const message = err instanceof Error ? err.message : `Failed to parse ${file.name}`;
     return {
       key: def.key,
@@ -910,10 +1129,12 @@ export async function processLocalFileClient(
 export async function processGoogleSheetClient(
   def: PathFieldDefinition,
   url: string,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  signal?: AbortSignal
 ): Promise<FileLoadResult> {
   const start = performance.now();
   const trimmedUrl = (url || '').trim();
+  const totalSteps = getTotalStepsForPathKey(def.key, true);
 
   if (!trimmedUrl) {
     return {
@@ -931,11 +1152,18 @@ export async function processGoogleSheetClient(
   }
 
   try {
-    onProgress?.(1.5, 'Fetching Google Sheet');
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+
+    onProgress?.(1.5, 'Fetching Google Sheet', 0);
     await nextFrame();
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+
     let response: Response;
     try {
       response = await fetch(trimmedUrl, {
@@ -946,6 +1174,11 @@ export async function processGoogleSheetClient(
       });
     } finally {
       window.clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onExternalAbort);
+    }
+
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
     }
 
     if (!response.ok) {
@@ -963,6 +1196,10 @@ export async function processGoogleSheetClient(
       let streamPct = 5.0;
 
       while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new DOMException('Cancelled', 'AbortError');
+        }
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
@@ -973,17 +1210,21 @@ export async function processGoogleSheetClient(
           } else {
             streamPct = Math.min(48.5, roundDecimalPct(streamPct + 2.3));
           }
-          onProgress?.(streamPct, 'Downloading CSV');
+          onProgress?.(streamPct, 'Downloading CSV', 0);
           await nextFrame();
         }
       }
       csvText += decoder.decode();
     } else {
-      onProgress?.(25.0, 'Downloading CSV');
+      onProgress?.(25.0, 'Downloading CSV', 0);
       csvText = await response.text();
     }
 
-    onProgress?.(52.0, 'Parsing CSV');
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+
+    onProgress?.(52.0, 'Parsing CSV', 1);
     await nextFrame();
 
     if (
@@ -996,26 +1237,53 @@ export async function processGoogleSheetClient(
       );
     }
 
-    const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: false });
-    onProgress?.(60.0, 'Normalizing rows');
-    await nextFrame();
+    let columns: string[] = [];
+    let rows: Array<Record<string, string>> = [];
+    let detectedSeparator = ',';
 
-    const normalized = await normalizeRecordsIncremental(
-      parsedRaw.rawRows,
-      60.0,
-      99.2,
-      onProgress,
-      'Normalizing rows'
-    );
+    if (typeof Worker !== 'undefined') {
+      const workerOut = await runParseWorkerTask(
+        { kind: 'csv_standard', text: csvText },
+        52.0,
+        'Parsing CSV',
+        (pct, stage) => {
+          const step = pct >= 70 ? 2 : 1;
+          onProgress?.(pct, stage, step);
+        },
+        signal
+      );
+      columns = workerOut.columns;
+      rows = workerOut.rows;
+      detectedSeparator = workerOut.detectedSeparator || ',';
+    } else {
+      const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: false });
+      detectedSeparator = parsedRaw.detectedSeparator;
+      onProgress?.(60.0, 'Normalizing rows', 2);
+      await nextFrame();
+
+      const normalized = await normalizeRecordsIncremental(
+        parsedRaw.rawRows,
+        60.0,
+        99.2,
+        (pct, stage) => onProgress?.(pct, stage, 2),
+        'Normalizing rows'
+      );
+      columns = normalized.columns;
+      rows = normalized.rows;
+    }
+
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
 
     const dataset: CachedSourceDataset = {
       key: def.key,
       segment: def.segment,
-      columns: normalized.columns,
-      rows: normalized.rows,
+      columns,
+      rows,
     };
     applyPostProcessingRules(def, dataset);
-    onProgress?.(100, 'Done');
+    onProgress?.(100, 'Done', totalSteps);
 
     return {
       key: def.key,
@@ -1023,13 +1291,17 @@ export async function processGoogleSheetClient(
       fileType: def.fileType,
       path: trimmedUrl,
       status: 'success',
-      rowCount: normalized.rows.length,
+      rowCount: rows.length,
       loadTimeMs: Math.round(performance.now() - start),
-      columns: normalized.columns,
-      detectedSeparator: parsedRaw.detectedSeparator,
+      columns,
+      detectedSeparator,
       sourceMode: 'url',
     };
   } catch (err) {
+    if (signal?.aborted || isAbortError(err)) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+
     const rawMsg = err instanceof Error ? err.message : 'Failed to fetch Google Sheet CSV';
     const isCorsOrNetwork =
       err instanceof TypeError ||
@@ -1091,14 +1363,15 @@ const READY_LEAD_SPECS: Array<{
   },
 ];
 
-export function getAvailableDndOptionGroups(): {
-  dndLists: DndListId[];
+export function getAvailableDndOptionGroups(customDndSources: CustomDndSource[] = []): {
+  dndLists: MsisdnListId[];
   readyMsisdnLists: ReadyMsisdnListId[];
 } {
   return {
     dndLists: [
       'recent_ordered_customer',
       'metabase_dnd',
+      'extra_dnd_list_lead',
       'kam',
       'manual_exclude_xlsx',
       'manual_exclude_gsheet',
@@ -1108,6 +1381,7 @@ export function getAvailableDndOptionGroups(): {
       'acquisition_ans',
       'retention_dial',
       'retention_ans',
+      ...customDndSources.map((s) => s.id),
     ],
     readyMsisdnLists: [
       'main_cohort',
@@ -1119,6 +1393,13 @@ export function getAvailableDndOptionGroups(): {
       'info_call',
     ],
   };
+}
+
+function resolveDndCacheKey(id: MsisdnListId): MsisdnListId {
+  if (id === 'metabase_DND') return 'metabase_dnd';
+  if (id === 'manual_exclude') return 'manual_exclude_gsheet';
+  if (id === 'ordered_customer') return 'partner_ordered';
+  return id;
 }
 
 function getFilteredLeadDataset(
@@ -1154,7 +1435,8 @@ function getFilteredLeadDataset(
   if (cached) return cached;
 
   const excludeSet = new Set<string>();
-  for (const dndId of cleanIds) {
+  for (const rawDndId of cleanIds) {
+    const dndId = resolveDndCacheKey(rawDndId);
     const list = cachedMsisdnLists[dndId] ?? cachedStaticMsisdnLists[dndId] ?? [];
     for (let i = 0; i < list.length; i++) {
       excludeSet.add(list[i]);
@@ -1480,6 +1762,7 @@ const DND_EXCLUDE_SPECS: Array<{
 }> = [
   { id: 'recent_ordered_customer', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
   { id: 'metabase_dnd', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
+  { id: 'extra_dnd_list_lead', sourceKey: 'extra_dnd_list_lead', sourceLabel: 'extra_dnd_list_lead.xlsx' },
   { id: 'kam', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
   { id: 'manual_exclude_xlsx', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
   { id: 'manual_exclude_gsheet', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
@@ -1501,8 +1784,100 @@ const LEAD_SOURCE_SPECS: Array<{
   { id: 'info_call', sourceKey: 'info_call', sourceLabel: 'info_calls.xlsx' },
 ];
 
-export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): MsisdnListsResponse {
-  const cacheKey = JSON.stringify(filters);
+export async function processCustomDndSourceClient(
+  source: CustomDndSource,
+  file?: File,
+  onProgress?: ProgressCallback
+): Promise<{ rowCount: number; error?: string }> {
+  const virtualDef: PathFieldDefinition = {
+    key: 'manual_exclude',
+    segment: 'system_excludes',
+    fileType: source.fileType === 'URL' ? 'GOOGLE SHEET - AUTO' : source.fileType,
+    label: source.label,
+    defaultPath: source.path,
+  };
+
+  try {
+    let columns: string[] = [];
+    let rows: Array<Record<string, string>> = [];
+
+    if (source.fileType === 'URL' || /^https?:\/\//i.test(source.path.trim())) {
+      onProgress?.(10, 'Fetching custom DND URL');
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+      let response: Response;
+      try {
+        response = await fetch(source.path.trim(), {
+          method: 'GET',
+          mode: 'cors',
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} ${response.statusText}`);
+      }
+      const csvText = await response.text();
+      onProgress?.(55, 'Parsing CSV');
+      const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: true });
+      const normalized = await normalizeRecordsIncremental(parsedRaw.rawRows, 60, 95, onProgress, 'Extracting MSISDNs');
+      columns = normalized.columns;
+      rows = normalized.rows;
+    } else if (file) {
+      const bytes = await readFileBytesIncremental(file, 1, 35, onProgress, 'Reading file');
+      const lower = file.name.toLowerCase();
+      if (source.fileType === 'CSV' || lower.endsWith('.csv') || lower.endsWith('.txt')) {
+        const text = new TextDecoder('utf-8').decode(bytes);
+        const parsedRaw = parseCsvRawWithPapa(text, { autoSep: true });
+        const normalized = await normalizeRecordsIncremental(parsedRaw.rawRows, 45, 95, onProgress, 'Extracting MSISDNs');
+        columns = normalized.columns;
+        rows = normalized.rows;
+      } else {
+        const workbook = XLSX.read(bytes, {
+          type: 'array',
+          dense: true,
+          cellStyles: false,
+          cellFormula: false,
+          cellHTML: false,
+        });
+        const firstSheet = workbook.SheetNames[0];
+        if (!firstSheet) throw new Error(`No worksheets found in ${file.name}`);
+        const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheet], {
+          defval: '',
+          raw: false,
+        });
+        const normalized = await normalizeRecordsIncremental(rawRows, 65, 95, onProgress, 'Extracting MSISDNs');
+        columns = normalized.columns;
+        rows = normalized.rows;
+      }
+    } else {
+      return { rowCount: 0, error: 'Select the local folder containing this file first.' };
+    }
+
+    const msisdns = extractUniqueMsisdns({
+      key: virtualDef.key,
+      segment: 'system_excludes',
+      columns,
+      rows,
+    });
+    cachedStaticMsisdnLists[source.id] = msisdns;
+    cachedFilterCache = null;
+    cachedLeadFilteredRowsCache.clear();
+    onProgress?.(100, 'Done');
+    return { rowCount: msisdns.length };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to load custom DND source';
+    return { rowCount: 0, error: msg };
+  }
+}
+
+export function computeClientMsisdnLists(
+  filters: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = []
+): MsisdnListsResponse {
+  const cacheKey = JSON.stringify({ filters, customIds: customDndSources.map((s) => s.id) });
   if (cachedFilterCache && cachedFilterCache.key === cacheKey) {
     return cachedFilterCache.response;
   }
@@ -1520,6 +1895,18 @@ export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): Msis
       sourceLabel: spec.sourceLabel,
       rowCount: list.length,
       isLoaded: Boolean(ds),
+    });
+  }
+
+  for (const custom of customDndSources) {
+    const list = cachedStaticMsisdnLists[custom.id] ?? [];
+    nextLists[custom.id] = list;
+    dndLists.push({
+      id: custom.id,
+      group: 'dnd',
+      sourceLabel: custom.label || custom.path,
+      rowCount: list.length,
+      isLoaded: custom.id in cachedStaticMsisdnLists,
     });
   }
 

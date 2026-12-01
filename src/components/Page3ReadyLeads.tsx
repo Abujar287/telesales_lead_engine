@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Lock, MoreVertical, Search } from 'lucide-react';
 import {
+  DEFAULT_DND_MAPPINGS,
+  DND_SOURCE_DEFINITIONS,
+  PATH_DEFINITIONS,
+} from '../lib/defaultPaths';
+import {
   getAvailableDndOptionGroups,
   getReadyLeadSummaries,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
+  CustomDndSource,
   LeadDndMappingMap,
   MsisdnListId,
   ReadyLeadListId,
@@ -18,6 +24,7 @@ interface Page3ReadyLeadsProps {
   isProcessing: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
+  customDndSources?: CustomDndSource[];
   onChangeDndMapping: (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => void;
 }
 
@@ -28,11 +35,16 @@ interface MenuAnchor {
   openUpward: boolean;
 }
 
+function formatCleanSourceName(sourceLabel: string): string {
+  return sourceLabel.replace(/\.(xlsx|xls|csv)$/i, '').trim();
+}
+
 export function Page3ReadyLeads({
   dataVersion,
   isProcessing,
   filters,
   dndMappings,
+  customDndSources = [],
   onChangeDndMapping,
 }: Page3ReadyLeadsProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
@@ -40,7 +52,10 @@ export function Page3ReadyLeads({
   const [dropdownSearch, setDropdownSearch] = useState<string>('');
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const optionGroups = useMemo(() => getAvailableDndOptionGroups(), []);
+  const optionGroups = useMemo(
+    () => getAvailableDndOptionGroups(customDndSources),
+    [customDndSources]
+  );
 
   const leads = useMemo(() => {
     void dataVersion;
@@ -90,12 +105,14 @@ export function Page3ReadyLeads({
     }
 
     const rect = buttonEl.getBoundingClientRect();
-    const menuWidth = 300;
-    const menuEstHeight = 360;
+    const menuWidth = 340;
+    const menuEstHeight = 400;
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUpward = spaceBelow < menuEstHeight && rect.top > spaceBelow;
     const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12));
-    const top = openUpward ? Math.max(12, rect.top - 6) : Math.min(window.innerHeight - 12, rect.bottom + 6);
+    const top = openUpward
+      ? Math.max(12, rect.top - 6)
+      : Math.min(window.innerHeight - 12, rect.bottom + 6);
 
     setDropdownSearch('');
     setMenuAnchor({ leadId, top, left, openUpward });
@@ -113,13 +130,111 @@ export function Page3ReadyLeads({
     onChangeDndMapping(leadId, next);
   };
 
+  const getDndDisplayMeta = (id: MsisdnListId) => {
+    const def = DND_SOURCE_DEFINITIONS.find((d) => d.id === id);
+    if (def) {
+      const pathDef = PATH_DEFINITIONS.find((p) => p.key === def.pathKey);
+      const badge =
+        pathDef?.fileType === 'GOOGLE SHEET - AUTO'
+          ? 'AUTO'
+          : pathDef?.fileType ?? 'XLSX';
+      return {
+        displayKey: def.displayKey,
+        label: def.label,
+        badge,
+        category: def.category,
+      };
+    }
+    const custom = customDndSources.find((c) => c.id === id);
+    if (custom) {
+      return {
+        displayKey: custom.id,
+        label: custom.label || custom.id,
+        badge: custom.fileType,
+        category: 'custom' as const,
+      };
+    }
+    return {
+      displayKey: id,
+      label: id,
+      badge: 'LIST',
+      category: 'ready' as const,
+    };
+  };
+
   const searchLower = dropdownSearch.trim().toLowerCase();
-  const filteredDndOptions = searchLower
-    ? optionGroups.dndLists.filter((id) => id.toLowerCase().includes(searchLower))
-    : optionGroups.dndLists;
-  const filteredReadyOptions = searchLower
-    ? optionGroups.readyMsisdnLists.filter((id) => id.toLowerCase().includes(searchLower))
-    : optionGroups.readyMsisdnLists;
+
+  const matchesSearch = (id: MsisdnListId) => {
+    if (!searchLower) return true;
+    const meta = getDndDisplayMeta(id);
+    return (
+      id.toLowerCase().includes(searchLower) ||
+      meta.displayKey.toLowerCase().includes(searchLower) ||
+      meta.label.toLowerCase().includes(searchLower)
+    );
+  };
+
+  const systemDndOptions = DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'system')
+    .map((d) => d.id)
+    .filter(matchesSearch);
+  const callDetailsOptions = DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'call_details')
+    .map((d) => d.id)
+    .filter(matchesSearch);
+  const acqExcludeOptions = DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'acquisition')
+    .map((d) => d.id)
+    .filter(matchesSearch);
+  const customOptions = customDndSources.map((s) => s.id).filter(matchesSearch);
+  const filteredReadyOptions = optionGroups.readyMsisdnLists.filter(matchesSearch);
+
+  const renderPopoverGroup = (
+    title: string,
+    ids: MsisdnListId[],
+    leadId: ReadyLeadListId,
+    selectedIds: MsisdnListId[]
+  ) => {
+    if (ids.length === 0) return null;
+    return (
+      <div>
+        <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          {title}
+        </div>
+        <div className="space-y-0.5">
+          {ids.map((optId) => {
+            const checked = selectedIds.includes(optId);
+            const meta = getDndDisplayMeta(optId);
+            return (
+              <label
+                key={optId}
+                className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 transition-colors ${
+                  checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleDndOption(leadId, optId)}
+                    className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] font-semibold text-slate-800 truncate">
+                      {meta.displayKey}
+                    </div>
+                    {meta.label !== meta.displayKey && (
+                      <div className="text-[10px] text-slate-500 truncate">{meta.label}</div>
+                    )}
+                  </div>
+                </div>
+                <span className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0 font-mono text-[9px] font-semibold text-slate-500">
+                  {meta.badge}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -145,8 +260,9 @@ export function Page3ReadyLeads({
             <thead>
               <tr className="border-b border-slate-200 bg-white text-[11px] text-slate-500">
                 <th className="py-2.5 pl-5 pr-3 font-semibold whitespace-nowrap">List Name</th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">File Source</th>
                 <th className="py-2.5 px-3 font-semibold">DND</th>
-                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-36">Row Count</th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-32">Row Count</th>
                 <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-28">
                   Preview
                 </th>
@@ -155,34 +271,51 @@ export function Page3ReadyLeads({
             <tbody className="divide-y divide-slate-100">
               {leads.map((item) => {
                 const locked = isProcessing || item.rowCount === 0;
-                const dndDisplay =
-                  item.mappedDndIds.length > 0 ? item.mappedDndIds.join(', ') : 'None';
+                const cleanSource = formatCleanSourceName(item.sourceLabel);
 
                 return (
                   <tr key={item.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 pl-5 pr-3 align-middle">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <code className="font-mono text-xs font-semibold text-slate-900">
-                          {item.id}
-                        </code>
-                        <span className="text-[11px] text-slate-500">{item.sourceLabel}</span>
-                        {item.ruleNote && (
-                          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                            {item.ruleNote}
-                          </span>
-                        )}
-                      </div>
+                    {/* 1. List Name (clean identifier only) */}
+                    <td className="py-2.5 pl-5 pr-3 align-middle whitespace-nowrap">
+                      <code className="font-mono text-xs font-semibold text-slate-900">
+                        {item.id}
+                      </code>
                     </td>
 
-                    <td className="py-2.5 px-3 align-middle max-w-[380px]">
+                    {/* 2. File Source */}
+                    <td
+                      className="py-2.5 px-3 align-middle whitespace-nowrap text-xs text-slate-600"
+                      title={item.ruleNote ? `${item.sourceLabel} · ${item.ruleNote}` : item.sourceLabel}
+                    >
+                      {cleanSource}
+                    </td>
+
+                    {/* 3. DND */}
+                    <td className="py-2.5 px-3 align-middle max-w-[360px]">
                       <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`font-mono text-[11px] leading-relaxed break-words ${
-                            item.mappedDndIds.length > 0 ? 'text-slate-700' : 'text-slate-400'
-                          }`}
-                        >
-                          {dndDisplay}
-                        </span>
+                        {item.mappedDndIds.length === 0 ? (
+                          <span className="font-mono text-[11px] text-slate-400">None</span>
+                        ) : (
+                          <div
+                            className="flex flex-wrap items-center gap-1"
+                            title={item.mappedDndIds.map((id) => getDndDisplayMeta(id).displayKey).join(', ')}
+                          >
+                            {item.mappedDndIds.slice(0, 3).map((id) => (
+                              <span
+                                key={id}
+                                className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700"
+                              >
+                                {getDndDisplayMeta(id).displayKey}
+                              </span>
+                            ))}
+                            {item.mappedDndIds.length > 3 && (
+                              <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700 tabular-nums">
+                                +{item.mappedDndIds.length - 3} more
+                              </span>
+                            )}
+                          </div>
+                        )}
+
                         <button
                           type="button"
                           data-dnd-trigger={item.id}
@@ -201,6 +334,7 @@ export function Page3ReadyLeads({
                       </div>
                     </td>
 
+                    {/* 4. Row Count */}
                     <td className="py-2.5 px-3 align-middle font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
                       <span>{item.rowCount.toLocaleString()}</span>
                       {item.excludedCount > 0 && (
@@ -213,6 +347,7 @@ export function Page3ReadyLeads({
                       )}
                     </td>
 
+                    {/* 5. Preview */}
                     <td className="py-2.5 pl-3 pr-5 align-middle text-right whitespace-nowrap">
                       <button
                         type="button"
@@ -233,10 +368,10 @@ export function Page3ReadyLeads({
                             title: item.id,
                             subtitle:
                               item.mappedDndIds.length > 0
-                                ? `${item.sourceLabel} · DND: ${item.mappedDndIds.join(', ')}`
+                                ? `${cleanSource} · DND: ${item.mappedDndIds.join(', ')}`
                                 : item.ruleNote
-                                ? `${item.sourceLabel} · ${item.ruleNote}`
-                                : item.sourceLabel,
+                                ? `${cleanSource} · ${item.ruleNote}`
+                                : cleanSource,
                             dndIds: item.mappedDndIds,
                             filters,
                           })
@@ -259,7 +394,7 @@ export function Page3ReadyLeads({
         </div>
       </section>
 
-      {/* Multi-Select DND Mapping Popover (fixed position prevents clipping inside table overflow) */}
+      {/* Organized Multi-Select DND Mapping Popover */}
       {menuAnchor && activeLead && (
         <div
           ref={menuRef}
@@ -270,24 +405,33 @@ export function Page3ReadyLeads({
             left: menuAnchor.left,
             transform: menuAnchor.openUpward ? 'translateY(-100%)' : undefined,
           }}
-          className="fixed z-50 w-[300px] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg"
+          className="fixed z-50 w-[340px] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
         >
-          <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="font-mono text-[11px] font-bold text-slate-900 truncate">
+              <div className="font-mono text-xs font-bold text-slate-900 truncate">
                 {activeLead.id}
               </div>
               <div className="font-mono text-[10px] text-slate-500 tabular-nums">
-                {activeLead.mappedDndIds.length} selected
+                {activeLead.mappedDndIds.length} DND selected
               </div>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => onChangeDndMapping(activeLead.id, [...optionGroups.dndLists])}
                 className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
               >
                 All DND
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeDndMapping(activeLead.id, [...DEFAULT_DND_MAPPINGS[activeLead.id]])
+                }
+                className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+              >
+                Default
               </button>
               <button
                 type="button"
@@ -302,87 +446,68 @@ export function Page3ReadyLeads({
           <div className="border-b border-slate-100 p-2">
             <div className="relative">
               <Search
-                className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400"
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400"
                 aria-hidden="true"
               />
               <input
                 type="search"
                 value={dropdownSearch}
                 onChange={(e) => setDropdownSearch(e.target.value)}
-                placeholder="Filter DND or Ready MSISDN lists..."
+                placeholder="Search DND or Ready MSISDN..."
                 aria-label="Filter DND lists"
-                className="w-full rounded border border-slate-200 bg-slate-50 py-1 pl-7 pr-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-7 pr-2.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
               />
             </div>
           </div>
 
-          <div className="max-h-64 overflow-y-auto p-1.5 space-y-2">
-            {filteredDndOptions.length > 0 && (
-              <div>
-                <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  DND Lists
-                </div>
-                <div className="space-y-0.5">
-                  {filteredDndOptions.map((optId) => {
-                    const checked = activeLead.mappedDndIds.includes(optId);
-                    return (
-                      <label
-                        key={optId}
-                        className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-slate-50"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleDndOption(activeLead.id, optId)}
-                          className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                        />
-                        <span className="font-mono text-[11px] text-slate-800">{optId}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
+          <div className="max-h-72 overflow-y-auto p-2 space-y-2.5">
+            {renderPopoverGroup(
+              'System Excludes',
+              systemDndOptions,
+              activeLead.id,
+              activeLead.mappedDndIds
+            )}
+            {renderPopoverGroup(
+              'Call Details (Dial / Answer)',
+              callDetailsOptions,
+              activeLead.id,
+              activeLead.mappedDndIds
+            )}
+            {renderPopoverGroup(
+              'Acquisition Excludes',
+              acqExcludeOptions,
+              activeLead.id,
+              activeLead.mappedDndIds
+            )}
+            {renderPopoverGroup(
+              'Custom DND',
+              customOptions,
+              activeLead.id,
+              activeLead.mappedDndIds
+            )}
+            {renderPopoverGroup(
+              'Ready MSISDN Lists',
+              filteredReadyOptions,
+              activeLead.id,
+              activeLead.mappedDndIds
             )}
 
-            {filteredReadyOptions.length > 0 && (
-              <div>
-                <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Ready MSISDN Lists
+            {systemDndOptions.length === 0 &&
+              callDetailsOptions.length === 0 &&
+              acqExcludeOptions.length === 0 &&
+              customOptions.length === 0 &&
+              filteredReadyOptions.length === 0 && (
+                <div className="py-6 text-center text-[11px] text-slate-400">
+                  No matching lists
                 </div>
-                <div className="space-y-0.5">
-                  {filteredReadyOptions.map((optId) => {
-                    const checked = activeLead.mappedDndIds.includes(optId);
-                    return (
-                      <label
-                        key={optId}
-                        className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-slate-50"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleDndOption(activeLead.id, optId)}
-                          className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                        />
-                        <span className="font-mono text-[11px] text-slate-800">{optId}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {filteredDndOptions.length === 0 && filteredReadyOptions.length === 0 && (
-              <div className="py-4 text-center text-[11px] text-slate-400">
-                No matching lists
-              </div>
-            )}
+              )}
           </div>
 
-          <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-3 py-1.5">
+          <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-3 py-2">
             <button
               type="button"
               onClick={() => setMenuAnchor(null)}
-              className="rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              className="rounded-md border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
             >
               Done
             </button>

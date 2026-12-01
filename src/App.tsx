@@ -8,15 +8,22 @@ import { SequentialProcessTable } from './components/SequentialProcessTable';
 import { TopControlBar } from './components/TopControlBar';
 import {
   AUTO_PATH_DEFINITIONS,
+  DEFAULT_DND_MAPPINGS,
   DEFAULT_PATHS,
+  DND_SOURCE_DEFINITIONS,
   LOCAL_PATH_DEFINITIONS,
+  LOCAL_STORAGE_CUSTOM_DND_KEY,
   LOCAL_STORAGE_DND_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
   PATH_DEFINITIONS,
+  READY_LEAD_DEFINITIONS,
   SEGMENTS,
 } from './lib/defaultPaths';
 import {
   computeClientMsisdnLists,
+  getTotalStepsForPathKey,
+  isAbortError,
+  processCustomDndSourceClient,
   processGoogleSheetClient,
   processLocalFileClient,
   resetClientDatasets,
@@ -25,6 +32,7 @@ import {
 import type {
   AppPage,
   CallDetailsFilterConfig,
+  CustomDndSource,
   LeadDndMappingMap,
   MsisdnListId,
   PathKey,
@@ -66,6 +74,14 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   };
 }
 
+function cloneDefaultDndMappings(): LeadDndMappingMap {
+  const copy = {} as LeadDndMappingMap;
+  for (const def of READY_LEAD_DEFINITIONS) {
+    copy[def.id] = [...DEFAULT_DND_MAPPINGS[def.id]];
+  }
+  return copy;
+}
+
 function loadDndMappings(): Partial<LeadDndMappingMap> {
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_DND_MAPPINGS_KEY);
@@ -81,6 +97,25 @@ function loadDndMappings(): Partial<LeadDndMappingMap> {
 function saveDndMappings(mappings: Partial<LeadDndMappingMap>): void {
   try {
     window.localStorage.setItem(LOCAL_STORAGE_DND_MAPPINGS_KEY, JSON.stringify(mappings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadCustomDndSources(): CustomDndSource[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CustomDndSource[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomDndSources(sources: CustomDndSource[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_CUSTOM_DND_KEY, JSON.stringify(sources));
   } catch {
     // Ignore storage quota errors
   }
@@ -102,6 +137,22 @@ function saveLocalPaths(paths: PathMap): void {
     window.localStorage.setItem(LOCAL_STORAGE_PATHS_KEY, JSON.stringify(paths));
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+async function persistConfigToServer(payload: {
+  paths?: PathMap;
+  dndMappings?: Partial<LeadDndMappingMap>;
+  customDndSources?: CustomDndSource[];
+}): Promise<void> {
+  try {
+    await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Keep localStorage functional even if backend persistence fails
   }
 }
 
@@ -163,7 +214,7 @@ function buildQueueFromMatches(
       status: 'queued',
       progressPct: 0,
       completedSteps: 0,
-      totalSteps: 1,
+      totalSteps: getTotalStepsForPathKey(def.key, isAuto),
     };
   });
 }
@@ -183,8 +234,11 @@ export default function App() {
   );
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isCompletedForSelection, setIsCompletedForSelection] = useState<boolean>(false);
+  const [isCancelled, setIsCancelled] = useState<boolean>(false);
+  const [queueResetVersion, setQueueResetVersion] = useState<number>(0);
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const timerRef = useRef<number | null>(null);
+  const processAbortRef = useRef<AbortController | null>(null);
 
   // Tabs & modals
   const [activePage, setActivePage] = useState<AppPage>('loader');
@@ -194,12 +248,57 @@ export default function App() {
   const [dndMappings, setDndMappings] = useState<Partial<LeadDndMappingMap>>(() =>
     loadDndMappings()
   );
+  const [customDndSources, setCustomDndSources] = useState<CustomDndSource[]>(() =>
+    loadCustomDndSources()
+  );
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
+  const [drawerSection, setDrawerSection] = useState<'paths' | 'dnd'>('paths');
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
+
+  // Sync config.json on initial mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/config');
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          paths?: PathMap;
+          dndMappings?: Partial<LeadDndMappingMap>;
+          customDndSources?: CustomDndSource[];
+        };
+        if (cancelled) return;
+
+        const hasLocalPaths = Boolean(window.localStorage.getItem(LOCAL_STORAGE_PATHS_KEY));
+        if (!hasLocalPaths && data.paths) {
+          const mergedPaths = { ...DEFAULT_PATHS, ...data.paths };
+          setPaths(mergedPaths);
+          saveLocalPaths(mergedPaths);
+        }
+
+        const hasLocalDnd = Boolean(window.localStorage.getItem(LOCAL_STORAGE_DND_MAPPINGS_KEY));
+        if (data.dndMappings && Object.keys(data.dndMappings).length > 0 && !hasLocalDnd) {
+          setDndMappings(data.dndMappings);
+          saveDndMappings(data.dndMappings);
+        }
+
+        const hasLocalCustom = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY));
+        if (Array.isArray(data.customDndSources) && data.customDndSources.length > 0 && !hasLocalCustom) {
+          setCustomDndSources(data.customDndSources);
+          saveCustomDndSources(data.customDndSources);
+        }
+      } catch {
+        // Ignore if server config endpoint is unavailable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleChangeLeadDnd = useCallback(
     (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
@@ -209,17 +308,56 @@ export default function App() {
           [leadId]: Array.from(new Set(nextIds)),
         };
         saveDndMappings(next);
+        void persistConfigToServer({ dndMappings: next });
         return next;
       });
     },
     []
   );
 
+  const handleResetAllDndMappings = useCallback(() => {
+    const defaults = cloneDefaultDndMappings();
+    setDndMappings(defaults);
+    saveDndMappings(defaults);
+    void persistConfigToServer({ dndMappings: defaults });
+  }, []);
+
+  const handleAddCustomDndSource = useCallback((source: CustomDndSource) => {
+    setCustomDndSources((prev) => {
+      const next = [...prev.filter((s) => s.id !== source.id), source];
+      saveCustomDndSources(next);
+      void persistConfigToServer({ customDndSources: next });
+      return next;
+    });
+  }, []);
+
+  const handleRemoveCustomDndSource = useCallback((id: string) => {
+    setCustomDndSources((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      saveCustomDndSources(next);
+      void persistConfigToServer({ customDndSources: next });
+      return next;
+    });
+    setDndMappings((prev) => {
+      const next: Partial<LeadDndMappingMap> = { ...prev };
+      for (const def of READY_LEAD_DEFINITIONS) {
+        const arr = next[def.id];
+        if (arr && arr.includes(id)) {
+          next[def.id] = arr.filter((item) => item !== id);
+        }
+      }
+      saveDndMappings(next);
+      void persistConfigToServer({ dndMappings: next });
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }
+      processAbortRef.current?.abort();
     };
   }, []);
 
@@ -262,7 +400,9 @@ export default function App() {
       setStagedMatches(nextMatches);
       setQueueItems(buildQueueFromMatches(targetPaths, nextMatches));
       setIsCompletedForSelection(false);
+      setIsCancelled(false);
       setElapsedMs(0);
+      setQueueResetVersion((v) => v + 1);
 
       const scanMs = Math.max(1, Math.round(performance.now() - t0));
       const rootFolder = entries[0]?.displayRelPath.split('/')[0] || '';
@@ -302,12 +442,20 @@ export default function App() {
     try {
       setPaths(nextPaths);
       saveLocalPaths(nextPaths);
+      await persistConfigToServer({
+        paths: nextPaths,
+        dndMappings,
+        customDndSources,
+      });
 
       if (lastScannedFiles.length > 0) {
         applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths);
       } else {
         setQueueItems(buildQueueFromMatches(nextPaths, stagedMatches));
         setIsCompletedForSelection(false);
+        setIsCancelled(false);
+        setElapsedMs(0);
+        setQueueResetVersion((v) => v + 1);
       }
       setIsDrawerOpen(false);
     } catch (err) {
@@ -321,11 +469,15 @@ export default function App() {
     const defaults = { ...DEFAULT_PATHS };
     setPaths(defaults);
     saveLocalPaths(defaults);
+    await persistConfigToServer({ paths: defaults });
     if (lastScannedFiles.length > 0) {
       applyFolderEntriesAgainstPaths(lastScannedFiles, defaults);
     } else {
       setQueueItems(buildQueueFromMatches(defaults, stagedMatches));
       setIsCompletedForSelection(false);
+      setIsCancelled(false);
+      setElapsedMs(0);
+      setQueueResetVersion((v) => v + 1);
     }
   };
 
@@ -338,9 +490,19 @@ export default function App() {
     []
   );
 
-  const handleProcess = async () => {
-    const initialQueue = buildQueueFromMatches(paths, stagedMatches);
+  const handleCancelProcess = useCallback(() => {
+    processAbortRef.current?.abort();
+  }, []);
 
+  const handleProcess = async () => {
+    if (isProcessing) return;
+
+    const initialQueue = buildQueueFromMatches(paths, stagedMatches);
+    const abortController = new AbortController();
+    processAbortRef.current = abortController;
+
+    setIsCancelled(false);
+    setQueueResetVersion((v) => v + 1);
     setQueueItems(initialQueue);
     setIsProcessing(true);
     setIsCompletedForSelection(false);
@@ -360,6 +522,10 @@ export default function App() {
       resetClientDatasets();
 
       for (let i = 0; i < initialQueue.length; i++) {
+        if (abortController.signal.aborted) {
+          break;
+        }
+
         const item = initialQueue[i];
         const def = PATH_DEFINITIONS.find((d) => d.key === item.key);
         if (!def) continue;
@@ -376,13 +542,32 @@ export default function App() {
         try {
           const result =
             def.fileType === 'GOOGLE SHEET - AUTO'
-              ? await processGoogleSheetClient(def, paths[def.key], (pct, stageLabel) => {
-                  updateQueueItem(item.key, { progressPct: pct, stageLabel });
-                })
+              ? await processGoogleSheetClient(
+                  def,
+                  paths[def.key],
+                  (pct, stageLabel, completedSteps) => {
+                    updateQueueItem(item.key, {
+                      progressPct: pct,
+                      stageLabel,
+                      ...(completedSteps !== undefined ? { completedSteps } : {}),
+                    });
+                  },
+                  abortController.signal
+                )
               : stagedFile
-              ? await processLocalFileClient(def, paths[def.key], stagedFile, (pct, stageLabel) => {
-                  updateQueueItem(item.key, { progressPct: pct, stageLabel });
-                })
+              ? await processLocalFileClient(
+                  def,
+                  paths[def.key],
+                  stagedFile,
+                  (pct, stageLabel, completedSteps) => {
+                    updateQueueItem(item.key, {
+                      progressPct: pct,
+                      stageLabel,
+                      ...(completedSteps !== undefined ? { completedSteps } : {}),
+                    });
+                  },
+                  abortController.signal
+                )
               : {
                   key: def.key,
                   segment: def.segment,
@@ -395,12 +580,20 @@ export default function App() {
                   error: 'Select the local folder containing this file first.',
                 };
 
+          if (abortController.signal.aborted) {
+            updateQueueItem(item.key, {
+              status: 'cancelled',
+              stageLabel: 'Cancelled',
+            });
+            break;
+          }
+
           if (result.status === 'success') {
             updateQueueItem(item.key, {
               status: 'done',
               progressPct: 100,
               stageLabel: undefined,
-              completedSteps: 1,
+              completedSteps: item.totalSteps,
               rowCount: result.rowCount,
             });
           } else {
@@ -408,33 +601,77 @@ export default function App() {
               status: 'error',
               progressPct: 100,
               stageLabel: undefined,
-              completedSteps: 1,
+              completedSteps: item.totalSteps,
               error: result.error || 'Failed to read source',
             });
           }
         } catch (fileErr) {
+          if (isAbortError(fileErr) || abortController.signal.aborted) {
+            updateQueueItem(item.key, {
+              status: 'cancelled',
+              stageLabel: 'Cancelled',
+            });
+            break;
+          }
           const msg =
             fileErr instanceof Error ? fileErr.message : `Failed to process ${item.fileName}`;
           updateQueueItem(item.key, {
             status: 'error',
             progressPct: 100,
             stageLabel: undefined,
-            completedSteps: 1,
+            completedSteps: item.totalSteps,
             error: msg,
           });
         }
       }
 
-      computeClientMsisdnLists(callDetailsFilters);
+      if (abortController.signal.aborted) {
+        setIsCancelled(true);
+        computeClientMsisdnLists(callDetailsFilters, customDndSources);
+        setDataVersion((v) => v + 1);
+        return;
+      }
+
+      for (const customSrc of customDndSources) {
+        if (abortController.signal.aborted) break;
+        const expectedName = getBaseFilename(customSrc.path);
+        const expectedTail = getTailPath(customSrc.path);
+        const matchedFile =
+          lastScannedFiles.find(
+            (e) =>
+              e.relPath &&
+              expectedTail &&
+              (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
+          )?.file ||
+          lastScannedFiles.find((e) => e.file.name.trim().toLowerCase() === expectedName)?.file;
+
+        if (customSrc.fileType === 'URL' || /^https?:\/\//i.test(customSrc.path) || matchedFile) {
+          await processCustomDndSourceClient(customSrc, matchedFile);
+        }
+      }
+
+      if (abortController.signal.aborted) {
+        setIsCancelled(true);
+        computeClientMsisdnLists(callDetailsFilters, customDndSources);
+        setDataVersion((v) => v + 1);
+        return;
+      }
+
+      computeClientMsisdnLists(callDetailsFilters, customDndSources);
       setIsCompletedForSelection(true);
       setDataVersion((v) => v + 1);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Sequential processing failed');
+      if (isAbortError(err) || abortController.signal.aborted) {
+        setIsCancelled(true);
+      } else {
+        setApiError(err instanceof Error ? err.message : 'Sequential processing failed');
+      }
     } finally {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
         timerRef.current = null;
       }
+      processAbortRef.current = null;
       setElapsedMs(Math.round(performance.now() - startWall));
       setIsProcessing(false);
     }
@@ -445,6 +682,25 @@ export default function App() {
     () => LOCAL_PATH_DEFINITIONS.filter((d) => Boolean(stagedMatches[d.key])).length,
     [stagedMatches]
   );
+
+  const retentionMappedIds = dndMappings.retention_lead ?? [];
+  const totalDndRulesCount = useMemo(
+    () =>
+      READY_LEAD_DEFINITIONS.reduce(
+        (sum, lead) => sum + (dndMappings[lead.id]?.length ?? 0),
+        0
+      ),
+    [dndMappings]
+  );
+
+  const retentionDndPreviewText = useMemo(() => {
+    if (retentionMappedIds.length === 0) return 'None active';
+    const labels = retentionMappedIds.map((id) => {
+      const def = DND_SOURCE_DEFINITIONS.find((d) => d.id === id);
+      return def?.displayKey ?? id;
+    });
+    return labels.join(', ');
+  }, [retentionMappedIds]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -459,7 +715,11 @@ export default function App() {
         scanSummary={scanSummary}
         onSelectFolderFiles={handleSelectFolderFiles}
         onProcess={handleProcess}
-        onOpenSettings={() => setIsDrawerOpen(true)}
+        onCancel={handleCancelProcess}
+        onOpenSettings={() => {
+          setDrawerSection('paths');
+          setIsDrawerOpen(true);
+        }}
       />
 
       <main className="mx-auto max-w-[1440px] px-6 py-6 space-y-5">
@@ -474,36 +734,57 @@ export default function App() {
 
         {activePage === 'loader' ? (
           <>
-            {/* Top Segment Count Strip (Click any segment to view/edit paths in popup) */}
+            {/* Top Segment Count Strip + Active DND Mapping Summary Badge */}
             <section
               aria-label="Segment Path Counts"
-              className="flex flex-wrap items-center gap-2"
+              className="flex flex-wrap items-center justify-between gap-2"
             >
-              {SEGMENTS.map((seg) => {
-                const segDefs = PATH_DEFINITIONS.filter((d) => d.segment === seg.id);
-                const segMatched = segDefs.filter(
-                  (d) => d.fileType === 'GOOGLE SHEET - AUTO' || Boolean(stagedMatches[d.key])
-                ).length;
-                return (
-                  <button
-                    key={seg.id}
-                    type="button"
-                    onClick={() => setActiveSegmentModal(seg.id)}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50/40 whitespace-nowrap"
-                  >
-                    <span>{seg.shortLabel}</span>
-                    <span className="text-slate-300">·</span>
-                    <span className="font-mono font-bold text-slate-900 tabular-nums">
-                      {segDefs.length}
-                    </span>
-                    {segMatched > 0 && (
-                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
-                        {segMatched} ready
+              <div className="flex flex-wrap items-center gap-2">
+                {SEGMENTS.map((seg) => {
+                  const segDefs = PATH_DEFINITIONS.filter((d) => d.segment === seg.id);
+                  const segMatched = segDefs.filter(
+                    (d) => d.fileType === 'GOOGLE SHEET - AUTO' || Boolean(stagedMatches[d.key])
+                  ).length;
+                  return (
+                    <button
+                      key={seg.id}
+                      type="button"
+                      onClick={() => setActiveSegmentModal(seg.id)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50/40 whitespace-nowrap"
+                    >
+                      <span>{seg.shortLabel}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        {segDefs.length}
                       </span>
-                    )}
-                  </button>
-                );
-              })}
+                      {segMatched > 0 && (
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
+                          {segMatched} ready
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerSection('dnd');
+                  setIsDrawerOpen(true);
+                }}
+                title={`Active retention_lead DND: ${retentionDndPreviewText}`}
+                className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-400 hover:bg-blue-50/40 whitespace-nowrap"
+              >
+                <span className="font-mono font-semibold text-slate-900">retention_lead DND</span>
+                <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-700 tabular-nums">
+                  {retentionMappedIds.length} active
+                </span>
+                <span className="text-slate-300">·</span>
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {totalDndRulesCount} rules
+                </span>
+              </button>
             </section>
 
             {/* Unified Fast Sequential Processing Table */}
@@ -511,15 +792,20 @@ export default function App() {
               items={queueItems}
               isProcessing={isProcessing}
               isCompletedForSelection={isCompletedForSelection}
+              isCancelled={isCancelled}
               elapsedMs={elapsedMs}
-              onPreviewFile={(item) =>
+              queueResetVersion={queueResetVersion}
+              onCancel={handleCancelProcess}
+              onPreviewFile={(item) => {
+                const matchedDef = PATH_DEFINITIONS.find((d) => d.key === item.key);
+                if (!matchedDef) return;
                 setFilePreviewTarget({
                   kind: 'source',
-                  key: item.key,
+                  key: matchedDef.key,
                   title: item.fileName,
                   subtitle: item.ruleBadge ? `${item.sizeLabel} · ${item.ruleBadge}` : item.sizeLabel,
-                })
-              }
+                });
+              }}
             />
           </>
         ) : activePage === 'dnd_lists' ? (
@@ -528,6 +814,7 @@ export default function App() {
             onChangeFilters={setCallDetailsFilters}
             dataVersion={dataVersion}
             isProcessing={isProcessing}
+            customDndSources={customDndSources}
           />
         ) : (
           <Page3ReadyLeads
@@ -535,6 +822,7 @@ export default function App() {
             isProcessing={isProcessing}
             filters={callDetailsFilters}
             dndMappings={dndMappings}
+            customDndSources={customDndSources}
             onChangeDndMapping={handleChangeLeadDnd}
           />
         )}
@@ -555,14 +843,21 @@ export default function App() {
         onSavePaths={handleSavePaths}
       />
 
-      {/* Full Path Settings Drawer */}
+      {/* Full Path Settings Drawer (with DND Mapping Section) */}
       <PathConfigDrawer
         isOpen={isDrawerOpen}
+        initialSection={drawerSection}
         paths={paths}
+        dndMappings={dndMappings}
+        customDndSources={customDndSources}
         isSaving={isSavingPaths}
         onClose={() => setIsDrawerOpen(false)}
         onSavePaths={handleSavePaths}
         onResetDefaults={handleResetDefaults}
+        onChangeDndMapping={handleChangeLeadDnd}
+        onResetAllDndMappings={handleResetAllDndMappings}
+        onAddCustomDndSource={handleAddCustomDndSource}
+        onRemoveCustomDndSource={handleRemoveCustomDndSource}
       />
     </div>
   );

@@ -3,6 +3,7 @@ import { Check, Eye } from 'lucide-react';
 import { computeClientMsisdnLists } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
+  CustomDndSource,
   DateRangeRule,
   MsisdnListId,
   MsisdnListSummary,
@@ -14,6 +15,7 @@ interface Page2DndListsProps {
   onChangeFilters: (next: CallDetailsFilterConfig) => void;
   dataVersion: number;
   isProcessing: boolean;
+  customDndSources?: CustomDndSource[];
 }
 
 function addDaysIso(isoDate: string, deltaDays: number): string {
@@ -144,6 +146,7 @@ export function Page2DndLists({
   onChangeFilters,
   dataVersion,
   isProcessing,
+  customDndSources = [],
 }: Page2DndListsProps) {
   const [acqDraft, setAcqDraft] = useState(filters.acquisition);
   const [retDraft, setRetDraft] = useState(filters.retention);
@@ -162,8 +165,8 @@ export function Page2DndLists({
 
   const listsData = useMemo(() => {
     void dataVersion;
-    return computeClientMsisdnLists(filters);
-  }, [filters, dataVersion]);
+    return computeClientMsisdnLists(filters, customDndSources);
+  }, [filters, dataVersion, customDndSources]);
 
   const isAcqDirty =
     !rulesEqual(acqDraft.acquisition_dial, filters.acquisition.acquisition_dial) ||

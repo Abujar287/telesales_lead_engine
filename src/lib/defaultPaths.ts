@@ -1,4 +1,12 @@
-import { PathFieldDefinition, PathKey, PathMap, SegmentDefinition } from '../types';
+import type {
+  DndListId,
+  LeadDndMappingMap,
+  PathFieldDefinition,
+  PathKey,
+  PathMap,
+  ReadyLeadListId,
+  SegmentDefinition,
+} from '../types';
 
 export const SEGMENTS: SegmentDefinition[] = [
   {
@@ -188,8 +196,222 @@ export const LOCAL_STORAGE_PATHS_KEY = 'telesales_lead_engine_paths_v1';
 export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mappings_v1';
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
 export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
+export const LOCAL_STORAGE_CUSTOM_DND_KEY = 'telesales_lead_engine_custom_dnd_v1';
 
 export const DEFAULT_RECENT_FOLDERS: string[] = [
   'H:/My Drive/Python/Telesales_Lead',
   'H:/My Drive/Python/Telesales_Lead/Extra_File',
 ];
+
+export interface ReadyLeadDefinition {
+  id: ReadyLeadListId;
+  sourceKey: PathKey;
+  defaultSourceHint: string;
+  dynamicSourceHint?: string;
+  fileType: 'XLSX' | 'CSV';
+  ruleNote?: string;
+  isPrimary?: boolean;
+}
+
+export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [
+  {
+    id: 'retention_lead',
+    sourceKey: 'main_cohort',
+    defaultSourceHint: 'Main Cohort.xlsx',
+    dynamicSourceHint: 'Main Cohort On ({Selected_Date}).xlsx',
+    fileType: 'XLSX',
+    ruleNote: 'Customer_Status_Details != "0 Served cold"',
+    isPrimary: true,
+  },
+  {
+    id: 'zero_served_lead',
+    sourceKey: 'main_cohort',
+    defaultSourceHint: 'Main Cohort.xlsx',
+    fileType: 'XLSX',
+    ruleNote: 'Customer_Status_Details == "0 Served cold"',
+  },
+  {
+    id: 'new_reg_lead',
+    sourceKey: 'new_reg',
+    defaultSourceHint: 'new_reg.xlsx',
+    fileType: 'XLSX',
+  },
+  {
+    id: 'info_call_lead',
+    sourceKey: 'info_call',
+    defaultSourceHint: 'info_calls.xlsx',
+    fileType: 'XLSX',
+  },
+  {
+    id: 'internal_aqn_lead',
+    sourceKey: 'internal_cold_raw',
+    defaultSourceHint: 'Internal Cold Call Raw.xlsx',
+    fileType: 'XLSX',
+  },
+  {
+    id: 'external_aqn_lead',
+    sourceKey: 'external_cold_main_raw',
+    defaultSourceHint: 'All City Cold.csv',
+    fileType: 'CSV',
+    ruleNote: 'latin1, auto-sep',
+  },
+  {
+    id: 'ib_called_non_ordered_lead',
+    sourceKey: 'ib_call',
+    defaultSourceHint: 'ib_called_non_ordered_lead.csv',
+    fileType: 'CSV',
+  },
+  {
+    id: 'plus_80_sec_lead',
+    sourceKey: 'plus_45',
+    defaultSourceHint: 'plus_45.csv',
+    fileType: 'CSV',
+    ruleNote: 'CLM_Mapping = "plus_80_sec_lead"',
+  },
+];
+
+export interface DndSourceDefinition {
+  id: DndListId;
+  displayKey: string;
+  pathKey: PathKey;
+  label: string;
+  defaultSourceHint: string;
+  category: 'system' | 'acquisition' | 'call_details';
+}
+
+export const DND_SOURCE_DEFINITIONS: DndSourceDefinition[] = [
+  {
+    id: 'metabase_dnd',
+    displayKey: 'metabase_DND',
+    pathKey: 'metabase_DND',
+    label: 'Metabase DND List',
+    defaultSourceHint: 'metabase dnd list.xlsx',
+    category: 'system',
+  },
+  {
+    id: 'extra_dnd_list_lead',
+    displayKey: 'extra_dnd_list_lead',
+    pathKey: 'extra_dnd_list_lead',
+    label: 'Extra DND List Lead',
+    defaultSourceHint: 'extra_dnd_list_lead.xlsx',
+    category: 'system',
+  },
+  {
+    id: 'recent_ordered_customer',
+    displayKey: 'recent_ordered_customer',
+    pathKey: 'recent_ordered_customer',
+    label: 'Recent Ordered Customer',
+    defaultSourceHint: 'recent_ordered_customer.xlsx',
+    category: 'system',
+  },
+  {
+    id: 'kam',
+    displayKey: 'kam',
+    pathKey: 'kam',
+    label: 'KAM Tagged Customer List',
+    defaultSourceHint: 'KAM Tagged Customer List.xlsx',
+    category: 'system',
+  },
+  {
+    id: 'manual_exclude_xlsx',
+    displayKey: 'manual_exclude_xlsx',
+    pathKey: 'manual_exclude_xlsx',
+    label: 'Manual Exclude List (Excel)',
+    defaultSourceHint: 'Manual Exclude list.xlsx',
+    category: 'system',
+  },
+  {
+    id: 'manual_exclude_gsheet',
+    displayKey: 'manual_exclude',
+    pathKey: 'manual_exclude',
+    label: 'Manual Exclude (Google Sheet)',
+    defaultSourceHint: 'Google Sheet CSV',
+    category: 'system',
+  },
+  {
+    id: 'partner_ordered',
+    displayKey: 'partner_ordered',
+    pathKey: 'ordered_customer',
+    label: 'Partner Ordered Customer List',
+    defaultSourceHint: 'Partner Ordered Customer list.xlsx',
+    category: 'acquisition',
+  },
+  {
+    id: 'out_of_area',
+    displayKey: 'out_of_area',
+    pathKey: 'out_of_area',
+    label: 'Out Of Area & S Manager Customer',
+    defaultSourceHint: 'Out Of Area & S Manager Customer.xlsx',
+    category: 'acquisition',
+  },
+  {
+    id: 'retention_dial',
+    displayKey: 'retention_dial',
+    pathKey: 'previous_month',
+    label: 'Retention Dial (Sheet1)',
+    defaultSourceHint: 'Call_Details_For_TS_Cohort.xlsx',
+    category: 'call_details',
+  },
+  {
+    id: 'retention_ans',
+    displayKey: 'retention_ans',
+    pathKey: 'previous_month',
+    label: 'Retention Answer (Sheet2)',
+    defaultSourceHint: 'Call_Details_For_TS_Cohort.xlsx',
+    category: 'call_details',
+  },
+  {
+    id: 'acquisition_dial',
+    displayKey: 'acquisition_dial',
+    pathKey: 'previous_month',
+    label: 'Acquisition Dial (Sheet1)',
+    defaultSourceHint: 'Call_Details_For_TS_Cohort.xlsx',
+    category: 'call_details',
+  },
+  {
+    id: 'acquisition_ans',
+    displayKey: 'acquisition_ans',
+    pathKey: 'previous_month',
+    label: 'Acquisition Answer (Sheet2)',
+    defaultSourceHint: 'Call_Details_For_TS_Cohort.xlsx',
+    category: 'call_details',
+  },
+];
+
+export const ALL_BUILT_IN_DND_IDS: DndListId[] = DND_SOURCE_DEFINITIONS.map((d) => d.id);
+
+const RETENTION_DEFAULT_DND: DndListId[] = [
+  'metabase_dnd',
+  'extra_dnd_list_lead',
+  'recent_ordered_customer',
+  'kam',
+  'manual_exclude_xlsx',
+  'manual_exclude_gsheet',
+  'retention_dial',
+  'retention_ans',
+];
+
+const ACQUISITION_DEFAULT_DND: DndListId[] = [
+  'metabase_dnd',
+  'extra_dnd_list_lead',
+  'recent_ordered_customer',
+  'kam',
+  'manual_exclude_xlsx',
+  'manual_exclude_gsheet',
+  'partner_ordered',
+  'out_of_area',
+  'acquisition_dial',
+  'acquisition_ans',
+];
+
+export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
+  retention_lead: [...RETENTION_DEFAULT_DND],
+  zero_served_lead: [...RETENTION_DEFAULT_DND],
+  new_reg_lead: [...ACQUISITION_DEFAULT_DND],
+  info_call_lead: [...ACQUISITION_DEFAULT_DND],
+  internal_aqn_lead: [...ACQUISITION_DEFAULT_DND],
+  external_aqn_lead: [...ACQUISITION_DEFAULT_DND],
+  ib_called_non_ordered_lead: [...ACQUISITION_DEFAULT_DND],
+  plus_80_sec_lead: [...ACQUISITION_DEFAULT_DND],
+};
+

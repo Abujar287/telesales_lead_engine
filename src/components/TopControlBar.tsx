@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Check, FolderOpen, Loader2, MoreVertical, Play } from 'lucide-react';
+import { Check, FolderOpen, Loader2, MoreVertical, Play, X } from 'lucide-react';
 import type { AppPage } from '../types';
 
 interface TopControlBarProps {
@@ -13,6 +13,7 @@ interface TopControlBarProps {
   scanSummary: string | null;
   onSelectFolderFiles: (files: FileList) => void;
   onProcess: () => void;
+  onCancel?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -27,6 +28,7 @@ export function TopControlBar({
   scanSummary,
   onSelectFolderFiles,
   onProcess,
+  onCancel,
   onOpenSettings,
 }: TopControlBarProps) {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -149,6 +151,17 @@ export function TopControlBar({
                     : 'Process'}
                 </span>
               </button>
+
+              {isProcessing && onCancel && (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              )}
             </>
           )}
 

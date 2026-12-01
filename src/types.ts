@@ -113,7 +113,7 @@ export interface PaginatedPreviewResponse {
   rows: Array<Record<string, string>>;
 }
 
-export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error';
+export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error' | 'cancelled';
 
 export interface ProcessingQueueItem {
   key: PathKey;
@@ -160,6 +160,13 @@ export interface ReadyLeadSummary {
 
 export type LeadDndMappingMap = Record<ReadyLeadListId, MsisdnListId[]>;
 
+export interface CustomDndSource {
+  id: string;
+  label: string;
+  path: string;
+  fileType: 'XLSX' | 'CSV' | 'URL';
+}
+
 export interface DatasetPreviewResponse {
   title: string;
   subtitle: string;
@@ -193,6 +200,7 @@ export type DndListId =
   | 'recent_ordered_customer'
   | 'metabase_dnd'
   | 'kam'
+  | 'extra_dnd_list_lead'
   | 'manual_exclude_xlsx'
   | 'manual_exclude_gsheet'
   | 'partner_ordered'
@@ -211,7 +219,7 @@ export type ReadyMsisdnListId =
   | 'ib_call'
   | 'info_call';
 
-export type MsisdnListId = DndListId | ReadyMsisdnListId;
+export type MsisdnListId = DndListId | ReadyMsisdnListId | (string & {});
 
 export interface MsisdnListSummary {
   id: MsisdnListId;
