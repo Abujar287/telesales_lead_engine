@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Eye } from 'lucide-react';
+import { computeClientMsisdnLists } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
   DateRangeRule,
   MsisdnListId,
   MsisdnListSummary,
-  MsisdnListsResponse,
 } from '../types';
 import { MsisdnViewModal } from './MsisdnViewModal';
 
@@ -123,27 +123,15 @@ export function Page2DndLists({
   onChangeFilters,
   dataVersion,
 }: Page2DndListsProps) {
-  const [listsData, setListsData] = useState<MsisdnListsResponse | null>(null);
   const [modalTarget, setModalTarget] = useState<{
     id: MsisdnListId;
     title: string;
   } | null>(null);
 
-  const fetchLists = useCallback(async (cfg: CallDetailsFilterConfig) => {
-    const res = await fetch('/api/msisdn-lists', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filters: cfg }),
-    });
-    if (res.ok) {
-      const json: MsisdnListsResponse = await res.json();
-      setListsData(json);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchLists(filters);
-  }, [filters, dataVersion, fetchLists]);
+  const listsData = useMemo(() => {
+    void dataVersion;
+    return computeClientMsisdnLists(filters);
+  }, [filters, dataVersion]);
 
   const renderCompactTable = (title: string, rows: MsisdnListSummary[]) => (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Copy, Download, Search, X } from 'lucide-react';
-import type { MsisdnListId, MsisdnPreviewResponse } from '../types';
+import { getClientMsisdnExportText, getClientMsisdnPreview } from '../lib/clientProcessor';
+import type { MsisdnListId } from '../types';
 
 interface MsisdnViewModalProps {
   listId: MsisdnListId | null;
@@ -13,8 +14,6 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(50);
-  const [data, setData] = useState<MsisdnPreviewResponse | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
   const [copiedAll, setCopiedAll] = useState<boolean>(false);
 
   useEffect(() => {
@@ -29,7 +28,7 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
     const t = window.setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
       setPage(1);
-    }, 150);
+    }, 120);
     return () => window.clearTimeout(t);
   }, [searchInput]);
 
@@ -42,48 +41,35 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
     return () => window.removeEventListener('keydown', onKey);
   }, [listId, onClose]);
 
-  useEffect(() => {
-    if (!listId) return;
-    let cancelled = false;
-    const fetchSlice = async () => {
-      setIsLoading(true);
-      try {
-        const params = new URLSearchParams({
-          listId,
-          search: debouncedSearch,
-          page: String(page),
-          pageSize: String(pageSize),
-        });
-        const res = await fetch(`/api/msisdn-list/preview?${params.toString()}`);
-        if (res.ok) {
-          const json: MsisdnPreviewResponse = await res.json();
-          if (!cancelled) setData(json);
-        }
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    };
-    fetchSlice();
-    return () => {
-      cancelled = true;
-    };
+  const data = useMemo(() => {
+    if (!listId) return null;
+    return getClientMsisdnPreview(listId, debouncedSearch, page, pageSize);
   }, [listId, debouncedSearch, page, pageSize]);
 
   if (!listId) return null;
 
   const handleCopyAll = async () => {
     try {
-      const res = await fetch(
-        `/api/msisdn-list/export?listId=${encodeURIComponent(listId)}&format=txt`
-      );
-      if (!res.ok) return;
-      const text = await res.text();
+      const text = getClientMsisdnExportText(listId, 'txt');
       await navigator.clipboard.writeText(text);
       setCopiedAll(true);
       window.setTimeout(() => setCopiedAll(false), 1800);
     } catch {
       // Clipboard blocked
     }
+  };
+
+  const handleDownloadCsv = () => {
+    const csv = getClientMsisdnExportText(listId, 'csv');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${listId}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -106,7 +92,7 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
               {listId}
             </h2>
             <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-              {title} · {data ? `${data.totalCount.toLocaleString()} MSISDNs` : 'Loading...'}
+              {title} · {data ? `${data.totalCount.toLocaleString()} MSISDNs` : '0 MSISDNs'}
             </p>
           </div>
 
@@ -156,14 +142,15 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
               )}
             </button>
 
-            <a
-              href={`/api/msisdn-list/export?listId=${encodeURIComponent(listId)}&format=csv`}
-              download={`${listId}.csv`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            <button
+              type="button"
+              disabled={!data || data.totalCount === 0}
+              onClick={handleDownloadCsv}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
               <span>Download CSV</span>
-            </a>
+            </button>
 
             <select
               value={pageSize}
@@ -182,9 +169,7 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
         </div>
 
         <div className="flex-1 overflow-auto">
-          {isLoading && !data ? (
-            <div className="p-8 text-center text-xs text-slate-500">Loading MSISDNs...</div>
-          ) : data && data.items.length > 0 ? (
+          {data && data.items.length > 0 ? (
             <table className="w-full border-collapse text-left text-xs">
               <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500">
                 <tr>
@@ -225,7 +210,7 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={data.page <= 1 || isLoading}
+                disabled={data.page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
@@ -237,7 +222,7 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
               </span>
               <button
                 type="button"
-                disabled={data.page >= data.totalPages || isLoading}
+                disabled={data.page >= data.totalPages}
                 onClick={() => setPage((p) => Math.min(data.totalPages, p + 1))}
                 className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >

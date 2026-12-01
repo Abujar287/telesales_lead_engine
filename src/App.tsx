@@ -12,10 +12,14 @@ import {
   PATH_DEFINITIONS,
   SEGMENTS,
 } from './lib/defaultPaths';
+import {
+  processGoogleSheetClient,
+  processLocalFileClient,
+  resetClientDatasets,
+} from './lib/clientProcessor';
 import type {
   AppPage,
   CallDetailsFilterConfig,
-  LoadDataResponse,
   PathKey,
   PathMap,
   ProcessingQueueItem,
@@ -54,7 +58,6 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   };
 }
 
-const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
 
 function loadLocalPaths(): PathMap {
   try {
@@ -102,17 +105,6 @@ function formatFileSize(bytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
-async function parseErrorResponse(res: Response, fallback: string): Promise<string> {
-  const text = await res.text().catch(() => '');
-  if (!text) return `${fallback} (HTTP ${res.status})`;
-  try {
-    const json = JSON.parse(text);
-    return json.error || `${fallback} (HTTP ${res.status})`;
-  } catch {
-    return `${fallback} (HTTP ${res.status})`;
-  }
-}
-
 function buildQueueFromMatches(
   paths: PathMap,
   stagedMatches: Partial<Record<PathKey, StagedMatchInfo>>
@@ -127,9 +119,6 @@ function buildQueueFromMatches(
     const isAuto = def.fileType === 'GOOGLE SHEET - AUTO';
     const stagedFile = stagedMatches[def.key]?.file;
     const fallbackName = paths[def.key]?.replace(/\\/g, '/').split('/').pop() || def.label;
-    const totalChunks = stagedFile
-      ? Math.max(1, Math.ceil(stagedFile.size / CHUNK_SIZE_BYTES))
-      : 1;
 
     return {
       key: def.key,
@@ -138,7 +127,7 @@ function buildQueueFromMatches(
         ? 'Live CSV'
         : stagedFile
         ? formatFileSize(stagedFile.size)
-        : 'Server Path',
+        : 'Local File',
       ruleBadge: isAuto
         ? 'Auto Google Sheet'
         : def.key === 'previous_month'
@@ -147,7 +136,7 @@ function buildQueueFromMatches(
       status: 'queued',
       progressPct: 0,
       completedSteps: 0,
-      totalSteps: totalChunks,
+      totalSteps: 1,
     };
   });
 }
@@ -186,40 +175,6 @@ export default function App() {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }
-    };
-  }, []);
-
-  // Sync config.json on mount
-  useEffect(() => {
-    let cancelled = false;
-    const syncConfig = async () => {
-      try {
-        const hasLocal = Boolean(window.localStorage.getItem(LOCAL_STORAGE_PATHS_KEY));
-        if (hasLocal) {
-          await fetch('/api/config', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ paths: loadLocalPaths() }),
-          });
-        } else {
-          const res = await fetch('/api/config');
-          if (res.ok) {
-            const data = await res.json();
-            if (!cancelled && data?.paths) {
-              const merged = { ...DEFAULT_PATHS, ...data.paths };
-              setPaths(merged);
-              saveLocalPaths(merged);
-              setQueueItems(buildQueueFromMatches(merged, {}));
-            }
-          }
-        }
-      } catch {
-        // Non-blocking on initial mount
-      }
-    };
-    syncConfig();
-    return () => {
-      cancelled = true;
     };
   }, []);
 
@@ -303,12 +258,6 @@ export default function App() {
       setPaths(nextPaths);
       saveLocalPaths(nextPaths);
 
-      await fetch('/api/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: nextPaths }),
-      });
-
       if (lastScannedFiles.length > 0) {
         applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths);
       } else {
@@ -327,15 +276,6 @@ export default function App() {
     const defaults = { ...DEFAULT_PATHS };
     setPaths(defaults);
     saveLocalPaths(defaults);
-    try {
-      await fetch('/api/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: defaults }),
-      });
-    } catch {
-      // Non-blocking
-    }
     if (lastScannedFiles.length > 0) {
       applyFolderEntriesAgainstPaths(lastScannedFiles, defaults);
     } else {
@@ -355,7 +295,6 @@ export default function App() {
 
   const handleProcess = async () => {
     const initialQueue = buildQueueFromMatches(paths, stagedMatches);
-    const keysToProcess = initialQueue.map((item) => item.key);
 
     setQueueItems(initialQueue);
     setIsProcessing(true);
@@ -372,102 +311,56 @@ export default function App() {
     }, 100);
 
     try {
-      await fetch('/api/reset-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths, selectedKeys: keysToProcess }),
-      });
+      resetClientDatasets();
 
       for (let i = 0; i < initialQueue.length; i++) {
         const item = initialQueue[i];
+        const def = PATH_DEFINITIONS.find((d) => d.key === item.key);
+        if (!def) continue;
+
         const stagedFile = stagedMatches[item.key]?.file;
 
         updateQueueItem(item.key, {
           status: 'active',
-          progressPct: Math.max(5, Math.round((0 / item.totalSteps) * 100)),
+          progressPct: 10,
           completedSteps: 0,
         });
 
         try {
-          let latestData: LoadDataResponse;
+          const result =
+            def.fileType === 'GOOGLE SHEET - AUTO'
+              ? await processGoogleSheetClient(def, paths[def.key], (pct) => {
+                  updateQueueItem(item.key, { progressPct: pct });
+                })
+              : stagedFile
+              ? await processLocalFileClient(def, paths[def.key], stagedFile, (pct) => {
+                  updateQueueItem(item.key, { progressPct: pct });
+                })
+              : {
+                  key: def.key,
+                  segment: def.segment,
+                  fileType: def.fileType,
+                  path: paths[def.key],
+                  status: 'error' as const,
+                  rowCount: 0,
+                  loadTimeMs: 0,
+                  columns: [],
+                  error: 'Select the local folder containing this file first.',
+                };
 
-          if (stagedFile) {
-            const totalChunks = item.totalSteps;
-            const uploadId = `${item.key}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-            for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
-              const startByte = chunkIdx * CHUNK_SIZE_BYTES;
-              const endByte = Math.min(stagedFile.size, startByte + CHUNK_SIZE_BYTES);
-              const chunkBlob = stagedFile.slice(startByte, endByte);
-
-              const chunkRes = await fetch(
-                `/api/upload-chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${chunkIdx}&totalChunks=${totalChunks}`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/octet-stream' },
-                  body: chunkBlob,
-                }
-              );
-              if (!chunkRes.ok) {
-                throw new Error(
-                  await parseErrorResponse(chunkRes, `Upload chunk failed for ${stagedFile.name}`)
-                );
-              }
-              const doneSteps = chunkIdx + 1;
-              const uploadPct = Math.min(90, Math.round((doneSteps / totalChunks) * 90));
-              updateQueueItem(item.key, {
-                progressPct: uploadPct,
-                completedSteps: doneSteps,
-              });
-            }
-
-            const commitRes = await fetch('/api/upload-commit', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId,
-                key: item.key,
-                fileName: stagedFile.name,
-              }),
-            });
-
-            if (!commitRes.ok) {
-              throw new Error(
-                await parseErrorResponse(commitRes, `Failed to parse ${stagedFile.name}`)
-              );
-            }
-
-            latestData = (await commitRes.json()) as LoadDataResponse;
-          } else {
-            updateQueueItem(item.key, { progressPct: 50, completedSteps: 0 });
-            const res = await fetch('/api/process-single', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ key: item.key, paths }),
-            });
-
-            if (!res.ok) {
-              throw new Error(
-                await parseErrorResponse(res, `Failed to process ${item.fileName}`)
-              );
-            }
-            latestData = (await res.json()) as LoadDataResponse;
-          }
-
-          const fileRes = latestData.files[item.key];
-          if (fileRes?.status === 'success') {
+          if (result.status === 'success') {
             updateQueueItem(item.key, {
               status: 'done',
               progressPct: 100,
-              completedSteps: item.totalSteps,
-              rowCount: fileRes.rowCount,
+              completedSteps: 1,
+              rowCount: result.rowCount,
             });
           } else {
             updateQueueItem(item.key, {
               status: 'error',
               progressPct: 100,
-              completedSteps: item.totalSteps,
-              error: fileRes?.error || 'Failed to read source',
+              completedSteps: 1,
+              error: result.error || 'Failed to read source',
             });
           }
         } catch (fileErr) {
@@ -476,7 +369,7 @@ export default function App() {
           updateQueueItem(item.key, {
             status: 'error',
             progressPct: 100,
-            completedSteps: item.totalSteps,
+            completedSteps: 1,
             error: msg,
           });
         }
