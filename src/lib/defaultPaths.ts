@@ -187,6 +187,7 @@ export const ALL_PATH_KEYS: PathKey[] = PATH_DEFINITIONS.map((d) => d.key);
 export const LOCAL_STORAGE_PATHS_KEY = 'telesales_lead_engine_paths_v1';
 export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mappings_v1';
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
+export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
 
 export const DEFAULT_RECENT_FOLDERS: string[] = [
   'H:/My Drive/Python/Telesales_Lead',

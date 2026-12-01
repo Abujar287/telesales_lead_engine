@@ -68,54 +68,70 @@ function rulesEqual(a: DateRangeRule, b: DateRangeRule): boolean {
 }
 
 interface FilterRowProps {
+  fieldKey: string;
   label: string;
   rule: DateRangeRule;
   onChangeRule: (next: DateRangeRule) => void;
 }
 
-function FilterRow({ label, rule, onChangeRule }: FilterRowProps) {
+function FilterRow({ fieldKey, label, rule, onChangeRule }: FilterRowProps) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-[110px_84px_1fr_1fr] items-end gap-2.5 py-2.5">
-      <div className="text-xs font-semibold text-slate-900 pb-1.5">{label}</div>
+    <div className="grid grid-cols-1 sm:grid-cols-[155px_80px_1fr_1fr] items-end gap-2.5 py-2.5">
+      <div className="text-xs font-semibold text-slate-900 pb-1.5 font-mono">{label}</div>
 
       <div>
-        <label className="block text-[10px] font-medium uppercase tracking-wide text-slate-500 mb-1">
+        <label
+          htmlFor={`${fieldKey}_days`}
+          className="block text-[10px] font-medium uppercase tracking-wide text-slate-500 mb-1"
+        >
           Days
         </label>
         <input
+          id={`${fieldKey}_days`}
+          name={`${fieldKey}_days`}
           type="number"
           min={0}
           max={3650}
           value={rule.days}
           onChange={(e) => onChangeRule(updateRuleByDays(rule, Number(e.target.value)))}
-          aria-label={`${label} Days`}
+          aria-label={`${fieldKey} Days`}
           className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
         />
       </div>
 
       <div>
-        <label className="block text-[10px] font-medium uppercase tracking-wide text-slate-500 mb-1">
+        <label
+          htmlFor={`${fieldKey}_start`}
+          className="block text-[10px] font-medium uppercase tracking-wide text-slate-500 mb-1"
+        >
           Start Date
         </label>
         <input
+          id={`${fieldKey}_start`}
+          name={`${fieldKey}_start`}
           type="date"
           value={rule.startDate}
           max={rule.endDate}
           onChange={(e) => onChangeRule(updateRuleByStartDate(rule, e.target.value))}
-          aria-label={`${label} Start Date`}
+          aria-label={`${fieldKey} Start Date`}
           className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-800 tabular-nums focus:border-blue-600 focus:outline-none"
         />
       </div>
 
       <div>
-        <label className="block text-[10px] font-medium uppercase tracking-wide text-slate-500 mb-1">
+        <label
+          htmlFor={`${fieldKey}_end`}
+          className="block text-[10px] font-medium uppercase tracking-wide text-slate-500 mb-1"
+        >
           End Date
         </label>
         <input
+          id={`${fieldKey}_end`}
+          name={`${fieldKey}_end`}
           type="date"
           value={rule.endDate}
           onChange={(e) => onChangeRule(updateRuleByEndDate(rule, e.target.value))}
-          aria-label={`${label} End Date`}
+          aria-label={`${fieldKey} End Date`}
           className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-800 tabular-nums focus:border-blue-600 focus:outline-none"
         />
       </div>
@@ -150,8 +166,8 @@ export function Page2DndLists({
   }, [filters, dataVersion]);
 
   const isAcqDirty =
-    !rulesEqual(acqDraft.dial, filters.acquisition.dial) ||
-    !rulesEqual(acqDraft.answer, filters.acquisition.answer);
+    !rulesEqual(acqDraft.acquisition_dial, filters.acquisition.acquisition_dial) ||
+    !rulesEqual(acqDraft.acquisition_ans, filters.acquisition.acquisition_ans);
 
   const isRetDirty =
     !rulesEqual(retDraft.dial, filters.retention.dial) ||
@@ -240,22 +256,24 @@ export function Page2DndLists({
               1. ACQUISITION
             </h2>
             <span className="font-mono text-[11px] text-slate-500">
-              Sheet1 = Dial · Sheet2 = Answer
+              Sheet1 = acquisition_dial · Sheet2 = acquisition_ans
             </span>
           </div>
           <div className="divide-y divide-slate-100">
             <FilterRow
-              label="Dial (Sheet1)"
-              rule={acqDraft.dial}
+              fieldKey="acquisition_dial"
+              label="acquisition_dial"
+              rule={acqDraft.acquisition_dial}
               onChangeRule={(next) =>
-                setAcqDraft((prev) => ({ ...prev, dial: next }))
+                setAcqDraft((prev) => ({ ...prev, acquisition_dial: next }))
               }
             />
             <FilterRow
-              label="Answer (Sheet2)"
-              rule={acqDraft.answer}
+              fieldKey="acquisition_ans"
+              label="acquisition_ans"
+              rule={acqDraft.acquisition_ans}
               onChangeRule={(next) =>
-                setAcqDraft((prev) => ({ ...prev, answer: next }))
+                setAcqDraft((prev) => ({ ...prev, acquisition_ans: next }))
               }
             />
           </div>
@@ -263,7 +281,7 @@ export function Page2DndLists({
             <span className="font-mono text-[11px] text-slate-500 tabular-nums">
               {isAcqDirty
                 ? 'Unsaved day range — click Submit to apply'
-                : `Applied: ${filters.acquisition.dial.days}d Dial · ${filters.acquisition.answer.days}d Answer`}
+                : `Applied: ${filters.acquisition.acquisition_dial.days}d acquisition_dial · ${filters.acquisition.acquisition_ans.days}d acquisition_ans`}
             </span>
             <button
               type="submit"
@@ -294,6 +312,7 @@ export function Page2DndLists({
           </div>
           <div className="divide-y divide-slate-100">
             <FilterRow
+              fieldKey="retention_dial"
               label="Dial (Sheet1)"
               rule={retDraft.dial}
               onChangeRule={(next) =>
@@ -301,6 +320,7 @@ export function Page2DndLists({
               }
             />
             <FilterRow
+              fieldKey="retention_ans"
               label="Answer (Sheet2)"
               rule={retDraft.answer}
               onChangeRule={(next) =>

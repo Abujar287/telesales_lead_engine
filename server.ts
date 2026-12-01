@@ -673,8 +673,8 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
         const inAcq =
           !dateCol ||
           !rowDateIso ||
-          (rowDateIso >= filters.acquisition.dial.startDate &&
-            rowDateIso <= filters.acquisition.dial.endDate);
+          (rowDateIso >= filters.acquisition.acquisition_dial.startDate &&
+            rowDateIso <= filters.acquisition.acquisition_dial.endDate);
         if (inAcq && (!dateCol || rowDateIso)) {
           acqDialSet.add(msisdn);
         }
@@ -691,8 +691,8 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
         const inAcq =
           !dateCol ||
           !rowDateIso ||
-          (rowDateIso >= filters.acquisition.answer.startDate &&
-            rowDateIso <= filters.acquisition.answer.endDate);
+          (rowDateIso >= filters.acquisition.acquisition_ans.startDate &&
+            rowDateIso <= filters.acquisition.acquisition_ans.endDate);
         if (inAcq && (!dateCol || rowDateIso)) {
           acqAnsSet.add(msisdn);
         }
@@ -715,8 +715,8 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
   nextLists.retention_ans = Array.from(retAnsSet);
 
   const callSpecs: Array<{ id: MsisdnListId; label: string }> = [
-    { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.dial.days}d)` },
-    { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.answer.days}d)` },
+    { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.acquisition_dial.days}d)` },
+    { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.acquisition_ans.days}d)` },
     { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.dial.days}d)` },
     { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.answer.days}d)` },
   ];
@@ -1190,8 +1190,8 @@ async function startServer() {
     const incoming = (req.body?.filters ?? req.body ?? {}) as Partial<CallDetailsFilterConfig>;
     const filters: CallDetailsFilterConfig = {
       acquisition: {
-        dial: incoming.acquisition?.dial ?? defaultRule(14),
-        answer: incoming.acquisition?.answer ?? defaultRule(30),
+        acquisition_dial: incoming.acquisition?.acquisition_dial ?? defaultRule(14),
+        acquisition_ans: incoming.acquisition?.acquisition_ans ?? defaultRule(30),
       },
       retention: {
         dial: incoming.retention?.dial ?? defaultRule(7),

@@ -151,9 +151,14 @@ export interface ReadyLeadSummary {
   id: ReadyLeadListId;
   sourceLabel: string;
   ruleNote?: string;
+  rawRowCount: number;
   rowCount: number;
+  excludedCount: number;
+  mappedDndIds: MsisdnListId[];
   isLoaded: boolean;
 }
+
+export type LeadDndMappingMap = Record<ReadyLeadListId, MsisdnListId[]>;
 
 export interface DatasetPreviewResponse {
   title: string;
@@ -175,8 +180,8 @@ export interface DateRangeRule {
 
 export interface CallDetailsFilterConfig {
   acquisition: {
-    dial: DateRangeRule;
-    answer: DateRangeRule;
+    acquisition_dial: DateRangeRule;
+    acquisition_ans: DateRangeRule;
   };
   retention: {
     dial: DateRangeRule;

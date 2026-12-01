@@ -5,6 +5,7 @@ import type {
   DatasetPreviewResponse,
   DndListId,
   FileLoadResult,
+  LeadDndMappingMap,
   MsisdnListId,
   MsisdnListSummary,
   MsisdnListsResponse,
@@ -28,6 +29,7 @@ export interface CachedLeadDataset {
   id: ReadyLeadListId;
   columns: string[];
   rows: Array<Record<string, string>>;
+  rowMsisdns: string[];
 }
 
 export type ProgressCallback = (pct: number, stageLabel?: string) => void;
@@ -45,6 +47,10 @@ let cachedCallRecords: PreParsedCallRecord[] | null = null;
 let cachedCallHasDateCol = false;
 let cachedFilterCache: { key: string; response: MsisdnListsResponse } | null = null;
 let cachedLeadDatasets: Partial<Record<ReadyLeadListId, CachedLeadDataset>> = {};
+let cachedLeadFilteredRowsCache = new Map<
+  string,
+  { columns: string[]; rows: Array<Record<string, string>>; rawCount: number; excludedCount: number }
+>();
 
 export function resetClientDatasets(): void {
   cachedDatasets = {};
@@ -54,6 +60,7 @@ export function resetClientDatasets(): void {
   cachedCallHasDateCol = false;
   cachedFilterCache = null;
   cachedLeadDatasets = {};
+  cachedLeadFilteredRowsCache.clear();
 }
 
 function roundDecimalPct(val: number): number {
@@ -324,12 +331,29 @@ function canonicalizePlus45Dataset(dataset: CachedSourceDataset): CachedSourceDa
   };
 }
 
+function extractRowNormalizedMsisdns(
+  columns: string[],
+  rows: Array<Record<string, string>>,
+  segment: SegmentId,
+  key: PathKey
+): string[] {
+  if (rows.length === 0 || columns.length === 0) return [];
+  const phoneCol = detectPhoneColumn({ key, segment, columns, rows });
+  if (!phoneCol) return new Array(rows.length).fill('');
+  const out = new Array<string>(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    out[i] = normalizeMsisdn11(rows[i][phoneCol] || '');
+  }
+  return out;
+}
+
 function applyPostProcessingRules(def: PathFieldDefinition, rawDataset: CachedSourceDataset): CachedSourceDataset {
   const dataset =
     def.key === 'plus_45' ? canonicalizePlus45Dataset(rawDataset) : rawDataset;
 
   cachedDatasets[def.key] = dataset;
   cachedFilterCache = null;
+  cachedLeadFilteredRowsCache.clear();
 
   // Pre-index MSISDN sets once during processing so Page 2 switches in <1ms
   if (def.key === 'previous_month') {
@@ -365,15 +389,27 @@ function applyPostProcessingRules(def: PathFieldDefinition, rawDataset: CachedSo
       dataset.columns.find((c) => c === 'Customer_Status_Details') ??
       dataset.columns.find((c) => c.trim().toLowerCase() === 'customer_status_details');
 
-    const retentionRows: Array<Record<string, string>> = [];
-    const zeroServedRows: Array<Record<string, string>> = [];
+    const allMsisdns = extractRowNormalizedMsisdns(
+      dataset.columns,
+      dataset.rows,
+      dataset.segment,
+      dataset.key
+    );
 
-    for (const row of dataset.rows) {
+    const retentionRows: Array<Record<string, string>> = [];
+    const retentionMsisdns: string[] = [];
+    const zeroServedRows: Array<Record<string, string>> = [];
+    const zeroServedMsisdns: string[] = [];
+
+    for (let i = 0; i < dataset.rows.length; i++) {
+      const row = dataset.rows[i];
       const statusVal = statusCol ? (row[statusCol] || '').trim().toLowerCase() : '';
       if (statusVal === '0 served cold') {
         zeroServedRows.push(row);
+        zeroServedMsisdns.push(allMsisdns[i] || '');
       } else {
         retentionRows.push(row);
+        retentionMsisdns.push(allMsisdns[i] || '');
       }
     }
 
@@ -381,11 +417,13 @@ function applyPostProcessingRules(def: PathFieldDefinition, rawDataset: CachedSo
       id: 'retention_lead',
       columns: dataset.columns,
       rows: retentionRows,
+      rowMsisdns: retentionMsisdns,
     };
     cachedLeadDatasets.zero_served_lead = {
       id: 'zero_served_lead',
       columns: dataset.columns,
       rows: zeroServedRows,
+      rowMsisdns: zeroServedMsisdns,
     };
     return dataset;
   }
@@ -398,6 +436,12 @@ function applyPostProcessingRules(def: PathFieldDefinition, rawDataset: CachedSo
       id: 'plus_80_sec_lead',
       columns: dataset.columns,
       rows: mappedRows,
+      rowMsisdns: extractRowNormalizedMsisdns(
+        dataset.columns,
+        mappedRows,
+        dataset.segment,
+        dataset.key
+      ),
     };
     return dataset;
   }
@@ -416,6 +460,12 @@ function applyPostProcessingRules(def: PathFieldDefinition, rawDataset: CachedSo
       id: leadId,
       columns: dataset.columns,
       rows: dataset.rows,
+      rowMsisdns: extractRowNormalizedMsisdns(
+        dataset.columns,
+        dataset.rows,
+        dataset.segment,
+        dataset.key
+      ),
     };
   }
   return dataset;
@@ -1041,22 +1091,139 @@ const READY_LEAD_SPECS: Array<{
   },
 ];
 
-export function getReadyLeadSummaries(): ReadyLeadSummary[] {
+export function getAvailableDndOptionGroups(): {
+  dndLists: DndListId[];
+  readyMsisdnLists: ReadyMsisdnListId[];
+} {
+  return {
+    dndLists: [
+      'recent_ordered_customer',
+      'metabase_dnd',
+      'kam',
+      'manual_exclude_xlsx',
+      'manual_exclude_gsheet',
+      'partner_ordered',
+      'out_of_area',
+      'acquisition_dial',
+      'acquisition_ans',
+      'retention_dial',
+      'retention_ans',
+    ],
+    readyMsisdnLists: [
+      'main_cohort',
+      'new_reg',
+      'internal_cold',
+      'external_cold',
+      'plus_45',
+      'ib_call',
+      'info_call',
+    ],
+  };
+}
+
+function getFilteredLeadDataset(
+  leadId: ReadyLeadListId,
+  mappedDndIds: MsisdnListId[],
+  filters?: CallDetailsFilterConfig
+): {
+  columns: string[];
+  rows: Array<Record<string, string>>;
+  rawCount: number;
+  excludedCount: number;
+} | null {
+  const lead = cachedLeadDatasets[leadId];
+  if (!lead) return null;
+
+  const cleanIds = mappedDndIds.filter(Boolean);
+  if (cleanIds.length === 0) {
+    return {
+      columns: lead.columns,
+      rows: lead.rows,
+      rawCount: lead.rows.length,
+      excludedCount: 0,
+    };
+  }
+
+  if (filters) {
+    computeClientMsisdnLists(filters);
+  }
+
+  const filtersKey = filters ? JSON.stringify(filters) : 'static';
+  const cacheKey = `${leadId}|${cleanIds.join(',')}|${filtersKey}`;
+  const cached = cachedLeadFilteredRowsCache.get(cacheKey);
+  if (cached) return cached;
+
+  const excludeSet = new Set<string>();
+  for (const dndId of cleanIds) {
+    const list = cachedMsisdnLists[dndId] ?? cachedStaticMsisdnLists[dndId] ?? [];
+    for (let i = 0; i < list.length; i++) {
+      excludeSet.add(list[i]);
+    }
+  }
+
+  if (excludeSet.size === 0) {
+    const out = {
+      columns: lead.columns,
+      rows: lead.rows,
+      rawCount: lead.rows.length,
+      excludedCount: 0,
+    };
+    cachedLeadFilteredRowsCache.set(cacheKey, out);
+    return out;
+  }
+
+  const cleanRows: Array<Record<string, string>> = [];
+  for (let i = 0; i < lead.rows.length; i++) {
+    const msisdn = lead.rowMsisdns[i];
+    if (msisdn && excludeSet.has(msisdn)) {
+      continue;
+    }
+    cleanRows.push(lead.rows[i]);
+  }
+
+  const out = {
+    columns: lead.columns,
+    rows: cleanRows,
+    rawCount: lead.rows.length,
+    excludedCount: lead.rows.length - cleanRows.length,
+  };
+  cachedLeadFilteredRowsCache.set(cacheKey, out);
+  return out;
+}
+
+export function getReadyLeadSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig
+): ReadyLeadSummary[] {
+  if (filters) {
+    computeClientMsisdnLists(filters);
+  }
   return READY_LEAD_SPECS.map((spec) => {
-    const ds = cachedLeadDatasets[spec.id];
+    const mappedDndIds = dndMappings?.[spec.id] ?? [];
+    const filtered = getFilteredLeadDataset(spec.id, mappedDndIds, filters);
     return {
       id: spec.id,
       sourceLabel: spec.sourceLabel,
       ruleNote: spec.ruleNote,
-      rowCount: ds?.rows.length ?? 0,
-      isLoaded: Boolean(ds),
+      rawRowCount: filtered?.rawCount ?? 0,
+      rowCount: filtered?.rows.length ?? 0,
+      excludedCount: filtered?.excludedCount ?? 0,
+      mappedDndIds,
+      isLoaded: Boolean(cachedLeadDatasets[spec.id]),
     };
   });
 }
 
 export type DatasetPreviewTarget =
   | { kind: 'source'; key: PathKey; title: string; subtitle: string }
-  | { kind: 'lead'; id: ReadyLeadListId; title: string; subtitle: string };
+  | {
+      kind: 'lead';
+      id: ReadyLeadListId;
+      title: string;
+      subtitle: string;
+      dndIds?: MsisdnListId[];
+      filters?: CallDetailsFilterConfig;
+    };
 
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
   columns: string[];
@@ -1066,8 +1233,8 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
     const ds = cachedDatasets[target.key];
     return ds ? { columns: ds.columns, rows: ds.rows } : null;
   }
-  const lead = cachedLeadDatasets[target.id];
-  return lead ? { columns: lead.columns, rows: lead.rows } : null;
+  const filtered = getFilteredLeadDataset(target.id, target.dndIds ?? [], target.filters);
+  return filtered ? { columns: filtered.columns, rows: filtered.rows } : null;
 }
 
 export function getDatasetPreview(
@@ -1363,10 +1530,10 @@ export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): Msis
   const retAnsSet = new Set<string>();
 
   if (cachedCallRecords && cachedCallRecords.length > 0) {
-    const acqDialStart = filters.acquisition.dial.startDate;
-    const acqDialEnd = filters.acquisition.dial.endDate;
-    const acqAnsStart = filters.acquisition.answer.startDate;
-    const acqAnsEnd = filters.acquisition.answer.endDate;
+    const acqDialStart = filters.acquisition.acquisition_dial.startDate;
+    const acqDialEnd = filters.acquisition.acquisition_dial.endDate;
+    const acqAnsStart = filters.acquisition.acquisition_ans.startDate;
+    const acqAnsEnd = filters.acquisition.acquisition_ans.endDate;
     const retDialStart = filters.retention.dial.startDate;
     const retDialEnd = filters.retention.dial.endDate;
     const retAnsStart = filters.retention.answer.startDate;
@@ -1401,8 +1568,8 @@ export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): Msis
   nextLists.retention_ans = Array.from(retAnsSet);
 
   const callSpecs: Array<{ id: DndListId; label: string }> = [
-    { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.dial.days}d)` },
-    { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.answer.days}d)` },
+    { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.acquisition_dial.days}d)` },
+    { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.acquisition_ans.days}d)` },
     { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.dial.days}d)` },
     { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.answer.days}d)` },
   ];

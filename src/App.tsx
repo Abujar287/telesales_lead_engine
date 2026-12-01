@@ -10,6 +10,7 @@ import {
   AUTO_PATH_DEFINITIONS,
   DEFAULT_PATHS,
   LOCAL_PATH_DEFINITIONS,
+  LOCAL_STORAGE_DND_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
   PATH_DEFINITIONS,
   SEGMENTS,
@@ -24,9 +25,12 @@ import {
 import type {
   AppPage,
   CallDetailsFilterConfig,
+  LeadDndMappingMap,
+  MsisdnListId,
   PathKey,
   PathMap,
   ProcessingQueueItem,
+  ReadyLeadListId,
   SegmentId,
   StagedMatchInfo,
 } from './types';
@@ -52,8 +56,8 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   const today = getTodayIsoLocal();
   return {
     acquisition: {
-      dial: { days: 14, startDate: subtractDaysIso(today, 14), endDate: today },
-      answer: { days: 30, startDate: subtractDaysIso(today, 30), endDate: today },
+      acquisition_dial: { days: 14, startDate: subtractDaysIso(today, 14), endDate: today },
+      acquisition_ans: { days: 30, startDate: subtractDaysIso(today, 30), endDate: today },
     },
     retention: {
       dial: { days: 7, startDate: subtractDaysIso(today, 7), endDate: today },
@@ -62,6 +66,25 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   };
 }
 
+function loadDndMappings(): Partial<LeadDndMappingMap> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_DND_MAPPINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Partial<LeadDndMappingMap>;
+  } catch {
+    return {};
+  }
+}
+
+function saveDndMappings(mappings: Partial<LeadDndMappingMap>): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_DND_MAPPINGS_KEY, JSON.stringify(mappings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadLocalPaths(): PathMap {
   try {
@@ -168,12 +191,29 @@ export default function App() {
   const [callDetailsFilters, setCallDetailsFilters] = useState<CallDetailsFilterConfig>(() =>
     createDefaultCallFilters()
   );
+  const [dndMappings, setDndMappings] = useState<Partial<LeadDndMappingMap>>(() =>
+    loadDndMappings()
+  );
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
+
+  const handleChangeLeadDnd = useCallback(
+    (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
+      setDndMappings((prev) => {
+        const next: Partial<LeadDndMappingMap> = {
+          ...prev,
+          [leadId]: Array.from(new Set(nextIds)),
+        };
+        saveDndMappings(next);
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -490,7 +530,13 @@ export default function App() {
             isProcessing={isProcessing}
           />
         ) : (
-          <Page3ReadyLeads dataVersion={dataVersion} isProcessing={isProcessing} />
+          <Page3ReadyLeads
+            dataVersion={dataVersion}
+            isProcessing={isProcessing}
+            filters={callDetailsFilters}
+            dndMappings={dndMappings}
+            onChangeDndMapping={handleChangeLeadDnd}
+          />
         )}
       </main>
 
