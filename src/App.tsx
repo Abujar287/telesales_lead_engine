@@ -15,6 +15,7 @@ import {
   SEGMENTS,
 } from './lib/defaultPaths';
 import {
+  computeClientMsisdnLists,
   processGoogleSheetClient,
   processLocalFileClient,
   resetClientDatasets,
@@ -384,6 +385,7 @@ export default function App() {
         }
       }
 
+      computeClientMsisdnLists(callDetailsFilters);
       setIsCompletedForSelection(true);
       setDataVersion((v) => v + 1);
     } catch (err) {

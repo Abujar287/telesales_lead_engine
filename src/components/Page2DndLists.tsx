@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Eye } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Check, Eye } from 'lucide-react';
 import { computeClientMsisdnLists } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
@@ -61,6 +61,10 @@ function updateRuleByStartDate(rule: DateRangeRule, startDate: string): DateRang
     startDate,
     endDate: rule.endDate,
   };
+}
+
+function rulesEqual(a: DateRangeRule, b: DateRangeRule): boolean {
+  return a.days === b.days && a.startDate === b.startDate && a.endDate === b.endDate;
 }
 
 interface FilterRowProps {
@@ -125,15 +129,49 @@ export function Page2DndLists({
   dataVersion,
   isProcessing,
 }: Page2DndListsProps) {
+  const [acqDraft, setAcqDraft] = useState(filters.acquisition);
+  const [retDraft, setRetDraft] = useState(filters.retention);
   const [modalTarget, setModalTarget] = useState<{
     id: MsisdnListId;
     title: string;
   } | null>(null);
 
+  useEffect(() => {
+    setAcqDraft(filters.acquisition);
+  }, [filters.acquisition]);
+
+  useEffect(() => {
+    setRetDraft(filters.retention);
+  }, [filters.retention]);
+
   const listsData = useMemo(() => {
     void dataVersion;
     return computeClientMsisdnLists(filters);
   }, [filters, dataVersion]);
+
+  const isAcqDirty =
+    !rulesEqual(acqDraft.dial, filters.acquisition.dial) ||
+    !rulesEqual(acqDraft.answer, filters.acquisition.answer);
+
+  const isRetDirty =
+    !rulesEqual(retDraft.dial, filters.retention.dial) ||
+    !rulesEqual(retDraft.answer, filters.retention.answer);
+
+  const handleSubmitAcq = (e: FormEvent) => {
+    e.preventDefault();
+    onChangeFilters({
+      ...filters,
+      acquisition: acqDraft,
+    });
+  };
+
+  const handleSubmitRet = (e: FormEvent) => {
+    e.preventDefault();
+    onChangeFilters({
+      ...filters,
+      retention: retDraft,
+    });
+  };
 
   const renderCompactTable = (title: string, rows: MsisdnListSummary[]) => (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -193,7 +231,10 @@ export function Page2DndLists({
     <div className="space-y-6">
       {/* Top Compact Date Filters: 1. ACQUISITION & 2. RETENTION */}
       <section aria-label="Call Details Date Filters" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <form
+          onSubmit={handleSubmitAcq}
+          className="rounded-lg border border-slate-200 bg-white p-4"
+        >
           <div className="flex items-center justify-between border-b border-slate-200 pb-2">
             <h2 className="text-xs font-bold tracking-wide text-slate-900">
               1. ACQUISITION
@@ -205,28 +246,44 @@ export function Page2DndLists({
           <div className="divide-y divide-slate-100">
             <FilterRow
               label="Dial (Sheet1)"
-              rule={filters.acquisition.dial}
+              rule={acqDraft.dial}
               onChangeRule={(next) =>
-                onChangeFilters({
-                  ...filters,
-                  acquisition: { ...filters.acquisition, dial: next },
-                })
+                setAcqDraft((prev) => ({ ...prev, dial: next }))
               }
             />
             <FilterRow
               label="Answer (Sheet2)"
-              rule={filters.acquisition.answer}
+              rule={acqDraft.answer}
               onChangeRule={(next) =>
-                onChangeFilters({
-                  ...filters,
-                  acquisition: { ...filters.acquisition, answer: next },
-                })
+                setAcqDraft((prev) => ({ ...prev, answer: next }))
               }
             />
           </div>
-        </div>
+          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-3">
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              {isAcqDirty
+                ? 'Unsaved day range — click Submit to apply'
+                : `Applied: ${filters.acquisition.dial.days}d Dial · ${filters.acquisition.answer.days}d Answer`}
+            </span>
+            <button
+              type="submit"
+              aria-label="Submit Acquisition Filter"
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                isAcqDirty
+                  ? 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {!isAcqDirty && <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />}
+              <span>Submit</span>
+            </button>
+          </div>
+        </form>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <form
+          onSubmit={handleSubmitRet}
+          className="rounded-lg border border-slate-200 bg-white p-4"
+        >
           <div className="flex items-center justify-between border-b border-slate-200 pb-2">
             <h2 className="text-xs font-bold tracking-wide text-slate-900">
               2. RETENTION
@@ -238,26 +295,39 @@ export function Page2DndLists({
           <div className="divide-y divide-slate-100">
             <FilterRow
               label="Dial (Sheet1)"
-              rule={filters.retention.dial}
+              rule={retDraft.dial}
               onChangeRule={(next) =>
-                onChangeFilters({
-                  ...filters,
-                  retention: { ...filters.retention, dial: next },
-                })
+                setRetDraft((prev) => ({ ...prev, dial: next }))
               }
             />
             <FilterRow
               label="Answer (Sheet2)"
-              rule={filters.retention.answer}
+              rule={retDraft.answer}
               onChangeRule={(next) =>
-                onChangeFilters({
-                  ...filters,
-                  retention: { ...filters.retention, answer: next },
-                })
+                setRetDraft((prev) => ({ ...prev, answer: next }))
               }
             />
           </div>
-        </div>
+          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-3">
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+              {isRetDirty
+                ? 'Unsaved day range — click Submit to apply'
+                : `Applied: ${filters.retention.dial.days}d Dial · ${filters.retention.answer.days}d Answer`}
+            </span>
+            <button
+              type="submit"
+              aria-label="Submit Retention Filter"
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                isRetDirty
+                  ? 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {!isRetDirty && <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />}
+              <span>Submit</span>
+            </button>
+          </div>
+        </form>
       </section>
 
       {/* Clean Side-by-Side Tables: DND Lists & Ready MSISDN Lists (No Combined Pool) */}

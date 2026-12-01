@@ -32,13 +32,27 @@ export interface CachedLeadDataset {
 
 export type ProgressCallback = (pct: number, stageLabel?: string) => void;
 
+interface PreParsedCallRecord {
+  msisdn: string;
+  status: 'Dialed' | 'Answered';
+  dateIso: string | null;
+}
+
 let cachedDatasets: Partial<Record<PathKey, CachedSourceDataset>> = {};
 let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
+let cachedStaticMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
+let cachedCallRecords: PreParsedCallRecord[] | null = null;
+let cachedCallHasDateCol = false;
+let cachedFilterCache: { key: string; response: MsisdnListsResponse } | null = null;
 let cachedLeadDatasets: Partial<Record<ReadyLeadListId, CachedLeadDataset>> = {};
 
 export function resetClientDatasets(): void {
   cachedDatasets = {};
   cachedMsisdnLists = {};
+  cachedStaticMsisdnLists = {};
+  cachedCallRecords = null;
+  cachedCallHasDateCol = false;
+  cachedFilterCache = null;
   cachedLeadDatasets = {};
 }
 
@@ -283,8 +297,67 @@ function parseCsvRawWithPapa(
   };
 }
 
-function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourceDataset): void {
+function canonicalizePlus45Dataset(dataset: CachedSourceDataset): CachedSourceDataset {
+  const existingClmCols = dataset.columns.filter(
+    (c) => c.trim().toLowerCase() === 'clm_mapping'
+  );
+  const filteredCols = dataset.columns.filter(
+    (c) => c.trim().toLowerCase() !== 'clm_mapping'
+  );
+  const columns = [...filteredCols, 'CLM_Mapping'];
+
+  const rows = dataset.rows.map((row) => {
+    const nextRow: Record<string, string> = {};
+    for (const col of filteredCols) {
+      nextRow[col] = row[col] ?? '';
+    }
+    // Remove case-variant leftovers and map CLM_Mapping to plus_80_sec_lead
+    void existingClmCols;
+    nextRow.CLM_Mapping = 'plus_80_sec_lead';
+    return nextRow;
+  });
+
+  return {
+    ...dataset,
+    columns,
+    rows,
+  };
+}
+
+function applyPostProcessingRules(def: PathFieldDefinition, rawDataset: CachedSourceDataset): CachedSourceDataset {
+  const dataset =
+    def.key === 'plus_45' ? canonicalizePlus45Dataset(rawDataset) : rawDataset;
+
   cachedDatasets[def.key] = dataset;
+  cachedFilterCache = null;
+
+  // Pre-index MSISDN sets once during processing so Page 2 switches in <1ms
+  if (def.key === 'previous_month') {
+    const phoneCol = detectPhoneColumn(dataset);
+    const dateCol = detectDateColumn(dataset);
+    cachedCallHasDateCol = Boolean(dateCol);
+    const records: PreParsedCallRecord[] = [];
+    if (phoneCol) {
+      for (const row of dataset.rows) {
+        const msisdn = normalizeMsisdn11(row[phoneCol] || '');
+        if (!msisdn) continue;
+        const status = (row.call_status || '').trim();
+        if (status !== 'Dialed' && status !== 'Answered') continue;
+        const dateIso = dateCol ? parseCellDateToIso(row[dateCol] || '') : null;
+        records.push({ msisdn, status, dateIso });
+      }
+    }
+    cachedCallRecords = records;
+  } else {
+    const dndSpec = DND_EXCLUDE_SPECS.find((s) => s.sourceKey === def.key);
+    if (dndSpec) {
+      cachedStaticMsisdnLists[dndSpec.id] = extractUniqueMsisdns(dataset);
+    }
+    const leadSpec = LEAD_SOURCE_SPECS.find((s) => s.sourceKey === def.key);
+    if (leadSpec) {
+      cachedStaticMsisdnLists[leadSpec.id] = extractUniqueMsisdns(dataset);
+    }
+  }
 
   // Main Cohort split logic on Customer_Status_Details
   if (def.key === 'main_cohort') {
@@ -314,7 +387,19 @@ function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourc
       columns: dataset.columns,
       rows: zeroServedRows,
     };
-    return;
+    return dataset;
+  }
+
+  if (def.key === 'plus_45') {
+    const mappedRows = dataset.rows.filter(
+      (row) => row.CLM_Mapping === 'plus_80_sec_lead'
+    );
+    cachedLeadDatasets.plus_80_sec_lead = {
+      id: 'plus_80_sec_lead',
+      columns: dataset.columns,
+      rows: mappedRows,
+    };
+    return dataset;
   }
 
   const sourceToLeadMap: Partial<Record<PathKey, ReadyLeadListId>> = {
@@ -323,7 +408,6 @@ function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourc
     internal_cold_raw: 'internal_aqn_lead',
     external_cold_main_raw: 'external_aqn_lead',
     ib_call: 'ib_called_non_ordered_lead',
-    plus_45: 'plus_80_sec_lead',
   };
 
   const leadId = sourceToLeadMap[def.key];
@@ -334,6 +418,7 @@ function applyPostProcessingRules(def: PathFieldDefinition, dataset: CachedSourc
       rows: dataset.rows,
     };
   }
+  return dataset;
 }
 
 const CONVERT_TO_CSV_XLSX_KEYS = new Set<PathKey>(['main_cohort', 'internal_cold_raw']);
@@ -650,7 +735,7 @@ async function parseExcelBytesIncremental(
     columns: normalized.columns,
     rows: normalized.rows,
   };
-  applyPostProcessingRules(def, dataset);
+  const finalDataset = applyPostProcessingRules(def, dataset);
   onProgress?.(100, 'Done');
 
   return {
@@ -659,9 +744,9 @@ async function parseExcelBytesIncremental(
     fileType: def.fileType,
     path: targetPath,
     status: 'success',
-    rowCount: normalized.rows.length,
+    rowCount: finalDataset.rows.length,
     loadTimeMs: Math.round(performance.now() - startTime),
-    columns: normalized.columns,
+    columns: finalDataset.columns,
     sourceMode: 'browser_upload',
     uploadedFileName: fileName,
   };
@@ -735,7 +820,7 @@ export async function processLocalFileClient(
         columns: normalized.columns,
         rows: normalized.rows,
       };
-      applyPostProcessingRules(def, dataset);
+      const finalDataset = applyPostProcessingRules(def, dataset);
       onProgress?.(100, 'Done');
 
       return {
@@ -744,9 +829,9 @@ export async function processLocalFileClient(
         fileType: def.fileType,
         path: targetPath,
         status: 'success',
-        rowCount: normalized.rows.length,
+        rowCount: finalDataset.rows.length,
         loadTimeMs: Math.round(performance.now() - start),
-        columns: normalized.columns,
+        columns: finalDataset.columns,
         detectedSeparator: parsedRaw.detectedSeparator,
         sourceMode: 'browser_upload',
         uploadedFileName: file.name,
@@ -1250,12 +1335,17 @@ const LEAD_SOURCE_SPECS: Array<{
 ];
 
 export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): MsisdnListsResponse {
+  const cacheKey = JSON.stringify(filters);
+  if (cachedFilterCache && cachedFilterCache.key === cacheKey) {
+    return cachedFilterCache.response;
+  }
+
   const nextLists: Partial<Record<MsisdnListId, string[]>> = {};
   const dndLists: MsisdnListSummary[] = [];
 
   for (const spec of DND_EXCLUDE_SPECS) {
     const ds = cachedDatasets[spec.sourceKey];
-    const list = extractUniqueMsisdns(ds);
+    const list = cachedStaticMsisdnLists[spec.id] ?? [];
     nextLists[spec.id] = list;
     dndLists.push({
       id: spec.id,
@@ -1267,56 +1357,39 @@ export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): Msis
   }
 
   const prevDs = cachedDatasets.previous_month;
-  const phoneCol = prevDs ? detectPhoneColumn(prevDs) : null;
-  const dateCol = prevDs ? detectDateColumn(prevDs) : null;
-
   const acqDialSet = new Set<string>();
   const acqAnsSet = new Set<string>();
   const retDialSet = new Set<string>();
   const retAnsSet = new Set<string>();
 
-  if (prevDs && phoneCol) {
-    for (const row of prevDs.rows) {
-      const msisdn = normalizeMsisdn11(row[phoneCol] || '');
-      if (!msisdn) continue;
-      const status = (row.call_status || '').trim();
-      const rowDateIso = dateCol ? parseCellDateToIso(row[dateCol] || '') : null;
+  if (cachedCallRecords && cachedCallRecords.length > 0) {
+    const acqDialStart = filters.acquisition.dial.startDate;
+    const acqDialEnd = filters.acquisition.dial.endDate;
+    const acqAnsStart = filters.acquisition.answer.startDate;
+    const acqAnsEnd = filters.acquisition.answer.endDate;
+    const retDialStart = filters.retention.dial.startDate;
+    const retDialEnd = filters.retention.dial.endDate;
+    const retAnsStart = filters.retention.answer.startDate;
+    const retAnsEnd = filters.retention.answer.endDate;
+    const hasDate = cachedCallHasDateCol;
 
-      if (status === 'Dialed') {
-        const inAcq =
-          !dateCol ||
-          !rowDateIso ||
-          (rowDateIso >= filters.acquisition.dial.startDate &&
-            rowDateIso <= filters.acquisition.dial.endDate);
-        if (inAcq && (!dateCol || rowDateIso)) {
-          acqDialSet.add(msisdn);
-        }
+    for (let i = 0; i < cachedCallRecords.length; i++) {
+      const rec = cachedCallRecords[i];
+      if (hasDate && !rec.dateIso) continue;
 
-        const inRet =
-          !dateCol ||
-          !rowDateIso ||
-          (rowDateIso >= filters.retention.dial.startDate &&
-            rowDateIso <= filters.retention.dial.endDate);
-        if (inRet && (!dateCol || rowDateIso)) {
-          retDialSet.add(msisdn);
+      if (rec.status === 'Dialed') {
+        if (!hasDate || (rec.dateIso! >= acqDialStart && rec.dateIso! <= acqDialEnd)) {
+          acqDialSet.add(rec.msisdn);
         }
-      } else if (status === 'Answered') {
-        const inAcq =
-          !dateCol ||
-          !rowDateIso ||
-          (rowDateIso >= filters.acquisition.answer.startDate &&
-            rowDateIso <= filters.acquisition.answer.endDate);
-        if (inAcq && (!dateCol || rowDateIso)) {
-          acqAnsSet.add(msisdn);
+        if (!hasDate || (rec.dateIso! >= retDialStart && rec.dateIso! <= retDialEnd)) {
+          retDialSet.add(rec.msisdn);
         }
-
-        const inRet =
-          !dateCol ||
-          !rowDateIso ||
-          (rowDateIso >= filters.retention.answer.startDate &&
-            rowDateIso <= filters.retention.answer.endDate);
-        if (inRet && (!dateCol || rowDateIso)) {
-          retAnsSet.add(msisdn);
+      } else {
+        if (!hasDate || (rec.dateIso! >= acqAnsStart && rec.dateIso! <= acqAnsEnd)) {
+          acqAnsSet.add(rec.msisdn);
+        }
+        if (!hasDate || (rec.dateIso! >= retAnsStart && rec.dateIso! <= retAnsEnd)) {
+          retAnsSet.add(rec.msisdn);
         }
       }
     }
@@ -1348,7 +1421,7 @@ export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): Msis
   const readyMsisdnLists: MsisdnListSummary[] = [];
   for (const spec of LEAD_SOURCE_SPECS) {
     const ds = cachedDatasets[spec.sourceKey];
-    const list = extractUniqueMsisdns(ds);
+    const list = cachedStaticMsisdnLists[spec.id] ?? [];
     nextLists[spec.id] = list;
     readyMsisdnLists.push({
       id: spec.id,
@@ -1361,13 +1434,16 @@ export function computeClientMsisdnLists(filters: CallDetailsFilterConfig): Msis
 
   cachedMsisdnLists = nextLists;
 
-  return {
+  const response: MsisdnListsResponse = {
     dndLists,
     readyMsisdnLists,
     callDetailsLoaded: Boolean(prevDs),
     callDetailsRows: prevDs?.rows.length ?? 0,
     computedAt: new Date().toISOString(),
   };
+
+  cachedFilterCache = { key: cacheKey, response };
+  return response;
 }
 
 export function getClientMsisdnPreview(
