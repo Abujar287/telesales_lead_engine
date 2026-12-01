@@ -160,7 +160,7 @@ function parseSourceFromBuffer(
 } {
   const isCsv =
     def.fileType === 'CSV' ||
-    def.fileType === 'URL' ||
+    def.fileType === 'GOOGLE SHEET - AUTO' ||
     (options.uploadedFileName && options.uploadedFileName.toLowerCase().endsWith('.csv'));
 
   if (isCsv) {
@@ -193,8 +193,14 @@ function parseSourceFromBuffer(
     };
   }
 
-  // Excel (.xlsx / .xls)
-  const workbook = XLSX.read(fileBuffer, { type: 'buffer', raw: false });
+  // Excel (.xlsx / .xls) - dense mode skips slow styles/formulas for large cohorts
+  const workbook = XLSX.read(fileBuffer, {
+    type: 'buffer',
+    dense: true,
+    cellStyles: false,
+    cellFormula: false,
+    cellHTML: false,
+  });
 
   if (def.key === 'previous_month') {
     const sheet1Name =
@@ -319,7 +325,7 @@ async function readSingleSource(def: PathFieldDefinition, targetPath: string): P
   }
 
   try {
-    if (def.fileType === 'URL') {
+    if (def.fileType === 'GOOGLE SHEET - AUTO') {
       const response = await fetch(targetPath, {
         method: 'GET',
         redirect: 'follow',
@@ -535,6 +541,147 @@ async function startServer() {
     res.json({ paths: sanitized });
   });
 
+  const pendingChunks = new Map<string, { chunks: Buffer[]; totalChunks: number; createdAt: number }>();
+
+  app.post('/api/reset-batch', async (req, res) => {
+    const incomingPaths = req.body?.paths ?? req.body;
+    const selectedKeysRaw = Array.isArray(req.body?.selectedKeys)
+      ? (req.body.selectedKeys as PathKey[])
+      : [];
+    const selectedSet = new Set<PathKey>(selectedKeysRaw);
+    const paths = incomingPaths ? sanitizePaths(incomingPaths) : await readConfigFile();
+    await writeConfigFile(paths);
+
+    cachedDatasets = {};
+    lastFileResults = {};
+    pendingChunks.clear();
+    for (const def of PATH_DEFINITIONS) {
+      if (!selectedSet.has(def.key)) {
+        lastFileResults[def.key] = {
+          key: def.key,
+          segment: def.segment,
+          fileType: def.fileType,
+          path: paths[def.key],
+          status: 'skipped',
+          rowCount: 0,
+          loadTimeMs: 0,
+          columns: [],
+        };
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/upload-chunk',
+    express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+    (req, res) => {
+      const uploadId = String(req.query.uploadId || '');
+      const chunkIndex = Number(req.query.chunkIndex);
+      const totalChunks = Number(req.query.totalChunks);
+
+      if (!uploadId || Number.isNaN(chunkIndex) || Number.isNaN(totalChunks) || totalChunks < 1) {
+        res.status(400).json({ error: 'Invalid chunk upload parameters.' });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({ error: 'Chunk body must be binary.' });
+        return;
+      }
+
+      let entry = pendingChunks.get(uploadId);
+      if (!entry) {
+        entry = {
+          chunks: new Array<Buffer>(totalChunks),
+          totalChunks,
+          createdAt: Date.now(),
+        };
+        pendingChunks.set(uploadId, entry);
+      }
+      entry.chunks[chunkIndex] = req.body;
+      res.json({ ok: true, chunkIndex });
+    }
+  );
+
+  app.post('/api/upload-commit', async (req, res) => {
+    const start = performance.now();
+    const uploadId = String(req.body?.uploadId || '');
+    const key = req.body?.key as PathKey;
+    const fileName = String(req.body?.fileName || 'uploaded_file');
+
+    const def = PATH_DEFINITIONS.find((d) => d.key === key);
+    if (!def) {
+      pendingChunks.delete(uploadId);
+      res.status(400).json({ error: `Unknown source key: ${String(key)}` });
+      return;
+    }
+
+    const entry = pendingChunks.get(uploadId);
+    pendingChunks.delete(uploadId);
+
+    if (!entry || entry.chunks.some((c) => !Buffer.isBuffer(c))) {
+      res.status(400).json({ error: `Incomplete file upload chunks for ${fileName}.` });
+      return;
+    }
+
+    const fullBuffer = Buffer.concat(entry.chunks);
+    const paths = await readConfigFile();
+
+    try {
+      const parsed = parseSourceFromBuffer(def, paths[key], fullBuffer, start, {
+        sourceMode: 'browser_upload',
+        uploadedFileName: fileName,
+      });
+      cachedDatasets[key] = parsed.dataset;
+      lastFileResults[key] = parsed.result;
+      const payload = buildLoadDataPayload(paths, Math.round(performance.now() - start));
+      res.json(payload);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Failed to parse ${fileName}`;
+      lastFileResults[key] = {
+        key: def.key,
+        segment: def.segment,
+        fileType: def.fileType,
+        path: paths[key],
+        status: 'error',
+        rowCount: 0,
+        loadTimeMs: Math.round(performance.now() - start),
+        columns: [],
+        error: message,
+        sourceMode: 'browser_upload',
+        uploadedFileName: fileName,
+      };
+      const payload = buildLoadDataPayload(paths, Math.round(performance.now() - start));
+      res.status(400).json({ error: message, ...payload });
+    }
+  });
+
+  app.post('/api/process-single', async (req, res) => {
+    const start = performance.now();
+    const key = req.body?.key as PathKey;
+    const incomingPaths = req.body?.paths;
+    const paths = incomingPaths ? sanitizePaths(incomingPaths) : await readConfigFile();
+
+    const def = PATH_DEFINITIONS.find((d) => d.key === key);
+    if (!def) {
+      res.status(400).json({ error: `Unknown source key: ${String(key)}` });
+      return;
+    }
+
+    const outcome = await readSingleSource(def, paths[def.key]);
+    lastFileResults[key] = outcome.result;
+    if (outcome.dataset) {
+      cachedDatasets[key] = outcome.dataset;
+    }
+
+    const payload = buildLoadDataPayload(paths, Math.round(performance.now() - start));
+    if (outcome.result.status === 'error') {
+      res.status(400).json({ error: outcome.result.error, ...payload });
+      return;
+    }
+    res.json(payload);
+  });
+
   app.post(
     '/api/upload-source',
     express.raw({ type: 'application/octet-stream', limit: '250mb' }),
@@ -593,11 +740,32 @@ async function startServer() {
   app.post('/api/load-data', async (req, res) => {
     const runStart = performance.now();
     const incomingPaths = req.body?.paths ?? req.body;
+    const selectedKeysRaw = Array.isArray(req.body?.selectedKeys)
+      ? (req.body.selectedKeys as PathKey[])
+      : null;
+    const selectedSet = selectedKeysRaw ? new Set<PathKey>(selectedKeysRaw) : null;
+
     const paths = incomingPaths ? sanitizePaths(incomingPaths) : await readConfigFile();
     await writeConfigFile(paths);
 
     const results = await Promise.all(
-      PATH_DEFINITIONS.map((def) => readSingleSource(def, paths[def.key]))
+      PATH_DEFINITIONS.map(async (def) => {
+        if (selectedSet && !selectedSet.has(def.key)) {
+          return {
+            result: {
+              key: def.key,
+              segment: def.segment,
+              fileType: def.fileType,
+              path: paths[def.key],
+              status: 'skipped' as const,
+              rowCount: 0,
+              loadTimeMs: 0,
+              columns: [],
+            },
+          };
+        }
+        return readSingleSource(def, paths[def.key]);
+      })
     );
 
     const nextCache: Partial<Record<PathKey, CachedSourceDataset>> = {};
@@ -605,7 +773,7 @@ async function startServer() {
 
     for (const item of results) {
       nextResults[item.result.key] = item.result;
-      if (item.dataset) {
+      if ('dataset' in item && item.dataset) {
         nextCache[item.result.key] = item.dataset;
       }
     }

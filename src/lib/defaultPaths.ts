@@ -5,41 +5,46 @@ export const SEGMENTS: SegmentDefinition[] = [
     id: 'retention_raw',
     order: 1,
     title: 'Segment 1: Retention Lead Raw File',
+    shortLabel: 'Retention',
     tabLabel: 'Retention Raw',
-    description: 'Primary retention cohort lead source.',
+    description: '1 Local File',
   },
   {
     id: 'acquisition_raw',
     order: 2,
     title: 'Segment 2: Acquisition Lead Raw File',
+    shortLabel: 'Acquisition',
     tabLabel: 'Acquisition Raw',
-    description: 'Six acquisition intake channels including new registrations, cold calls, and inbound leads.',
+    description: '6 Local Files',
   },
   {
     id: 'system_excludes',
     order: 3,
     title: 'Segment 3: System Exclude File',
+    shortLabel: 'System Exclude',
     tabLabel: 'System Excludes',
-    description: 'Global DND, KAM, recent orders, and manual exclusion lists deduplicated across sources.',
+    description: '5 Local Files + 1 Auto Google Sheet',
   },
   {
     id: 'previous_month',
     order: 4,
     title: 'Segment 4: Telesales Called Customers File',
+    shortLabel: 'Prev Month',
     tabLabel: 'Previous Month (Dialed / Answered)',
-    description: 'Multi-sheet workbook combining Sheet1 (Dialed) and Sheet2 (Answered) with call_status tagging.',
+    description: '1 Local File',
   },
   {
     id: 'acquisition_excludes',
     order: 5,
     title: 'Segment 5: For Acquisition Lead Exclude File',
+    shortLabel: 'Acq Exclude',
     tabLabel: 'Acquisition Excludes',
-    description: 'Partner ordered customers and out-of-area exclusions applied to acquisition pipelines.',
+    description: '2 Local Files',
   },
 ];
 
 export const PATH_DEFINITIONS: PathFieldDefinition[] = [
-  // Segment 1: Retention Lead Raw File
+  // Segment 1: Retention Lead Raw File (1 Local File)
   {
     key: 'main_cohort',
     segment: 'retention_raw',
@@ -48,7 +53,7 @@ export const PATH_DEFINITIONS: PathFieldDefinition[] = [
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Main Cohort.xlsx',
   },
 
-  // Segment 2: Acquisition Lead Raw File
+  // Segment 2: Acquisition Lead Raw File (6 Local Files)
   {
     key: 'new_reg',
     segment: 'acquisition_raw',
@@ -68,7 +73,7 @@ export const PATH_DEFINITIONS: PathFieldDefinition[] = [
     segment: 'acquisition_raw',
     fileType: 'CSV',
     label: 'External Cold Main Raw',
-    hint: 'latin1, auto-sep',
+    ruleNote: 'latin1, auto-sep',
     defaultPath: 'H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\All City Cold.csv',
   },
   {
@@ -93,7 +98,7 @@ export const PATH_DEFINITIONS: PathFieldDefinition[] = [
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/info_calls.xlsx',
   },
 
-  // Segment 3: System Exclude File
+  // Segment 3: System Exclude File (5 Local Files + 1 Auto Google Sheet)
   {
     key: 'metabase_DND',
     segment: 'system_excludes',
@@ -123,32 +128,31 @@ export const PATH_DEFINITIONS: PathFieldDefinition[] = [
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/extra_dnd_list_lead.xlsx',
   },
   {
-    key: 'manual_exclude',
-    segment: 'system_excludes',
-    fileType: 'URL',
-    label: 'Manual Exclude (Google Sheet CSV)',
-    hint: 'Google Sheet CSV Export',
-    defaultPath: 'https://docs.google.com/spreadsheets/d/1CHppcj1IU6oI2H35_P74GmJMag70e85lx3mYatAXpUE/export?format=csv',
-  },
-  {
     key: 'manual_exclude_xlsx',
     segment: 'system_excludes',
     fileType: 'XLSX',
     label: 'Manual Exclude List (Excel)',
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Manual Exclude list.xlsx',
   },
+  {
+    key: 'manual_exclude',
+    segment: 'system_excludes',
+    fileType: 'GOOGLE SHEET - AUTO',
+    label: 'Manual Exclude (Google Sheet)',
+    defaultPath: 'https://docs.google.com/spreadsheets/d/1CHppcj1IU6oI2H35_P74GmJMag70e85lx3mYatAXpUE/export?format=csv',
+  },
 
-  // Segment 4: Telesales Called Customers File
+  // Segment 4: Telesales Called Customers File (1 Local File)
   {
     key: 'previous_month',
     segment: 'previous_month',
     fileType: 'XLSX',
     label: 'Previous Month Call Details',
-    hint: 'Sheet1 = Dialed, Sheet2 = Answered',
+    ruleNote: 'Sheet1 = Dialed | Sheet2 = Answered',
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Extra_File/Call_Details_For_TS_Cohort.xlsx',
   },
 
-  // Segment 5: For Acquisition Lead Exclude File
+  // Segment 5: For Acquisition Lead Exclude File (2 Local Files)
   {
     key: 'ordered_customer',
     segment: 'acquisition_excludes',
@@ -165,6 +169,14 @@ export const PATH_DEFINITIONS: PathFieldDefinition[] = [
   },
 ];
 
+export const LOCAL_PATH_DEFINITIONS = PATH_DEFINITIONS.filter(
+  (d) => d.fileType !== 'GOOGLE SHEET - AUTO'
+);
+
+export const AUTO_PATH_DEFINITIONS = PATH_DEFINITIONS.filter(
+  (d) => d.fileType === 'GOOGLE SHEET - AUTO'
+);
+
 export const DEFAULT_PATHS: PathMap = PATH_DEFINITIONS.reduce((acc, def) => {
   acc[def.key] = def.defaultPath;
   return acc;
@@ -173,3 +185,9 @@ export const DEFAULT_PATHS: PathMap = PATH_DEFINITIONS.reduce((acc, def) => {
 export const ALL_PATH_KEYS: PathKey[] = PATH_DEFINITIONS.map((d) => d.key);
 
 export const LOCAL_STORAGE_PATHS_KEY = 'telesales_lead_engine_paths_v1';
+export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
+
+export const DEFAULT_RECENT_FOLDERS: string[] = [
+  'H:/My Drive/Python/Telesales_Lead',
+  'H:/My Drive/Python/Telesales_Lead/Extra_File',
+];

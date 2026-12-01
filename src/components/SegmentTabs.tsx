@@ -4,12 +4,14 @@ import type { DashboardSummary, TabId } from '../types';
 interface SegmentTabsProps {
   activeTab: TabId;
   summary: DashboardSummary | null;
+  hideOverview?: boolean;
   onChangeTab: (tab: TabId) => void;
 }
 
 export function SegmentTabs({
   activeTab,
   summary,
+  hideOverview = false,
   onChangeTab,
 }: SegmentTabsProps) {
   const getCountForTab = (tab: TabId): string | null => {
@@ -31,7 +33,7 @@ export function SegmentTabs({
   };
 
   const tabs: Array<{ id: TabId; label: string }> = [
-    { id: 'overview', label: 'Overview' },
+    ...(hideOverview ? [] : [{ id: 'overview' as TabId, label: 'Overview' }]),
     ...SEGMENTS.map((seg) => ({ id: seg.id as TabId, label: seg.tabLabel })),
   ];
 

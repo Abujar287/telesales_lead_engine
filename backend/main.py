@@ -88,10 +88,17 @@ FILE_TYPE_MAP: Dict[str, str] = {
 }
 
 CACHED_DFS: Dict[str, pd.DataFrame] = {}
+CACHED_RESULTS: Dict[str, Any] = {}
 
 
 class PathPayload(BaseModel):
     paths: Dict[str, str]
+    selectedKeys: Optional[List[str]] = None
+
+
+class SingleProcessPayload(BaseModel):
+    key: str
+    paths: Optional[Dict[str, str]] = None
 
 
 def sanitize_paths(raw: Optional[Dict[str, str]]) -> Dict[str, str]:
@@ -256,22 +263,26 @@ def save_config(payload: PathPayload):
     return {"paths": paths}
 
 
-@app.post("/api/load-data")
-def load_data(payload: Optional[PathPayload] = None):
-    run_start = time.perf_counter()
-    paths = sanitize_paths(payload.paths if payload else read_config())
-    write_config(paths)
-
-    CACHED_DFS.clear()
+def build_load_data_payload(paths: Dict[str, str], total_duration_ms: int) -> Dict[str, Any]:
     files: Dict[str, Any] = {}
     errors: List[Dict[str, str]] = []
 
     for key in DEFAULT_PATHS:
-        outcome = load_source(key, paths[key])
-        res = outcome["result"]
-        files[key] = res
-        if outcome["df"] is not None:
-            CACHED_DFS[key] = outcome["df"]
+        if key in CACHED_RESULTS:
+            files[key] = CACHED_RESULTS[key]
+        else:
+            files[key] = {
+                "key": key,
+                "segment": SEGMENT_MAP[key],
+                "fileType": FILE_TYPE_MAP[key],
+                "path": paths[key],
+                "status": "error",
+                "rowCount": 0,
+                "loadTimeMs": 0,
+                "columns": [],
+                "error": f"Not loaded yet ({paths[key]})",
+            }
+        res = files[key]
         if res["status"] == "error":
             errors.append(
                 {
@@ -314,11 +325,78 @@ def load_data(payload: Optional[PathPayload] = None):
             "missingFilesCount": sum(1 for f in files.values() if f["status"] == "error"),
             "totalFilesCount": len(DEFAULT_PATHS),
             "lastRunAt": datetime.now(timezone.utc).isoformat(),
-            "totalDurationMs": int((time.perf_counter() - run_start) * 1000),
+            "totalDurationMs": total_duration_ms,
         },
         "files": files,
         "errors": errors,
     }
+
+
+@app.post("/api/reset-batch")
+def reset_batch(payload: Optional[PathPayload] = None):
+    paths = sanitize_paths(payload.paths if payload else read_config())
+    write_config(paths)
+    selected = set(payload.selectedKeys or []) if payload and payload.selectedKeys is not None else set(DEFAULT_PATHS.keys())
+    CACHED_DFS.clear()
+    CACHED_RESULTS.clear()
+    for key in DEFAULT_PATHS:
+        if key not in selected:
+            CACHED_RESULTS[key] = {
+                "key": key,
+                "segment": SEGMENT_MAP[key],
+                "fileType": FILE_TYPE_MAP[key],
+                "path": paths[key],
+                "status": "skipped",
+                "rowCount": 0,
+                "loadTimeMs": 0,
+                "columns": [],
+            }
+    return {"ok": True}
+
+
+@app.post("/api/process-single")
+def process_single(payload: SingleProcessPayload):
+    run_start = time.perf_counter()
+    paths = sanitize_paths(payload.paths if payload.paths else read_config())
+    key = payload.key
+    if key not in DEFAULT_PATHS:
+        return {"error": f"Unknown source key: {key}"}
+    outcome = load_source(key, paths[key])
+    CACHED_RESULTS[key] = outcome["result"]
+    if outcome["df"] is not None:
+        CACHED_DFS[key] = outcome["df"]
+    return build_load_data_payload(paths, int((time.perf_counter() - run_start) * 1000))
+
+
+@app.post("/api/load-data")
+def load_data(payload: Optional[PathPayload] = None):
+    run_start = time.perf_counter()
+    paths = sanitize_paths(payload.paths if payload else read_config())
+    write_config(paths)
+    selected = set(payload.selectedKeys) if payload and payload.selectedKeys is not None else None
+
+    CACHED_DFS.clear()
+    CACHED_RESULTS.clear()
+
+    for key in DEFAULT_PATHS:
+        if selected is not None and key not in selected:
+            CACHED_RESULTS[key] = {
+                "key": key,
+                "segment": SEGMENT_MAP[key],
+                "fileType": FILE_TYPE_MAP[key],
+                "path": paths[key],
+                "status": "skipped",
+                "rowCount": 0,
+                "loadTimeMs": 0,
+                "columns": [],
+            }
+            continue
+        outcome = load_source(key, paths[key])
+        CACHED_RESULTS[key] = outcome["result"]
+        if outcome["df"] is not None:
+            CACHED_DFS[key] = outcome["df"]
+
+    return build_load_data_payload(paths, int((time.perf_counter() - run_start) * 1000))
 
 
 @app.get("/api/preview")

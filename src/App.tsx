@@ -1,18 +1,35 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FolderSelectorBar } from './components/FolderSelectorBar';
 import { HeaderBar } from './components/HeaderBar';
 import { KpiSummaryGrid } from './components/KpiSummaryGrid';
-import { OverviewPanel } from './components/OverviewPanel';
+import { MappedSegmentsList } from './components/MappedSegmentsList';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
+import { ProcessingQueuePanel } from './components/ProcessingQueuePanel';
 import { SegmentDataView } from './components/SegmentDataView';
 import { SegmentTabs } from './components/SegmentTabs';
 import {
+  AUTO_PATH_DEFINITIONS,
   DEFAULT_PATHS,
+  DEFAULT_RECENT_FOLDERS,
+  LOCAL_PATH_DEFINITIONS,
   LOCAL_STORAGE_PATHS_KEY,
+  LOCAL_STORAGE_RECENT_FOLDERS_KEY,
   PATH_DEFINITIONS,
+  SEGMENTS,
 } from './lib/defaultPaths';
-import type { LoadDataResponse, PathKey, PathMap, TabId } from './types';
+import type {
+  LoadDataResponse,
+  MatchFilter,
+  PathKey,
+  PathMap,
+  ProcessingQueueItem,
+  SegmentId,
+  StagedMatchInfo,
+  TabId,
+} from './types';
 
 const LOCAL_STORAGE_API_URL_KEY = 'telesales_lead_engine_api_url_v1';
+const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB chunks stay safely under Cloud Run's 32 MB body cap
 
 function loadLocalPaths(): PathMap {
   try {
@@ -33,6 +50,25 @@ function saveLocalPaths(paths: PathMap): void {
   }
 }
 
+function loadRecentFolders(): string[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_RECENT_FOLDERS_KEY);
+    if (!raw) return [...DEFAULT_RECENT_FOLDERS];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [...DEFAULT_RECENT_FOLDERS];
+  } catch {
+    return [...DEFAULT_RECENT_FOLDERS];
+  }
+}
+
+function saveRecentFolders(folders: string[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_RECENT_FOLDERS_KEY, JSON.stringify(folders));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function loadApiBaseUrl(): string {
   try {
     return window.localStorage.getItem(LOCAL_STORAGE_API_URL_KEY) || '';
@@ -43,6 +79,10 @@ function loadApiBaseUrl(): string {
 
 function normalizeSlash(p: string): string {
   return p.replace(/\\/g, '/').trim().toLowerCase();
+}
+
+function normalizeDisplaySlash(p: string): string {
+  return p.replace(/\\/g, '/').trim();
 }
 
 function getBaseFilename(filePath: string): string {
@@ -56,17 +96,60 @@ function getTailPath(filePath: string): string {
   return parts.length >= 2 ? parts.slice(-2).join('/') : parts[0] || '';
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(1)} MB`;
+}
+
+async function parseErrorResponse(res: Response, fallback: string): Promise<string> {
+  const text = await res.text().catch(() => '');
+  if (!text) return `${fallback} (HTTP ${res.status})`;
+  try {
+    const json = JSON.parse(text);
+    return json.error || `${fallback} (HTTP ${res.status})`;
+  } catch {
+    return `${fallback} (HTTP ${res.status})`;
+  }
+}
+
 export default function App() {
   const [paths, setPaths] = useState<PathMap>(() => loadLocalPaths());
+  const [recentFolders, setRecentFolders] = useState<string[]>(() => loadRecentFolders());
+  const [selectedFolderName, setSelectedFolderName] = useState<string>('');
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => loadApiBaseUrl());
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+
+  // Instant recursive in-memory folder + subfolder scan state (strictly 15 local files; zero file-content reading)
+  const [lastScannedFiles, setLastScannedFiles] = useState<
+    Array<{ file: File; relPath: string; displayRelPath: string }>
+  >([]);
+  const [stagedMatches, setStagedMatches] = useState<Partial<Record<PathKey, StagedMatchInfo>>>({});
+  const [activeFilter, setActiveFilter] = useState<MatchFilter>('all');
+  const [lastScanInfo, setLastScanInfo] = useState<string | null>(null);
+
+  // Sequential queue & processing state
+  const [queueItems, setQueueItems] = useState<ProcessingQueueItem[]>([]);
+  const [elapsedMs, setElapsedMs] = useState<number>(0);
+  const timerRef = useRef<number | null>(null);
+
+  // Drawer & Results state
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
-  const [uploadProgress, setUploadProgress] = useState<string | null>(null);
-  const [uploadStatusNotice, setUploadStatusNotice] = useState<string | null>(null);
+  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [processProgress, setProcessProgress] = useState<string | null>(null);
   const [loadResult, setLoadResult] = useState<LoadDataResponse | null>(null);
+  const [activeResultTab, setActiveResultTab] = useState<TabId>('retention_raw');
   const [apiError, setApiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current);
+      }
+    };
+  }, []);
 
   const handleChangeApiBaseUrl = useCallback((url: string) => {
     const clean = url.trim().replace(/\/+$/, '');
@@ -78,7 +161,7 @@ export default function App() {
     }
   }, []);
 
-  // Sync backend config.json on mount
+  // Sync backend config.json silently on mount
   useEffect(() => {
     let cancelled = false;
     const syncConfig = async () => {
@@ -112,53 +195,125 @@ export default function App() {
     };
   }, [apiBaseUrl]);
 
-  const runLoadData = useCallback(
-    async (targetPaths: PathMap, overrideBaseUrl?: string): Promise<LoadDataResponse | null> => {
-      const base = overrideBaseUrl !== undefined ? overrideBaseUrl : apiBaseUrl;
-      setIsLoading(true);
-      setApiError(null);
-      try {
-        const res = await fetch(`${base}/api/load-data`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paths: targetPaths }),
-        });
-        if (!res.ok) {
-          throw new Error(`Backend returned HTTP ${res.status}`);
+  // Fast recursive filename-only matching across main folder + all subfolders (<50ms, zero file reading)
+  const applyFolderEntriesAgainstPaths = useCallback(
+    (
+      entries: Array<{ file: File; relPath: string; displayRelPath: string }>,
+      targetPaths: PathMap
+    ) => {
+      const t0 = performance.now();
+      const activeLocalDefs = LOCAL_PATH_DEFINITIONS.filter((d) =>
+        Boolean((targetPaths[d.key] || '').trim())
+      );
+
+      const nextMatches: Partial<Record<PathKey, StagedMatchInfo>> = {};
+
+      for (const def of activeLocalDefs) {
+        const configured = (targetPaths[def.key] || '').trim();
+        const expectedName = getBaseFilename(configured);
+        const expectedTail = getTailPath(configured);
+        if (!expectedName) continue;
+
+        const found =
+          entries.find(
+            (e) =>
+              e.relPath &&
+              expectedTail &&
+              (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
+          ) || entries.find((e) => e.file.name.trim().toLowerCase() === expectedName);
+
+        if (found) {
+          nextMatches[def.key] = {
+            key: def.key,
+            file: found.file,
+            matchedRelativePath: found.displayRelPath,
+            matchedAt: Date.now(),
+          };
         }
-        const data: LoadDataResponse = await res.json();
-        setLoadResult(data);
-        return data;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to load pipeline data';
-        setApiError(
-          base
-            ? `Could not connect to local backend at ${base}. Make sure uvicorn backend.main:app --port 8000 is running (${msg}).`
-            : msg
-        );
-        return null;
-      } finally {
-        setIsLoading(false);
       }
+
+      setStagedMatches(nextMatches);
+
+      const scanMs = Math.max(1, Math.round(performance.now() - t0));
+      const rootFolder = entries[0]?.displayRelPath.split('/')[0] || '';
+      if (rootFolder) {
+        setSelectedFolderName(rootFolder);
+        setRecentFolders((prev) => {
+          const updated = [rootFolder, ...prev.filter((f) => f !== rootFolder)].slice(0, 8);
+          saveRecentFolders(updated);
+          return updated;
+        });
+      }
+
+      const subfolderCount = new Set(
+        entries
+          .map((e) => {
+            const parts = e.displayRelPath.split('/');
+            return parts.length > 2 ? parts.slice(0, -1).join('/') : '';
+          })
+          .filter(Boolean)
+      ).size;
+
+      const totalMatched = Object.keys(nextMatches).length;
+      setLastScanInfo(
+        `Scanned ${entries.length.toLocaleString()} files${
+          subfolderCount > 0 ? ` across ${subfolderCount} subfolders` : ''
+        } in ${scanMs}ms · ${totalMatched} of ${LOCAL_PATH_DEFINITIONS.length} local matched`
+      );
     },
-    [apiBaseUrl]
+    []
   );
 
-  const handleSaveAndApplyPaths = async (nextPaths: PathMap) => {
+  const handleSelectFolderFiles = useCallback(
+    (fileList: FileList) => {
+      setApiError(null);
+      const entries = Array.from(fileList).map((file) => {
+        const rawRel =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        return {
+          file,
+          relPath: normalizeSlash(rawRel),
+          displayRelPath: normalizeDisplaySlash(rawRel),
+        };
+      });
+      setLastScannedFiles(entries);
+      applyFolderEntriesAgainstPaths(entries, paths);
+    },
+    [applyFolderEntriesAgainstPaths, paths]
+  );
+
+  const handleClearMatches = useCallback(() => {
+    setStagedMatches({});
+    setLastScannedFiles([]);
+    setSelectedFolderName('');
+    setLastScanInfo(null);
+    setQueueItems([]);
+  }, []);
+
+  const handleSelectRecentFolder = useCallback((folderPath: string) => {
+    setSelectedFolderName(folderPath);
+    if (!folderPath) return;
+    setLastScanInfo(
+      `Selected reference: ${folderPath} — click Select Folder to scan main folder & subfolders`
+    );
+  }, []);
+
+  const handleSavePaths = async (nextPaths: PathMap) => {
     setIsSavingPaths(true);
     setApiError(null);
-    const activeBase = loadApiBaseUrl();
     try {
       setPaths(nextPaths);
       saveLocalPaths(nextPaths);
 
-      await fetch(`${activeBase}/api/config`, {
+      await fetch(`${apiBaseUrl}/api/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: nextPaths }),
       });
 
-      await runLoadData(nextPaths, activeBase);
+      if (lastScannedFiles.length > 0) {
+        applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths);
+      }
       setIsDrawerOpen(false);
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Failed to save configuration');
@@ -172,151 +327,232 @@ export default function App() {
     setPaths(defaults);
     saveLocalPaths(defaults);
     try {
-      await fetch('/api/config', {
+      await fetch(`${apiBaseUrl}/api/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: defaults }),
       });
     } catch {
-      // Non-blocking if backend unavailable
+      // Non-blocking
+    }
+    if (lastScannedFiles.length > 0) {
+      applyFolderEntriesAgainstPaths(lastScannedFiles, defaults);
     }
   };
 
-  const handleUploadSingleFile = async (key: PathKey, file: File) => {
+  const updateQueueItem = useCallback(
+    (key: PathKey, patch: Partial<ProcessingQueueItem>) => {
+      setQueueItems((prev) =>
+        prev.map((item) => (item.key === key ? { ...item, ...patch } : item))
+      );
+    },
+    []
+  );
+
+  const handleProcessSelected = async () => {
+    const localKeys = LOCAL_PATH_DEFINITIONS.filter((d) =>
+      Boolean(stagedMatches[d.key])
+    ).map((d) => d.key);
+    const autoKeys = AUTO_PATH_DEFINITIONS.map((d) => d.key);
+    const keysToProcess = Array.from(new Set<PathKey>([...localKeys, ...autoKeys]));
+
+    // Build initial queue items in segment order
+    const orderedDefs = PATH_DEFINITIONS.filter((d) => keysToProcess.includes(d.key));
+    const initialQueue: ProcessingQueueItem[] = orderedDefs.map((def) => {
+      const isAuto = def.fileType === 'GOOGLE SHEET - AUTO';
+      const stagedFile = stagedMatches[def.key]?.file;
+      const fallbackName = paths[def.key]?.replace(/\\/g, '/').split('/').pop() || def.label;
+
+      return {
+        key: def.key,
+        fileName: isAuto ? `${def.label} (Google Sheet)` : stagedFile?.name || fallbackName,
+        sizeLabel: isAuto
+          ? 'Live CSV'
+          : stagedFile
+          ? formatFileSize(stagedFile.size)
+          : 'Server Path',
+        ruleBadge: isAuto
+          ? 'Auto Google Sheet'
+          : def.key === 'previous_month'
+          ? 'Sheet1 = Dialed | Sheet2 = Answered'
+          : undefined,
+        status: 'queued',
+        progressPct: 0,
+      };
+    });
+
+    setQueueItems(initialQueue);
+    setIsProcessing(true);
     setApiError(null);
-    setUploadStatusNotice(null);
-    try {
-      const res = await fetch(
-        `/api/upload-source?key=${encodeURIComponent(key)}&fileName=${encodeURIComponent(file.name)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: file,
-        }
-      );
-      const data: LoadDataResponse & { error?: string } = await res.json();
-      if (!res.ok) {
-        if (data.summary) setLoadResult(data);
-        throw new Error(data.error || `Failed to upload ${file.name}`);
-      }
-      setLoadResult(data);
-      setUploadStatusNotice(
-        `Uploaded "${file.name}" for ${key} · Total paths found: ${data.summary.readableFilesCount} / ${data.summary.totalFilesCount} (${data.summary.missingFilesCount} remaining)`
-      );
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : `Failed to load ${file.name}`);
+    setElapsedMs(0);
+
+    const startWall = performance.now();
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
     }
-  };
-
-  const processMappedFileEntries = async (
-    entries: Array<{ file: File; relPath: string }>,
-    mappingPaths: PathMap
-  ) => {
-    setApiError(null);
-    setUploadStatusNotice(null);
-
-    if (mappingPaths !== paths) {
-      setPaths(mappingPaths);
-      saveLocalPaths(mappingPaths);
-    }
-
-    const localDefs = PATH_DEFINITIONS.filter(
-      (d) => d.fileType !== 'URL' && Boolean((mappingPaths[d.key] || '').trim())
-    );
-    const totalMappedPaths = PATH_DEFINITIONS.length;
-
-    const matches: Array<{ key: PathKey; file: File }> = [];
-    for (const def of localDefs) {
-      const targetPath = (mappingPaths[def.key] || '').trim();
-      const expectedName = getBaseFilename(targetPath);
-      const expectedTail = getTailPath(targetPath);
-      if (!expectedName) continue;
-
-      const matched =
-        entries.find(
-          (entry) =>
-            entry.relPath && expectedTail && entry.relPath.endsWith(expectedTail)
-        ) ||
-        entries.find(
-          (entry) => entry.file.name.trim().toLowerCase() === expectedName
-        );
-
-      if (matched) {
-        matches.push({ key: def.key, file: matched.file });
-      }
-    }
-
-    if (matches.length === 0) {
-      setApiError(
-        `Selected 0 of ${localDefs.length} mapped local paths (${totalMappedPaths} total paths) from ${entries.length} scanned files. Only files matching your configured path filenames are selected.`
-      );
-      return;
-    }
-
-    const ignoredCount = Math.max(0, entries.length - matches.length);
-    const failedUploads: string[] = [];
+    timerRef.current = window.setInterval(() => {
+      setElapsedMs(Math.round(performance.now() - startWall));
+    }, 100);
 
     try {
-      for (let i = 0; i < matches.length; i++) {
-        const { key, file } = matches[i];
-        setUploadProgress(
-          `Selected ${matches.length} mapped files of ${localDefs.length} local paths (${totalMappedPaths} total) · Uploading ${i + 1}/${matches.length}: ${file.name}`
+      // Reset batch on backend before starting sequential run
+      await fetch(`${apiBaseUrl}/api/reset-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths, selectedKeys: keysToProcess }),
+      });
+
+      let latestData: LoadDataResponse | null = null;
+      let firstSuccessSegment: SegmentId | null = null;
+
+      // Process each selected item strictly one-by-one sequentially
+      for (let i = 0; i < initialQueue.length; i++) {
+        const item = initialQueue[i];
+        const stagedFile = stagedMatches[item.key]?.file;
+
+        updateQueueItem(item.key, { status: 'active', progressPct: 10 });
+        setProcessProgress(
+          `Processing ${i + 1} / ${initialQueue.length}: ${item.fileName}`
         );
-        const res = await fetch(
-          `/api/upload-source?key=${encodeURIComponent(key)}&fileName=${encodeURIComponent(file.name)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: file,
+
+        try {
+          if (stagedFile && !apiBaseUrl) {
+            // Chunked sequential upload avoids Cloud Run's 32 MB single-request limit
+            const totalChunks = Math.max(1, Math.ceil(stagedFile.size / CHUNK_SIZE_BYTES));
+            const uploadId = `${item.key}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+            for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+              const startByte = chunkIdx * CHUNK_SIZE_BYTES;
+              const endByte = Math.min(stagedFile.size, startByte + CHUNK_SIZE_BYTES);
+              const chunkBlob = stagedFile.slice(startByte, endByte);
+
+              const chunkRes = await fetch(
+                `/api/upload-chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${chunkIdx}&totalChunks=${totalChunks}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/octet-stream' },
+                  body: chunkBlob,
+                }
+              );
+              if (!chunkRes.ok) {
+                throw new Error(
+                  await parseErrorResponse(chunkRes, `Upload chunk failed for ${stagedFile.name}`)
+                );
+              }
+              const pct = Math.min(80, Math.round(((chunkIdx + 1) / totalChunks) * 80));
+              updateQueueItem(item.key, { progressPct: pct });
+            }
+
+            updateQueueItem(item.key, { progressPct: 90 });
+            const commitRes = await fetch('/api/upload-commit', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                uploadId,
+                key: item.key,
+                fileName: stagedFile.name,
+              }),
+            });
+
+            if (!commitRes.ok) {
+              throw new Error(
+                await parseErrorResponse(commitRes, `Failed to parse ${stagedFile.name}`)
+              );
+            }
+
+            latestData = (await commitRes.json()) as LoadDataResponse;
+          } else {
+            // URL (manual_exclude) or server-disk / Local FastAPI path
+            updateQueueItem(item.key, { progressPct: 45 });
+            const res = await fetch(`${apiBaseUrl}/api/process-single`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ key: item.key, paths }),
+            });
+
+            if (!res.ok) {
+              throw new Error(
+                await parseErrorResponse(res, `Failed to process ${item.fileName}`)
+              );
+            }
+            latestData = (await res.json()) as LoadDataResponse;
           }
-        );
-        const data: LoadDataResponse & { error?: string } = await res.json();
-        if (!res.ok) {
-          failedUploads.push(`${file.name}: ${data.error || res.statusText}`);
-        }
-        if (data.summary) {
-          setLoadResult(data);
+
+          if (latestData) {
+            setLoadResult(latestData);
+            const fileRes = latestData.files[item.key];
+            if (fileRes?.status === 'success') {
+              if (!firstSuccessSegment) {
+                firstSuccessSegment = fileRes.segment;
+              }
+              updateQueueItem(item.key, {
+                status: 'done',
+                progressPct: 100,
+                rowCount: fileRes.rowCount,
+              });
+            } else {
+              updateQueueItem(item.key, {
+                status: 'error',
+                progressPct: 100,
+                error: fileRes?.error || 'Failed to read source',
+              });
+            }
+          }
+        } catch (fileErr) {
+          const msg =
+            fileErr instanceof Error
+              ? fileErr.message
+              : `Failed to process ${item.fileName}`;
+          updateQueueItem(item.key, {
+            status: 'error',
+            progressPct: 100,
+            error: msg,
+          });
         }
       }
 
-      setUploadProgress(
-        `Uploaded ${matches.length} mapped files · Syncing Google Sheet & totals...`
-      );
-      const finalData = await runLoadData(mappingPaths, '');
-
-      if (finalData) {
-        const ignoredPart = ignoredCount > 0 ? ` (${ignoredCount} unmapped files skipped)` : '';
-        setUploadStatusNotice(
-          `Selected & uploaded ${matches.length} of ${localDefs.length} mapped local paths${ignoredPart} · Total found: ${finalData.summary.readableFilesCount} / ${finalData.summary.totalFilesCount} (${finalData.summary.missingFilesCount} remaining)`
-        );
+      if (firstSuccessSegment) {
+        setActiveResultTab(firstSuccessSegment);
       }
-
-      if (failedUploads.length > 0) {
-        setApiError(`Some files failed to parse: ${failedUploads.join('; ')}`);
+      if (latestData) {
+        setProcessProgress(
+          `Completed: ${latestData.summary.readableFilesCount} loaded · ${latestData.summary.totalLoadedRows.toLocaleString()} lead rows`
+        );
       }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Folder upload failed');
+      setApiError(err instanceof Error ? err.message : 'Sequential processing failed');
     } finally {
-      setUploadProgress(null);
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      setElapsedMs(Math.round(performance.now() - startWall));
+      setIsProcessing(false);
     }
   };
 
-  const handleUploadFolder = async (fileList: FileList, overridePaths?: PathMap) => {
-    const entries = Array.from(fileList).map((file) => ({
-      file,
-      relPath: normalizeSlash(
-        (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
-      ),
-    }));
-    await processMappedFileEntries(entries, overridePaths ?? paths);
-  };
+  // Strict 15 local file counts (<1ms)
+  const totalLocalCount = LOCAL_PATH_DEFINITIONS.length;
+  const matchedLocalCount = useMemo(
+    () => LOCAL_PATH_DEFINITIONS.filter((d) => Boolean(stagedMatches[d.key])).length,
+    [stagedMatches]
+  );
+
+  const segmentLocalCounts = useMemo(() => {
+    const map = {} as Record<SegmentId, { matched: number; total: number }>;
+    for (const seg of SEGMENTS) {
+      const segLocalDefs = LOCAL_PATH_DEFINITIONS.filter((d) => d.segment === seg.id);
+      const segMatched = segLocalDefs.filter((d) => Boolean(stagedMatches[d.key])).length;
+      map[seg.id] = { matched: segMatched, total: segLocalDefs.length };
+    }
+    return map;
+  }, [stagedMatches]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <HeaderBar
-        isLoading={isLoading}
-        summary={loadResult?.summary ?? null}
-        onRunLoad={() => runLoadData(paths)}
+        matchedLocalCount={matchedLocalCount}
+        totalLocalCount={totalLocalCount}
         onOpenSettings={() => setIsDrawerOpen(true)}
       />
 
@@ -330,54 +566,75 @@ export default function App() {
           </div>
         )}
 
-        {uploadStatusNotice && !apiError && (
-          <div
-            role="status"
-            className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 tabular-nums"
-          >
-            {uploadStatusNotice}
-          </div>
-        )}
-
-        {/* 1. Top KPI Summary Cards */}
-        <KpiSummaryGrid
-          summary={loadResult?.summary ?? null}
-          isLoading={isLoading}
-          onSelectSegment={(seg) => setActiveTab(seg)}
+        {/* 1. Top Control Bar: Recursive Folder Picker, Live X out of 15 Counter, Auto Cloud */}
+        <FolderSelectorBar
+          recentFolders={recentFolders}
+          selectedFolderName={selectedFolderName}
+          lastScanInfo={lastScanInfo}
+          matchedLocalCount={matchedLocalCount}
+          totalLocalCount={totalLocalCount}
+          isProcessing={isProcessing}
+          processProgress={processProgress}
+          segmentLocalCounts={segmentLocalCounts}
+          onSelectFolderFiles={handleSelectFolderFiles}
+          onSelectRecentFolder={handleSelectRecentFolder}
+          onClearMatches={handleClearMatches}
+          onProcessSelected={handleProcessSelected}
         />
 
-        {/* 2. Segment Breakdown Tabs & Data Grid */}
-        <section
-          aria-label="Segment Data Explorer"
-          className="rounded-lg border border-slate-200 bg-white"
-        >
-          <SegmentTabs
-            activeTab={activeTab}
-            summary={loadResult?.summary ?? null}
-            onChangeTab={setActiveTab}
-          />
+        {/* 2. Sequential File Processing Progress Queue */}
+        <ProcessingQueuePanel
+          items={queueItems}
+          isProcessing={isProcessing}
+          elapsedMs={elapsedMs}
+        />
 
-          {activeTab === 'overview' ? (
-            <OverviewPanel
-              paths={paths}
-              loadResult={loadResult}
-              isLoading={isLoading}
-              uploadProgress={uploadProgress}
-              onRunLoad={() => runLoadData(paths)}
-              onOpenSettings={() => setIsDrawerOpen(true)}
-              onInspectSegment={(seg) => setActiveTab(seg)}
-              onUploadFolder={handleUploadFolder}
+        {/* 3. Read-Only Matched Status List */}
+        <MappedSegmentsList
+          paths={paths}
+          stagedMatches={stagedMatches}
+          activeFilter={activeFilter}
+          onChangeFilter={setActiveFilter}
+        />
+
+        {/* 4. Processed Data Output (Only loaded after processing starts) */}
+        {loadResult && (
+          <section aria-label="Processed Data Output" className="space-y-4 pt-2">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">
+                Processed Output ({loadResult.summary.readableFilesCount} loaded ·{' '}
+                {loadResult.summary.totalLoadedRows.toLocaleString()} lead rows)
+              </h2>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                Elapsed {(elapsedMs / 1000).toFixed(1)}s
+              </span>
+            </div>
+
+            <KpiSummaryGrid
+              summary={loadResult.summary}
+              isLoading={isProcessing}
+              onSelectSegment={(seg) => setActiveResultTab(seg)}
             />
-          ) : (
-            <SegmentDataView
-              segment={activeTab}
-              apiBaseUrl={apiBaseUrl}
-              loadResult={loadResult}
-              onRunLoad={() => runLoadData(paths)}
-              onOpenSettings={() => setIsDrawerOpen(true)}
-            />
-          )}
-        </section>
+
+            <div className="rounded-lg border border-slate-200 bg-white">
+              <SegmentTabs
+                activeTab={activeResultTab === 'overview' ? 'retention_raw' : activeResultTab}
+                summary={loadResult.summary}
+                hideOverview={true}
+                onChangeTab={(tab) =>
+                  setActiveResultTab(tab === 'overview' ? 'retention_raw' : tab)
+                }
+              />
+              <SegmentDataView
+                segment={activeResultTab === 'overview' ? 'retention_raw' : activeResultTab}
+                apiBaseUrl={apiBaseUrl}
+                loadResult={loadResult}
+                onRunLoad={handleProcessSelected}
+                onOpenSettings={() => setIsDrawerOpen(true)}
+              />
+            </div>
+          </section>
+        )}
       </main>
 
       {/* Three-Dot Path Configuration Drawer */}
@@ -385,16 +642,12 @@ export default function App() {
         isOpen={isDrawerOpen}
         paths={paths}
         apiBaseUrl={apiBaseUrl}
-        loadResult={loadResult}
+        stagedMatches={stagedMatches}
         isSaving={isSavingPaths}
-        uploadProgress={uploadProgress}
-        uploadStatusNotice={uploadStatusNotice}
         onClose={() => setIsDrawerOpen(false)}
         onChangeApiBaseUrl={handleChangeApiBaseUrl}
-        onSaveAndApply={handleSaveAndApplyPaths}
+        onSavePaths={handleSavePaths}
         onResetDefaults={handleResetDefaults}
-        onUploadSingleFile={handleUploadSingleFile}
-        onUploadFolder={(files, draftPaths) => handleUploadFolder(files, draftPaths)}
       />
     </div>
   );

@@ -180,6 +180,7 @@ export function SegmentDataView({
             const fileRes = loadResult.files[def.key];
             const isSelected = sourceKey === def.key;
             const isOk = fileRes?.status === 'success';
+            const isSkipped = fileRes?.status === 'skipped';
             return (
               <button
                 key={def.key}
@@ -193,16 +194,26 @@ export function SegmentDataView({
                     ? 'border-blue-600 bg-blue-50 text-blue-700 font-medium'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
-                title={fileRes?.error || fileRes?.path}
+                title={
+                  isSkipped
+                    ? 'Not selected for processing'
+                    : fileRes?.error || fileRes?.path
+                }
               >
                 {isOk ? (
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                ) : isSkipped ? (
+                  <span className="h-2 w-2 rounded-full bg-slate-300 shrink-0" aria-hidden="true" />
                 ) : (
                   <AlertCircle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />
                 )}
                 <span className="font-mono text-[11px]">{def.key}</span>
                 <span className="font-mono text-[11px] tabular-nums text-slate-500">
-                  {fileRes ? `${fileRes.rowCount.toLocaleString()} · ${fileRes.loadTimeMs}ms` : '0'}
+                  {isSkipped
+                    ? 'Skipped'
+                    : fileRes
+                    ? `${fileRes.rowCount.toLocaleString()} · ${fileRes.loadTimeMs}ms`
+                    : '0'}
                 </span>
               </button>
             );

@@ -7,7 +7,7 @@ export type SegmentId =
 
 export type TabId = 'overview' | SegmentId;
 
-export type FileTypeTag = 'XLSX' | 'CSV' | 'URL';
+export type FileTypeTag = 'XLSX' | 'CSV' | 'GOOGLE SHEET - AUTO';
 
 export type PathKey =
   | 'main_cohort'
@@ -21,8 +21,8 @@ export type PathKey =
   | 'kam'
   | 'recent_ordered_customer'
   | 'extra_dnd_list_lead'
-  | 'manual_exclude'
   | 'manual_exclude_xlsx'
+  | 'manual_exclude'
   | 'previous_month'
   | 'ordered_customer'
   | 'out_of_area';
@@ -34,7 +34,7 @@ export interface PathFieldDefinition {
   segment: SegmentId;
   fileType: FileTypeTag;
   label: string;
-  hint?: string;
+  ruleNote?: string;
   defaultPath: string;
 }
 
@@ -42,18 +42,26 @@ export interface SegmentDefinition {
   id: SegmentId;
   order: number;
   title: string;
+  shortLabel: string;
   tabLabel: string;
   description: string;
 }
 
-export type FileStatus = 'idle' | 'success' | 'error';
+export type MatchFilter = 'all' | 'matched' | 'unmatched' | 'auto';
+
+export interface StagedMatchInfo {
+  key: PathKey;
+  file?: File;
+  matchedRelativePath?: string;
+  matchedAt?: number;
+}
 
 export interface FileLoadResult {
   key: PathKey;
   segment: SegmentId;
   fileType: FileTypeTag;
   path: string;
-  status: 'success' | 'error';
+  status: 'success' | 'error' | 'skipped';
   rowCount: number;
   loadTimeMs: number;
   columns: string[];
@@ -106,4 +114,17 @@ export interface PaginatedPreviewResponse {
   totalPages: number;
   columns: string[];
   rows: Array<Record<string, string>>;
+}
+
+export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error';
+
+export interface ProcessingQueueItem {
+  key: PathKey;
+  fileName: string;
+  sizeLabel: string;
+  ruleBadge?: string;
+  status: QueueItemStatus;
+  progressPct: number;
+  rowCount?: number;
+  error?: string;
 }
