@@ -4,6 +4,7 @@ import { computeClientMsisdnLists } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
   CustomDndSource,
+  CustomPathDefinition,
   DateRangeRule,
   MsisdnListId,
   MsisdnListSummary,
@@ -16,6 +17,7 @@ interface Page2DndListsProps {
   dataVersion: number;
   isProcessing: boolean;
   customDndSources?: CustomDndSource[];
+  customPaths?: CustomPathDefinition[];
 }
 
 function addDaysIso(isoDate: string, deltaDays: number): string {
@@ -147,6 +149,7 @@ export function Page2DndLists({
   dataVersion,
   isProcessing,
   customDndSources = [],
+  customPaths = [],
 }: Page2DndListsProps) {
   const [acqDraft, setAcqDraft] = useState(filters.acquisition);
   const [retDraft, setRetDraft] = useState(filters.retention);
@@ -165,8 +168,8 @@ export function Page2DndLists({
 
   const listsData = useMemo(() => {
     void dataVersion;
-    return computeClientMsisdnLists(filters, customDndSources);
-  }, [filters, dataVersion, customDndSources]);
+    return computeClientMsisdnLists(filters, customDndSources, customPaths);
+  }, [filters, dataVersion, customDndSources, customPaths]);
 
   const isAcqDirty =
     !rulesEqual(acqDraft.acquisition_dial, filters.acquisition.acquisition_dial) ||
@@ -176,18 +179,12 @@ export function Page2DndLists({
     !rulesEqual(retDraft.dial, filters.retention.dial) ||
     !rulesEqual(retDraft.answer, filters.retention.answer);
 
-  const handleSubmitAcq = (e: FormEvent) => {
-    e.preventDefault();
-    onChangeFilters({
-      ...filters,
-      acquisition: acqDraft,
-    });
-  };
+  const isAnyDirty = isAcqDirty || isRetDirty;
 
-  const handleSubmitRet = (e: FormEvent) => {
+  const handleApplyAllFilters = (e: FormEvent) => {
     e.preventDefault();
     onChangeFilters({
-      ...filters,
+      acquisition: acqDraft,
       retention: retDraft,
     });
   };
@@ -248,115 +245,98 @@ export function Page2DndLists({
 
   return (
     <div className="space-y-6">
-      {/* Top Compact Date Filters: 1. ACQUISITION & 2. RETENTION */}
-      <section aria-label="Call Details Date Filters" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <form
-          onSubmit={handleSubmitAcq}
-          className="rounded-lg border border-slate-200 bg-white p-4"
-        >
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-            <h2 className="text-xs font-bold tracking-wide text-slate-900">
-              1. ACQUISITION
-            </h2>
-            <span className="font-mono text-[11px] text-slate-500">
-              Sheet1 = acquisition_dial · Sheet2 = acquisition_ans
-            </span>
+      {/* Top Compact Date Filters: ACQUISITION & RETENTION with single unified Apply button */}
+      <form
+        onSubmit={handleApplyAllFilters}
+        aria-label="Call Details Date Filters"
+        className="space-y-3"
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <h2 className="text-xs font-bold tracking-wide text-slate-900">
+                ACQUISITION
+              </h2>
+              <span className="font-mono text-[11px] text-slate-500">
+                Sheet1 = acquisition_dial · Sheet2 = acquisition_ans
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              <FilterRow
+                fieldKey="acquisition_dial"
+                label="acquisition_dial"
+                rule={acqDraft.acquisition_dial}
+                onChangeRule={(next) =>
+                  setAcqDraft((prev) => ({ ...prev, acquisition_dial: next }))
+                }
+              />
+              <FilterRow
+                fieldKey="acquisition_ans"
+                label="acquisition_ans"
+                rule={acqDraft.acquisition_ans}
+                onChangeRule={(next) =>
+                  setAcqDraft((prev) => ({ ...prev, acquisition_ans: next }))
+                }
+              />
+            </div>
           </div>
-          <div className="divide-y divide-slate-100">
-            <FilterRow
-              fieldKey="acquisition_dial"
-              label="acquisition_dial"
-              rule={acqDraft.acquisition_dial}
-              onChangeRule={(next) =>
-                setAcqDraft((prev) => ({ ...prev, acquisition_dial: next }))
-              }
-            />
-            <FilterRow
-              fieldKey="acquisition_ans"
-              label="acquisition_ans"
-              rule={acqDraft.acquisition_ans}
-              onChangeRule={(next) =>
-                setAcqDraft((prev) => ({ ...prev, acquisition_ans: next }))
-              }
-            />
-          </div>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-3">
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              {isAcqDirty
-                ? 'Unsaved day range — click Submit to apply'
-                : `Applied: ${filters.acquisition.acquisition_dial.days}d acquisition_dial · ${filters.acquisition.acquisition_ans.days}d acquisition_ans`}
-            </span>
-            <button
-              type="submit"
-              aria-label="Submit Acquisition Filter"
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                isAcqDirty
-                  ? 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {!isAcqDirty && <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />}
-              <span>Submit</span>
-            </button>
-          </div>
-        </form>
 
-        <form
-          onSubmit={handleSubmitRet}
-          className="rounded-lg border border-slate-200 bg-white p-4"
-        >
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-            <h2 className="text-xs font-bold tracking-wide text-slate-900">
-              2. RETENTION
-            </h2>
-            <span className="font-mono text-[11px] text-slate-500">
-              Sheet1 = Dial · Sheet2 = Answer
-            </span>
+          <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <h2 className="text-xs font-bold tracking-wide text-slate-900">
+                RETENTION
+              </h2>
+              <span className="font-mono text-[11px] text-slate-500">
+                Sheet1 = Dial · Sheet2 = Answer
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              <FilterRow
+                fieldKey="retention_dial"
+                label="Dial (Sheet1)"
+                rule={retDraft.dial}
+                onChangeRule={(next) =>
+                  setRetDraft((prev) => ({ ...prev, dial: next }))
+                }
+              />
+              <FilterRow
+                fieldKey="retention_ans"
+                label="Answer (Sheet2)"
+                rule={retDraft.answer}
+                onChangeRule={(next) =>
+                  setRetDraft((prev) => ({ ...prev, answer: next }))
+                }
+              />
+            </div>
           </div>
-          <div className="divide-y divide-slate-100">
-            <FilterRow
-              fieldKey="retention_dial"
-              label="Dial (Sheet1)"
-              rule={retDraft.dial}
-              onChangeRule={(next) =>
-                setRetDraft((prev) => ({ ...prev, dial: next }))
-              }
-            />
-            <FilterRow
-              fieldKey="retention_ans"
-              label="Answer (Sheet2)"
-              rule={retDraft.answer}
-              onChangeRule={(next) =>
-                setRetDraft((prev) => ({ ...prev, answer: next }))
-              }
-            />
-          </div>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-3">
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-              {isRetDirty
-                ? 'Unsaved day range — click Submit to apply'
-                : `Applied: ${filters.retention.dial.days}d Dial · ${filters.retention.answer.days}d Answer`}
-            </span>
-            <button
-              type="submit"
-              aria-label="Submit Retention Filter"
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                isRetDirty
-                  ? 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {!isRetDirty && <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />}
-              <span>Submit</span>
-            </button>
-          </div>
-        </form>
-      </section>
+        </div>
 
-      {/* Clean Side-by-Side Tables: DND Lists & Ready MSISDN Lists (No Combined Pool) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5">
+          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+            {isAnyDirty
+              ? 'Date range modified — click Apply Date Filters & Calculate to update counts'
+              : `Applied: Acq ${filters.acquisition.acquisition_dial.days}d / ${filters.acquisition.acquisition_ans.days}d · Ret ${filters.retention.dial.days}d / ${filters.retention.answer.days}d`}
+          </span>
+          <button
+            type="submit"
+            disabled={isProcessing}
+            aria-label="Apply Date Filters & Calculate"
+            className={`inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+              isAnyDirty
+                ? 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {!isAnyDirty && <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />}
+            <span>Apply Date Filters &amp; Calculate</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Clean Side-by-Side Tables: DND Lists & Lead MSISDN List */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         {renderCompactTable('DND Lists', listsData?.dndLists ?? [])}
-        {renderCompactTable('Ready MSISDN Lists', listsData?.readyMsisdnLists ?? [])}
+        {renderCompactTable('Lead MSISDN List', listsData?.readyMsisdnLists ?? [])}
       </div>
 
       <MsisdnViewModal

@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LeadDatasetPreviewModal } from './components/LeadDatasetPreviewModal';
 import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
+import { Page4FinalLead } from './components/Page4FinalLead';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
-import { TopControlBar } from './components/TopControlBar';
+import { ImportDataToolbar, TopControlBar } from './components/TopControlBar';
 import {
-  AUTO_PATH_DEFINITIONS,
+  customPathsToFieldDefinitions,
+  DEFAULT_CUSTOM_DND_SOURCES,
+  DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_PATHS,
   DND_SOURCE_DEFINITIONS,
-  LOCAL_PATH_DEFINITIONS,
+  INITIAL_DEFAULT_DND_MAPPINGS,
   LOCAL_STORAGE_CUSTOM_DND_KEY,
+  LOCAL_STORAGE_CUSTOM_PATHS_KEY,
   LOCAL_STORAGE_DND_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
   PATH_DEFINITIONS,
@@ -22,20 +26,23 @@ import {
 import {
   computeClientMsisdnLists,
   getTotalStepsForPathKey,
+  getWorkerConcurrency,
   isAbortError,
   processCustomDndSourceClient,
   processGoogleSheetClient,
   processLocalFileClient,
   resetClientDatasets,
+  warmParseWorkerPool,
   type DatasetPreviewTarget,
 } from './lib/clientProcessor';
 import type {
   AppPage,
   CallDetailsFilterConfig,
   CustomDndSource,
+  CustomPathDefinition,
   LeadDndMappingMap,
   MsisdnListId,
-  PathKey,
+  PathFieldDefinition,
   PathMap,
   ProcessingQueueItem,
   ReadyLeadListId,
@@ -74,23 +81,48 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   };
 }
 
-function cloneDefaultDndMappings(): LeadDndMappingMap {
+function clonePersistedDndMappings(): LeadDndMappingMap {
   const copy = {} as LeadDndMappingMap;
   for (const def of READY_LEAD_DEFINITIONS) {
-    copy[def.id] = [...DEFAULT_DND_MAPPINGS[def.id]];
+    copy[def.id] = [...(DEFAULT_DND_MAPPINGS[def.id] ?? INITIAL_DEFAULT_DND_MAPPINGS[def.id])];
   }
   return copy;
 }
 
+function cloneInitialDndMappings(): LeadDndMappingMap {
+  const copy = {} as LeadDndMappingMap;
+  for (const def of READY_LEAD_DEFINITIONS) {
+    copy[def.id] = [...INITIAL_DEFAULT_DND_MAPPINGS[def.id]];
+  }
+  return copy;
+}
+
+function normalizeDndMappings(
+  raw: Partial<LeadDndMappingMap>
+): Partial<LeadDndMappingMap> {
+  const out: Partial<LeadDndMappingMap> = {};
+  for (const [leadKey, arr] of Object.entries(raw)) {
+    if (!Array.isArray(arr)) continue;
+    out[leadKey as ReadyLeadListId] = Array.from(
+      new Set(arr.map((id) => (id === 'partner_ordered' ? 'ordered_customer' : id)))
+    );
+  }
+  return out;
+}
+
 function loadDndMappings(): Partial<LeadDndMappingMap> {
+  const fallback = clonePersistedDndMappings();
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_DND_MAPPINGS_KEY);
-    if (!raw) return {};
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return {};
-    return parsed as Partial<LeadDndMappingMap>;
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    return {
+      ...fallback,
+      ...normalizeDndMappings(parsed as Partial<LeadDndMappingMap>),
+    };
   } catch {
-    return {};
+    return fallback;
   }
 }
 
@@ -105,17 +137,40 @@ function saveDndMappings(mappings: Partial<LeadDndMappingMap>): void {
 function loadCustomDndSources(): CustomDndSource[] {
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY);
-    if (!raw) return [];
+    if (!raw) return [...DEFAULT_CUSTOM_DND_SOURCES];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as CustomDndSource[]) : [];
+    return Array.isArray(parsed)
+      ? (parsed as CustomDndSource[])
+      : [...DEFAULT_CUSTOM_DND_SOURCES];
   } catch {
-    return [];
+    return [...DEFAULT_CUSTOM_DND_SOURCES];
   }
 }
 
 function saveCustomDndSources(sources: CustomDndSource[]): void {
   try {
     window.localStorage.setItem(LOCAL_STORAGE_CUSTOM_DND_KEY, JSON.stringify(sources));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadCustomPaths(): CustomPathDefinition[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY);
+    if (!raw) return [...DEFAULT_CUSTOM_PATHS];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? (parsed as CustomPathDefinition[])
+      : [...DEFAULT_CUSTOM_PATHS];
+  } catch {
+    return [...DEFAULT_CUSTOM_PATHS];
+  }
+}
+
+function saveCustomPaths(customPaths: CustomPathDefinition[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY, JSON.stringify(customPaths));
   } catch {
     // Ignore storage quota errors
   }
@@ -142,6 +197,7 @@ function saveLocalPaths(paths: PathMap): void {
 
 async function persistConfigToServer(payload: {
   paths?: PathMap;
+  customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
 }): Promise<void> {
@@ -183,54 +239,74 @@ function formatFileSize(bytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+function getAllDefinitions(customPaths: CustomPathDefinition[]): PathFieldDefinition[] {
+  return [...PATH_DEFINITIONS, ...customPathsToFieldDefinitions(customPaths)];
+}
+
+function resolvePathForDefinition(
+  def: PathFieldDefinition,
+  paths: PathMap
+): string {
+  if (def.isCustom) return def.defaultPath;
+  return paths[def.key as keyof PathMap] ?? def.defaultPath;
+}
+
 function buildQueueFromMatches(
   paths: PathMap,
-  stagedMatches: Partial<Record<PathKey, StagedMatchInfo>>
+  customPaths: CustomPathDefinition[],
+  stagedMatches: Partial<Record<string, StagedMatchInfo>>
 ): ProcessingQueueItem[] {
-  const localKeys = LOCAL_PATH_DEFINITIONS.filter((d) => Boolean(stagedMatches[d.key])).map(
-    (d) => d.key
-  );
-  const autoKeys = AUTO_PATH_DEFINITIONS.map((d) => d.key);
-  const activeSet = new Set<PathKey>([...localKeys, ...autoKeys]);
+  const allDefs = getAllDefinitions(customPaths);
+  const localKeys = allDefs
+    .filter((d) => d.fileType !== 'GOOGLE SHEET - AUTO' && Boolean(stagedMatches[d.key]))
+    .map((d) => d.key);
+  const autoKeys = allDefs
+    .filter((d) => d.fileType === 'GOOGLE SHEET - AUTO')
+    .map((d) => d.key);
+  const activeSet = new Set<string>([...localKeys, ...autoKeys]);
 
-  return PATH_DEFINITIONS.filter((d) => activeSet.has(d.key)).map((def) => {
-    const isAuto = def.fileType === 'GOOGLE SHEET - AUTO';
-    const stagedFile = stagedMatches[def.key]?.file;
-    const fallbackName = paths[def.key]?.replace(/\\/g, '/').split('/').pop() || def.label;
+  return allDefs
+    .filter((d) => activeSet.has(d.key))
+    .map((def) => {
+      const isAuto = def.fileType === 'GOOGLE SHEET - AUTO';
+      const stagedFile = stagedMatches[def.key]?.file;
+      const configuredPath = resolvePathForDefinition(def, paths);
+      const fallbackName = configuredPath.replace(/\\/g, '/').split('/').pop() || def.label;
 
-    return {
-      key: def.key,
-      fileName: isAuto ? `${def.label} (Google Sheet)` : stagedFile?.name || fallbackName,
-      sizeLabel: isAuto
-        ? 'Live CSV'
-        : stagedFile
-        ? formatFileSize(stagedFile.size)
-        : 'Local File',
-      ruleBadge: isAuto
-        ? 'Auto Google Sheet'
-        : def.key === 'previous_month'
-        ? 'Sheet1 = Dial | Sheet2 = Answer'
-        : undefined,
-      status: 'queued',
-      progressPct: 0,
-      completedSteps: 0,
-      totalSteps: getTotalStepsForPathKey(def.key, isAuto),
-    };
-  });
+      return {
+        key: def.key,
+        fileName: isAuto ? `${def.label} (Google Sheet)` : stagedFile?.name || fallbackName,
+        sizeLabel: isAuto
+          ? 'Live CSV'
+          : stagedFile
+          ? formatFileSize(stagedFile.size)
+          : 'Local File',
+        ruleBadge: isAuto
+          ? 'Auto Google Sheet'
+          : def.key === 'previous_month'
+          ? 'Sheet1 = Dial | Sheet2 = Answer'
+          : undefined,
+        status: 'queued',
+        progressPct: 0,
+        completedSteps: 0,
+        totalSteps: getTotalStepsForPathKey(def.key, isAuto),
+      };
+    });
 }
 
 export default function App() {
   const [paths, setPaths] = useState<PathMap>(() => loadLocalPaths());
+  const [customPaths, setCustomPaths] = useState<CustomPathDefinition[]>(() => loadCustomPaths());
   const [selectedFolderName, setSelectedFolderName] = useState<string>('');
   const [lastScannedFiles, setLastScannedFiles] = useState<
     Array<{ file: File; relPath: string; displayRelPath: string }>
   >([]);
-  const [stagedMatches, setStagedMatches] = useState<Partial<Record<PathKey, StagedMatchInfo>>>({});
+  const [stagedMatches, setStagedMatches] = useState<Partial<Record<string, StagedMatchInfo>>>({});
   const [scanSummary, setScanSummary] = useState<string | null>(null);
 
   // Unified sequential processing state
   const [queueItems, setQueueItems] = useState<ProcessingQueueItem[]>(() =>
-    buildQueueFromMatches(loadLocalPaths(), {})
+    buildQueueFromMatches(loadLocalPaths(), loadCustomPaths(), {})
   );
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isCompletedForSelection, setIsCompletedForSelection] = useState<boolean>(false);
@@ -268,22 +344,44 @@ export default function App() {
         if (!res.ok) return;
         const data = (await res.json()) as {
           paths?: PathMap;
+          customPaths?: CustomPathDefinition[];
           dndMappings?: Partial<LeadDndMappingMap>;
           customDndSources?: CustomDndSource[];
         };
         if (cancelled) return;
 
+        let loadedPaths = paths;
+        let loadedCustomPaths = customPaths;
+        let pathsChanged = false;
+
         const hasLocalPaths = Boolean(window.localStorage.getItem(LOCAL_STORAGE_PATHS_KEY));
         if (!hasLocalPaths && data.paths) {
           const mergedPaths = { ...DEFAULT_PATHS, ...data.paths };
+          loadedPaths = mergedPaths;
+          pathsChanged = true;
           setPaths(mergedPaths);
           saveLocalPaths(mergedPaths);
         }
 
+        const hasLocalCustomPaths = Boolean(
+          window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY)
+        );
+        if (!hasLocalCustomPaths && Array.isArray(data.customPaths) && data.customPaths.length > 0) {
+          loadedCustomPaths = data.customPaths;
+          pathsChanged = true;
+          setCustomPaths(data.customPaths);
+          saveCustomPaths(data.customPaths);
+        }
+
+        if (pathsChanged) {
+          setQueueItems(buildQueueFromMatches(loadedPaths, loadedCustomPaths, {}));
+        }
+
         const hasLocalDnd = Boolean(window.localStorage.getItem(LOCAL_STORAGE_DND_MAPPINGS_KEY));
         if (data.dndMappings && Object.keys(data.dndMappings).length > 0 && !hasLocalDnd) {
-          setDndMappings(data.dndMappings);
-          saveDndMappings(data.dndMappings);
+          const normalizedDnd = normalizeDndMappings(data.dndMappings);
+          setDndMappings(normalizedDnd);
+          saveDndMappings(normalizedDnd);
         }
 
         const hasLocalCustom = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY));
@@ -298,6 +396,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleChangeLeadDnd = useCallback(
@@ -316,7 +415,7 @@ export default function App() {
   );
 
   const handleResetAllDndMappings = useCallback(() => {
-    const defaults = cloneDefaultDndMappings();
+    const defaults = cloneInitialDndMappings();
     setDndMappings(defaults);
     saveDndMappings(defaults);
     void persistConfigToServer({ dndMappings: defaults });
@@ -364,17 +463,21 @@ export default function App() {
   const applyFolderEntriesAgainstPaths = useCallback(
     (
       entries: Array<{ file: File; relPath: string; displayRelPath: string }>,
-      targetPaths: PathMap
+      targetPaths: PathMap,
+      targetCustomPaths: CustomPathDefinition[]
     ) => {
       const t0 = performance.now();
-      const activeLocalDefs = LOCAL_PATH_DEFINITIONS.filter((d) =>
-        Boolean((targetPaths[d.key] || '').trim())
+      const allDefs = getAllDefinitions(targetCustomPaths);
+      const localDefs = allDefs.filter((d) => d.fileType !== 'GOOGLE SHEET - AUTO');
+      const autoCount = allDefs.length - localDefs.length;
+      const activeLocalDefs = localDefs.filter((d) =>
+        Boolean(resolvePathForDefinition(d, targetPaths).trim())
       );
 
-      const nextMatches: Partial<Record<PathKey, StagedMatchInfo>> = {};
+      const nextMatches: Partial<Record<string, StagedMatchInfo>> = {};
 
       for (const def of activeLocalDefs) {
-        const configured = (targetPaths[def.key] || '').trim();
+        const configured = resolvePathForDefinition(def, targetPaths).trim();
         const expectedName = getBaseFilename(configured);
         const expectedTail = getTailPath(configured);
         if (!expectedName) continue;
@@ -398,7 +501,7 @@ export default function App() {
       }
 
       setStagedMatches(nextMatches);
-      setQueueItems(buildQueueFromMatches(targetPaths, nextMatches));
+      setQueueItems(buildQueueFromMatches(targetPaths, targetCustomPaths, nextMatches));
       setIsCompletedForSelection(false);
       setIsCancelled(false);
       setElapsedMs(0);
@@ -412,7 +515,7 @@ export default function App() {
 
       const totalMatched = Object.keys(nextMatches).length;
       setScanSummary(
-        `Scanned ${entries.length.toLocaleString()} files across folder & subfolders in ${scanMs}ms · ${totalMatched} of ${LOCAL_PATH_DEFINITIONS.length} local matched + 1 Auto`
+        `Scanned ${entries.length.toLocaleString()} files across folder & subfolders in ${scanMs}ms · ${totalMatched} of ${localDefs.length} local matched + ${autoCount} Auto`
       );
     },
     []
@@ -421,6 +524,7 @@ export default function App() {
   const handleSelectFolderFiles = useCallback(
     (fileList: FileList) => {
       setApiError(null);
+      warmParseWorkerPool();
       const entries = Array.from(fileList).map((file) => {
         const rawRel =
           (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
@@ -431,33 +535,69 @@ export default function App() {
         };
       });
       setLastScannedFiles(entries);
-      applyFolderEntriesAgainstPaths(entries, paths);
+      applyFolderEntriesAgainstPaths(entries, paths, customPaths);
     },
-    [applyFolderEntriesAgainstPaths, paths]
+    [applyFolderEntriesAgainstPaths, paths, customPaths]
   );
 
-  const handleSavePaths = async (nextPaths: PathMap) => {
+  const handleSavePaths = async (
+    nextPaths: PathMap,
+    nextCustomPathsArg?: CustomPathDefinition[],
+    options?: { keepOpen?: boolean }
+  ) => {
     setIsSavingPaths(true);
     setApiError(null);
+    const nextCustomPaths = nextCustomPathsArg ?? customPaths;
+
+    // Clean any DND mappings referencing deleted custom paths
+    const removedKeys = customPaths
+      .filter((oldCp) => !nextCustomPaths.some((newCp) => newCp.key === oldCp.key))
+      .map((oldCp) => oldCp.key);
+
+    let nextDndMappings = dndMappings;
+    if (removedKeys.length > 0) {
+      const removedSet = new Set(removedKeys);
+      const updated: Partial<LeadDndMappingMap> = { ...dndMappings };
+      let changed = false;
+      for (const leadDef of READY_LEAD_DEFINITIONS) {
+        const arr = updated[leadDef.id];
+        if (arr && arr.some((id) => removedSet.has(id))) {
+          updated[leadDef.id] = arr.filter((id) => !removedSet.has(id));
+          changed = true;
+        }
+      }
+      if (changed) {
+        nextDndMappings = updated;
+        setDndMappings(updated);
+        saveDndMappings(updated);
+      }
+    }
+
     try {
       setPaths(nextPaths);
       saveLocalPaths(nextPaths);
+      setCustomPaths(nextCustomPaths);
+      saveCustomPaths(nextCustomPaths);
+
       await persistConfigToServer({
         paths: nextPaths,
-        dndMappings,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
         customDndSources,
       });
 
       if (lastScannedFiles.length > 0) {
-        applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths);
+        applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
       } else {
-        setQueueItems(buildQueueFromMatches(nextPaths, stagedMatches));
+        setQueueItems(buildQueueFromMatches(nextPaths, nextCustomPaths, stagedMatches));
         setIsCompletedForSelection(false);
         setIsCancelled(false);
         setElapsedMs(0);
         setQueueResetVersion((v) => v + 1);
       }
-      setIsDrawerOpen(false);
+      if (!options?.keepOpen) {
+        setIsDrawerOpen(false);
+      }
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
@@ -469,11 +609,11 @@ export default function App() {
     const defaults = { ...DEFAULT_PATHS };
     setPaths(defaults);
     saveLocalPaths(defaults);
-    await persistConfigToServer({ paths: defaults });
+    await persistConfigToServer({ paths: defaults, customPaths });
     if (lastScannedFiles.length > 0) {
-      applyFolderEntriesAgainstPaths(lastScannedFiles, defaults);
+      applyFolderEntriesAgainstPaths(lastScannedFiles, defaults, customPaths);
     } else {
-      setQueueItems(buildQueueFromMatches(defaults, stagedMatches));
+      setQueueItems(buildQueueFromMatches(defaults, customPaths, stagedMatches));
       setIsCompletedForSelection(false);
       setIsCancelled(false);
       setElapsedMs(0);
@@ -482,7 +622,7 @@ export default function App() {
   };
 
   const updateQueueItem = useCallback(
-    (key: PathKey, patch: Partial<ProcessingQueueItem>) => {
+    (key: string, patch: Partial<ProcessingQueueItem>) => {
       setQueueItems((prev) =>
         prev.map((item) => (item.key === key ? { ...item, ...patch } : item))
       );
@@ -497,7 +637,8 @@ export default function App() {
   const handleProcess = async () => {
     if (isProcessing) return;
 
-    const initialQueue = buildQueueFromMatches(paths, stagedMatches);
+    const allDefs = getAllDefinitions(customPaths);
+    const initialQueue = buildQueueFromMatches(paths, customPaths, stagedMatches);
     const abortController = new AbortController();
     processAbortRef.current = abortController;
 
@@ -520,22 +661,21 @@ export default function App() {
     try {
       setFilePreviewTarget(null);
       resetClientDatasets();
+      warmParseWorkerPool();
 
-      for (let i = 0; i < initialQueue.length; i++) {
-        if (abortController.signal.aborted) {
-          break;
-        }
+      const processSingleItem = async (item: ProcessingQueueItem) => {
+        if (abortController.signal.aborted) return;
 
-        const item = initialQueue[i];
-        const def = PATH_DEFINITIONS.find((d) => d.key === item.key);
-        if (!def) continue;
+        const def = allDefs.find((d) => d.key === item.key);
+        if (!def) return;
 
+        const targetPath = resolvePathForDefinition(def, paths);
         const stagedFile = stagedMatches[item.key]?.file;
 
         updateQueueItem(item.key, {
           status: 'active',
           progressPct: 1.0,
-          stageLabel: 'Reading file',
+          stageLabel: def.fileType === 'GOOGLE SHEET - AUTO' ? 'Fetching Google Sheet' : 'Reading file',
           completedSteps: 0,
         });
 
@@ -544,7 +684,7 @@ export default function App() {
             def.fileType === 'GOOGLE SHEET - AUTO'
               ? await processGoogleSheetClient(
                   def,
-                  paths[def.key],
+                  targetPath,
                   (pct, stageLabel, completedSteps) => {
                     updateQueueItem(item.key, {
                       progressPct: pct,
@@ -557,7 +697,7 @@ export default function App() {
               : stagedFile
               ? await processLocalFileClient(
                   def,
-                  paths[def.key],
+                  targetPath,
                   stagedFile,
                   (pct, stageLabel, completedSteps) => {
                     updateQueueItem(item.key, {
@@ -572,7 +712,7 @@ export default function App() {
                   key: def.key,
                   segment: def.segment,
                   fileType: def.fileType,
-                  path: paths[def.key],
+                  path: targetPath,
                   status: 'error' as const,
                   rowCount: 0,
                   loadTimeMs: 0,
@@ -585,7 +725,7 @@ export default function App() {
               status: 'cancelled',
               stageLabel: 'Cancelled',
             });
-            break;
+            return;
           }
 
           if (result.status === 'success') {
@@ -611,7 +751,7 @@ export default function App() {
               status: 'cancelled',
               stageLabel: 'Cancelled',
             });
-            break;
+            return;
           }
           const msg =
             fileErr instanceof Error ? fileErr.message : `Failed to process ${item.fileName}`;
@@ -623,41 +763,81 @@ export default function App() {
             error: msg,
           });
         }
-      }
+      };
 
-      if (abortController.signal.aborted) {
-        setIsCancelled(true);
-        computeClientMsisdnLists(callDetailsFilters, customDndSources);
-        setDataVersion((v) => v + 1);
-        return;
-      }
+      // Schedule heaviest/slowest tasks first across all CPU cores + concurrent Google Sheet fetch
+      const executionOrder = [...initialQueue].sort((a, b) => {
+        const defA = allDefs.find((d) => d.key === a.key);
+        const defB = allDefs.find((d) => d.key === b.key);
+        const isSheetA = defA?.fileType === 'GOOGLE SHEET - AUTO' ? 1 : 0;
+        const isSheetB = defB?.fileType === 'GOOGLE SHEET - AUTO' ? 1 : 0;
+        if (isSheetA !== isSheetB) return isSheetB - isSheetA;
+        const sizeA = stagedMatches[a.key]?.file?.size ?? 0;
+        const sizeB = stagedMatches[b.key]?.file?.size ?? 0;
+        return sizeB - sizeA;
+      });
 
-      for (const customSrc of customDndSources) {
-        if (abortController.signal.aborted) break;
-        const expectedName = getBaseFilename(customSrc.path);
-        const expectedTail = getTailPath(customSrc.path);
-        const matchedFile =
-          lastScannedFiles.find(
-            (e) =>
-              e.relPath &&
-              expectedTail &&
-              (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
-          )?.file ||
-          lastScannedFiles.find((e) => e.file.name.trim().toLowerCase() === expectedName)?.file;
+      const concurrency = Math.min(executionOrder.length, getWorkerConcurrency());
+      let cursor = 0;
 
-        if (customSrc.fileType === 'URL' || /^https?:\/\//i.test(customSrc.path) || matchedFile) {
-          await processCustomDndSourceClient(customSrc, matchedFile);
+      const runners = Array.from({ length: Math.max(1, concurrency) }, async () => {
+        while (cursor < executionOrder.length) {
+          if (abortController.signal.aborted) return;
+          const nextItem = executionOrder[cursor++];
+          if (!nextItem) return;
+          await processSingleItem(nextItem);
         }
-      }
+      });
+
+      await Promise.all(runners);
 
       if (abortController.signal.aborted) {
         setIsCancelled(true);
-        computeClientMsisdnLists(callDetailsFilters, customDndSources);
+        computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
         setDataVersion((v) => v + 1);
         return;
       }
 
-      computeClientMsisdnLists(callDetailsFilters, customDndSources);
+      if (customDndSources.length > 0) {
+        await Promise.all(
+          customDndSources.map(async (customSrc) => {
+            if (abortController.signal.aborted) return;
+            const expectedName = getBaseFilename(customSrc.path);
+            const expectedTail = getTailPath(customSrc.path);
+            const matchedFile =
+              lastScannedFiles.find(
+                (e) =>
+                  e.relPath &&
+                  expectedTail &&
+                  (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
+              )?.file ||
+              lastScannedFiles.find((e) => e.file.name.trim().toLowerCase() === expectedName)
+                ?.file;
+
+            if (
+              customSrc.fileType === 'URL' ||
+              /^https?:\/\//i.test(customSrc.path) ||
+              matchedFile
+            ) {
+              await processCustomDndSourceClient(
+                customSrc,
+                matchedFile,
+                undefined,
+                abortController.signal
+              );
+            }
+          })
+        );
+      }
+
+      if (abortController.signal.aborted) {
+        setIsCancelled(true);
+        computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
+        setDataVersion((v) => v + 1);
+        return;
+      }
+
+      computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
       setIsCompletedForSelection(true);
       setDataVersion((v) => v + 1);
     } catch (err) {
@@ -677,10 +857,25 @@ export default function App() {
     }
   };
 
-  const totalLocalCount = LOCAL_PATH_DEFINITIONS.length;
+  const allPathDefinitions = useMemo(
+    () => getAllDefinitions(customPaths),
+    [customPaths]
+  );
+
+  const localPathDefinitions = useMemo(
+    () => allPathDefinitions.filter((d) => d.fileType !== 'GOOGLE SHEET - AUTO'),
+    [allPathDefinitions]
+  );
+
+  const autoPathDefinitions = useMemo(
+    () => allPathDefinitions.filter((d) => d.fileType === 'GOOGLE SHEET - AUTO'),
+    [allPathDefinitions]
+  );
+
+  const totalLocalCount = localPathDefinitions.length;
   const matchedLocalCount = useMemo(
-    () => LOCAL_PATH_DEFINITIONS.filter((d) => Boolean(stagedMatches[d.key])).length,
-    [stagedMatches]
+    () => localPathDefinitions.filter((d) => Boolean(stagedMatches[d.key])).length,
+    [localPathDefinitions, stagedMatches]
   );
 
   const retentionMappedIds = dndMappings.retention_lead ?? [];
@@ -707,15 +902,6 @@ export default function App() {
       <TopControlBar
         activePage={activePage}
         onChangePage={setActivePage}
-        selectedFolderName={selectedFolderName}
-        matchedLocalCount={matchedLocalCount}
-        totalLocalCount={totalLocalCount}
-        isProcessing={isProcessing}
-        isCompletedForSelection={isCompletedForSelection}
-        scanSummary={scanSummary}
-        onSelectFolderFiles={handleSelectFolderFiles}
-        onProcess={handleProcess}
-        onCancel={handleCancelProcess}
         onOpenSettings={() => {
           setDrawerSection('paths');
           setIsDrawerOpen(true);
@@ -734,6 +920,19 @@ export default function App() {
 
         {activePage === 'loader' ? (
           <>
+            <ImportDataToolbar
+              selectedFolderName={selectedFolderName}
+              matchedLocalCount={matchedLocalCount}
+              totalLocalCount={totalLocalCount}
+              autoCount={autoPathDefinitions.length}
+              isProcessing={isProcessing}
+              isCompletedForSelection={isCompletedForSelection}
+              scanSummary={scanSummary}
+              onSelectFolderFiles={handleSelectFolderFiles}
+              onProcess={handleProcess}
+              onCancel={handleCancelProcess}
+            />
+
             {/* Top Segment Count Strip + Active DND Mapping Summary Badge */}
             <section
               aria-label="Segment Path Counts"
@@ -741,7 +940,7 @@ export default function App() {
             >
               <div className="flex flex-wrap items-center gap-2">
                 {SEGMENTS.map((seg) => {
-                  const segDefs = PATH_DEFINITIONS.filter((d) => d.segment === seg.id);
+                  const segDefs = allPathDefinitions.filter((d) => d.segment === seg.id);
                   const segMatched = segDefs.filter(
                     (d) => d.fileType === 'GOOGLE SHEET - AUTO' || Boolean(stagedMatches[d.key])
                   ).length;
@@ -797,7 +996,7 @@ export default function App() {
               queueResetVersion={queueResetVersion}
               onCancel={handleCancelProcess}
               onPreviewFile={(item) => {
-                const matchedDef = PATH_DEFINITIONS.find((d) => d.key === item.key);
+                const matchedDef = allPathDefinitions.find((d) => d.key === item.key);
                 if (!matchedDef) return;
                 setFilePreviewTarget({
                   kind: 'source',
@@ -815,15 +1014,26 @@ export default function App() {
             dataVersion={dataVersion}
             isProcessing={isProcessing}
             customDndSources={customDndSources}
+            customPaths={customPaths}
           />
-        ) : (
+        ) : activePage === 'ready_leads' ? (
           <Page3ReadyLeads
             dataVersion={dataVersion}
             isProcessing={isProcessing}
             filters={callDetailsFilters}
             dndMappings={dndMappings}
             customDndSources={customDndSources}
+            customPaths={customPaths}
             onChangeDndMapping={handleChangeLeadDnd}
+          />
+        ) : (
+          <Page4FinalLead
+            dataVersion={dataVersion}
+            isProcessing={isProcessing}
+            filters={callDetailsFilters}
+            dndMappings={dndMappings}
+            customDndSources={customDndSources}
+            customPaths={customPaths}
           />
         )}
       </main>
@@ -838,6 +1048,7 @@ export default function App() {
       <SegmentPathsModal
         segmentId={activeSegmentModal}
         paths={paths}
+        customPaths={customPaths}
         isSaving={isSavingPaths}
         onClose={() => setActiveSegmentModal(null)}
         onSavePaths={handleSavePaths}
@@ -848,6 +1059,7 @@ export default function App() {
         isOpen={isDrawerOpen}
         initialSection={drawerSection}
         paths={paths}
+        customPaths={customPaths}
         dndMappings={dndMappings}
         customDndSources={customDndSources}
         isSaving={isSavingPaths}

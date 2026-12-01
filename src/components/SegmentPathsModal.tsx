@@ -1,30 +1,41 @@
 import { useEffect, useState } from 'react';
 import { Save, X } from 'lucide-react';
-import { PATH_DEFINITIONS, SEGMENTS } from '../lib/defaultPaths';
-import type { PathMap, SegmentId } from '../types';
+import {
+  inferFileTypeFromPath,
+  PATH_DEFINITIONS,
+  SEGMENTS,
+} from '../lib/defaultPaths';
+import type { CustomPathDefinition, PathMap, SegmentId } from '../types';
 
 interface SegmentPathsModalProps {
   segmentId: SegmentId | null;
   paths: PathMap;
+  customPaths?: CustomPathDefinition[];
   isSaving: boolean;
   onClose: () => void;
-  onSavePaths: (nextPaths: PathMap) => Promise<void>;
+  onSavePaths: (
+    nextPaths: PathMap,
+    nextCustomPaths?: CustomPathDefinition[]
+  ) => Promise<void>;
 }
 
 export function SegmentPathsModal({
   segmentId,
   paths,
+  customPaths = [],
   isSaving,
   onClose,
   onSavePaths,
 }: SegmentPathsModalProps) {
   const [draftPaths, setDraftPaths] = useState<PathMap>(paths);
+  const [draftCustomPaths, setDraftCustomPaths] = useState<CustomPathDefinition[]>(customPaths);
 
   useEffect(() => {
     if (segmentId) {
       setDraftPaths(paths);
+      setDraftCustomPaths(customPaths);
     }
-  }, [segmentId, paths]);
+  }, [segmentId, paths, customPaths]);
 
   useEffect(() => {
     if (!segmentId) return;
@@ -38,7 +49,9 @@ export function SegmentPathsModal({
   if (!segmentId) return null;
 
   const segment = SEGMENTS.find((s) => s.id === segmentId);
-  const fields = PATH_DEFINITIONS.filter((d) => d.segment === segmentId);
+  const builtInFields = PATH_DEFINITIONS.filter((d) => d.segment === segmentId);
+  const customFields = draftCustomPaths.filter((cp) => cp.segment === segmentId);
+  const totalFieldCount = builtInFields.length + customFields.length;
 
   return (
     <div
@@ -60,7 +73,7 @@ export function SegmentPathsModal({
               {segment?.title}
             </h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              {fields.length} {fields.length === 1 ? 'path' : 'paths'} · View or edit and save immediately
+              {totalFieldCount} {totalFieldCount === 1 ? 'path' : 'paths'} · View or edit and save immediately
             </p>
           </div>
           <button
@@ -74,7 +87,7 @@ export function SegmentPathsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
-          {fields.map((field) => (
+          {builtInFields.map((field) => (
             <div key={field.key} className="space-y-1">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
@@ -104,6 +117,41 @@ export function SegmentPathsModal({
               />
             </div>
           ))}
+
+          {customFields.map((field) => (
+            <div key={field.key} className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <code className="font-mono font-semibold text-slate-900">
+                    {field.key}
+                  </code>
+                  <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0 font-mono text-[10px] text-blue-700">
+                    Custom
+                  </span>
+                </div>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {field.fileType === 'GOOGLE SHEET - AUTO' ? 'CSV URL' : field.fileType}
+                </span>
+              </div>
+
+              <input
+                type="text"
+                value={field.path}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraftCustomPaths((prev) =>
+                    prev.map((cp) =>
+                      cp.key === field.key
+                        ? { ...cp, path: val, fileType: inferFileTypeFromPath(val) }
+                        : cp
+                    )
+                  );
+                }}
+                aria-label={`${field.key} path`}
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+            </div>
+          ))}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
@@ -119,7 +167,7 @@ export function SegmentPathsModal({
             type="button"
             disabled={isSaving}
             onClick={async () => {
-              await onSavePaths(draftPaths);
+              await onSavePaths(draftPaths, draftCustomPaths);
               onClose();
             }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"

@@ -28,12 +28,26 @@ export type PathKey =
 export type PathMap = Record<PathKey, string>;
 
 export interface PathFieldDefinition {
-  key: PathKey;
+  key: string;
   segment: SegmentId;
   fileType: FileTypeTag;
   label: string;
   ruleNote?: string;
   defaultPath: string;
+  isCustom?: boolean;
+}
+
+export interface BuiltInPathFieldDefinition extends PathFieldDefinition {
+  key: PathKey;
+}
+
+export interface CustomPathDefinition {
+  key: string;
+  segment: SegmentId;
+  fileType: FileTypeTag;
+  label: string;
+  path: string;
+  customSourceLabel?: string;
 }
 
 export interface SegmentDefinition {
@@ -46,14 +60,14 @@ export interface SegmentDefinition {
 }
 
 export interface StagedMatchInfo {
-  key: PathKey;
+  key: string;
   file?: File;
   matchedRelativePath?: string;
   matchedAt?: number;
 }
 
 export interface FileLoadResult {
-  key: PathKey;
+  key: string;
   segment: SegmentId;
   fileType: FileTypeTag;
   path: string;
@@ -116,7 +130,7 @@ export interface PaginatedPreviewResponse {
 export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error' | 'cancelled';
 
 export interface ProcessingQueueItem {
-  key: PathKey;
+  key: string;
   fileName: string;
   sizeLabel: string;
   ruleBadge?: string;
@@ -135,7 +149,7 @@ export interface PreviewTarget {
   sourceKey: string;
 }
 
-export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads';
+export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads' | 'final_lead';
 
 export type ReadyLeadListId =
   | 'retention_lead'
@@ -203,7 +217,7 @@ export type DndListId =
   | 'extra_dnd_list_lead'
   | 'manual_exclude_xlsx'
   | 'manual_exclude_gsheet'
-  | 'partner_ordered'
+  | 'ordered_customer'
   | 'out_of_area'
   | 'acquisition_dial'
   | 'acquisition_ans'

@@ -5,12 +5,21 @@ import { performance } from 'perf_hooks';
 import { parse as parseCsv } from 'csv-parse/sync';
 import * as XLSX from 'xlsx';
 import { createServer as createViteServer } from 'vite';
-import { DEFAULT_PATHS, PATH_DEFINITIONS } from './src/lib/defaultPaths.ts';
+import {
+  DEFAULT_CUSTOM_DND_SOURCES,
+  DEFAULT_CUSTOM_PATHS,
+  DEFAULT_DND_MAPPINGS,
+  DEFAULT_PATHS,
+  PATH_DEFINITIONS,
+} from './src/lib/defaultPaths.ts';
 import type {
+  BuiltInPathFieldDefinition,
   CallDetailsFilterConfig,
   CustomDndSource,
+  CustomPathDefinition,
   DashboardSummary,
   FileLoadResult,
+  FileTypeTag,
   LeadDndMappingMap,
   LoadDataResponse,
   MsisdnListId,
@@ -18,7 +27,6 @@ import type {
   MsisdnListsResponse,
   MsisdnPreviewResponse,
   PaginatedPreviewResponse,
-  PathFieldDefinition,
   PathKey,
   PathMap,
   ReadyLeadListId,
@@ -27,6 +35,8 @@ import type {
 
 const PORT = Number(process.env.PORT) || 3000;
 const CONFIG_FILE = path.resolve(process.cwd(), 'config.json');
+const DEFAULT_PATHS_CODE_FILE = path.resolve(process.cwd(), 'src/lib/defaultPaths.ts');
+let configWriteChain: Promise<void> = Promise.resolve();
 
 interface CachedSourceDataset {
   key: PathKey;
@@ -54,8 +64,61 @@ const VALID_READY_LEAD_IDS: ReadyLeadListId[] = [
 
 interface FullConfigFileData {
   paths: PathMap;
+  customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
+}
+
+const VALID_SEGMENTS = new Set<SegmentId>([
+  'retention_raw',
+  'acquisition_raw',
+  'system_excludes',
+  'previous_month',
+  'acquisition_excludes',
+]);
+const BUILT_IN_KEY_SET = new Set<string>(PATH_DEFINITIONS.map((d) => d.key));
+
+function inferServerFileType(rawPath: string, rawType?: unknown): FileTypeTag {
+  const lower = rawPath.trim().toLowerCase();
+  if (/^https?:\/\//.test(lower)) return 'GOOGLE SHEET - AUTO';
+  if (lower.endsWith('.csv') || lower.endsWith('.txt')) return 'CSV';
+  if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) return 'XLSX';
+  if (rawType === 'CSV' || rawType === 'GOOGLE SHEET - AUTO' || rawType === 'XLSX') {
+    return rawType;
+  }
+  return 'XLSX';
+}
+
+function sanitizeCustomPaths(input: unknown): CustomPathDefinition[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const seen = new Set<string>(BUILT_IN_KEY_SET);
+  const out: CustomPathDefinition[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const key = typeof rec.key === 'string' ? rec.key.trim() : '';
+    const segment =
+      typeof rec.segment === 'string' && VALID_SEGMENTS.has(rec.segment as SegmentId)
+        ? (rec.segment as SegmentId)
+        : null;
+    const label = typeof rec.label === 'string' ? rec.label.trim() : key;
+    const rawPath = typeof rec.path === 'string' ? rec.path.trim() : '';
+    const customSourceLabel =
+      typeof rec.customSourceLabel === 'string' && rec.customSourceLabel.trim()
+        ? rec.customSourceLabel.trim()
+        : undefined;
+    if (!key || !segment || !rawPath || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      segment,
+      fileType: inferServerFileType(rawPath, rec.fileType),
+      label: label || key,
+      path: rawPath,
+      ...(customSourceLabel ? { customSourceLabel } : {}),
+    });
+  }
+  return out;
 }
 
 function sanitizePaths(input: unknown): PathMap {
@@ -118,18 +181,30 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
       if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
         return {
           paths: sanitizePaths(parsed.paths),
-          dndMappings: sanitizeDndMappings(parsed.dndMappings),
-          customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
+          customPaths: sanitizeCustomPaths(parsed.customPaths) ?? [...DEFAULT_CUSTOM_PATHS],
+          dndMappings: sanitizeDndMappings(parsed.dndMappings) ?? { ...DEFAULT_DND_MAPPINGS },
+          customDndSources:
+            sanitizeCustomDndSources(parsed.customDndSources) ?? [...DEFAULT_CUSTOM_DND_SOURCES],
         };
       }
-      return { paths: sanitizePaths(parsed) };
+      return {
+        paths: sanitizePaths(parsed),
+        customPaths: [...DEFAULT_CUSTOM_PATHS],
+        dndMappings: { ...DEFAULT_DND_MAPPINGS },
+        customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
+      };
     }
   } catch {
     // Fallback to defaults if config.json is unreadable or malformed
   }
-  const defaults = { ...DEFAULT_PATHS };
-  await writeConfigFile(defaults);
-  return { paths: defaults };
+  const defaults: FullConfigFileData = {
+    paths: { ...DEFAULT_PATHS },
+    customPaths: [...DEFAULT_CUSTOM_PATHS],
+    dndMappings: { ...DEFAULT_DND_MAPPINGS },
+    customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
+  };
+  await writeFullConfigFile(defaults);
+  return defaults;
 }
 
 async function readConfigFile(): Promise<PathMap> {
@@ -137,17 +212,108 @@ async function readConfigFile(): Promise<PathMap> {
   return full.paths;
 }
 
+function replaceMarkerSection(
+  source: string,
+  startMarker: string,
+  endMarker: string,
+  replacementBody: string
+): string {
+  const startIdx = source.indexOf(startMarker);
+  const endIdx = source.indexOf(endMarker);
+  if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) return source;
+  return `${source.slice(0, startIdx + startMarker.length)}\n${replacementBody}\n${source.slice(endIdx)}`;
+}
+
+async function syncPersistedDefaultsToCode(data: FullConfigFileData): Promise<void> {
+  try {
+    if (!fs.existsSync(DEFAULT_PATHS_CODE_FILE)) return;
+    let code = await fs.promises.readFile(DEFAULT_PATHS_CODE_FILE, 'utf-8');
+    let changed = false;
+
+    if (data.dndMappings !== undefined) {
+      const completeMappings = {} as LeadDndMappingMap;
+      for (const leadId of VALID_READY_LEAD_IDS) {
+        completeMappings[leadId] = Array.isArray(data.dndMappings[leadId])
+          ? [...data.dndMappings[leadId]]
+          : [...DEFAULT_DND_MAPPINGS[leadId]];
+      }
+      const nextCode = replaceMarkerSection(
+        code,
+        '// [PERSISTED_DND_MAPPINGS_START]',
+        '// [PERSISTED_DND_MAPPINGS_END]',
+        `export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = ${JSON.stringify(
+          completeMappings,
+          null,
+          2
+        )};`
+      );
+      if (nextCode !== code) {
+        code = nextCode;
+        changed = true;
+      }
+    }
+
+    if (data.customPaths !== undefined) {
+      const nextCode = replaceMarkerSection(
+        code,
+        '// [PERSISTED_CUSTOM_PATHS_START]',
+        '// [PERSISTED_CUSTOM_PATHS_END]',
+        `export const DEFAULT_CUSTOM_PATHS: CustomPathDefinition[] = ${JSON.stringify(
+          data.customPaths,
+          null,
+          2
+        )};`
+      );
+      if (nextCode !== code) {
+        code = nextCode;
+        changed = true;
+      }
+    }
+
+    if (data.customDndSources !== undefined) {
+      const nextCode = replaceMarkerSection(
+        code,
+        '// [PERSISTED_CUSTOM_DND_SOURCES_START]',
+        '// [PERSISTED_CUSTOM_DND_SOURCES_END]',
+        `export const DEFAULT_CUSTOM_DND_SOURCES: CustomDndSource[] = ${JSON.stringify(
+          data.customDndSources,
+          null,
+          2
+        )};`
+      );
+      if (nextCode !== code) {
+        code = nextCode;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await fs.promises.writeFile(DEFAULT_PATHS_CODE_FILE, code, 'utf-8');
+    }
+  } catch {
+    // Ignore read-only filesystem errors when deployed
+  }
+}
+
 async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
   const payload: Record<string, unknown> = {
     paths: data.paths,
   };
+  if (data.customPaths !== undefined) {
+    payload.customPaths = data.customPaths;
+  }
   if (data.dndMappings !== undefined) {
     payload.dndMappings = data.dndMappings;
   }
   if (data.customDndSources !== undefined) {
     payload.customDndSources = data.customDndSources;
   }
-  await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+  const job = configWriteChain.then(async () => {
+    await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+    await syncPersistedDefaultsToCode(data);
+  });
+  configWriteChain = job.catch(() => undefined);
+  await job;
 }
 
 async function writeConfigFile(paths: PathMap): Promise<void> {
@@ -159,6 +325,7 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
       if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
         existing = {
           paths: sanitizePaths(parsed.paths),
+          customPaths: sanitizeCustomPaths(parsed.customPaths),
           dndMappings: sanitizeDndMappings(parsed.dndMappings),
           customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
         };
@@ -168,9 +335,15 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
     existing = null;
   }
 
-  if (existing && (existing.dndMappings !== undefined || existing.customDndSources !== undefined)) {
+  if (
+    existing &&
+    (existing.customPaths !== undefined ||
+      existing.dndMappings !== undefined ||
+      existing.customDndSources !== undefined)
+  ) {
     await writeFullConfigFile({
       paths,
+      customPaths: existing.customPaths,
       dndMappings: existing.dndMappings,
       customDndSources: existing.customDndSources,
     });
@@ -262,7 +435,7 @@ function resolveLocalFilePath(rawPath: string): string {
 }
 
 function parseSourceFromBuffer(
-  def: PathFieldDefinition,
+  def: BuiltInPathFieldDefinition,
   targetPath: string,
   fileBuffer: Buffer,
   startTime: number,
@@ -415,7 +588,7 @@ function parseSourceFromBuffer(
   };
 }
 
-async function readSingleSource(def: PathFieldDefinition, targetPath: string): Promise<{
+async function readSingleSource(def: BuiltInPathFieldDefinition, targetPath: string): Promise<{
   result: FileLoadResult;
   dataset?: CachedSourceDataset;
 }> {
@@ -724,7 +897,7 @@ const DND_EXCLUDE_SPECS: Array<{
   { id: 'kam', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
   { id: 'manual_exclude_xlsx', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
   { id: 'manual_exclude_gsheet', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
-  { id: 'partner_ordered', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
+  { id: 'ordered_customer', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
   { id: 'out_of_area', sourceKey: 'out_of_area', sourceLabel: 'Out Of Area & S Manager Customer.xlsx' },
 ];
 
@@ -970,8 +1143,19 @@ async function startServer() {
 
   app.post('/api/config', async (req, res) => {
     const existing = await readFullConfigFile();
-    const incomingPaths = req.body?.paths !== undefined ? req.body.paths : req.body?.dndMappings === undefined && req.body?.customDndSources === undefined ? req.body : undefined;
+    const incomingPaths =
+      req.body?.paths !== undefined
+        ? req.body.paths
+        : req.body?.customPaths === undefined &&
+          req.body?.dndMappings === undefined &&
+          req.body?.customDndSources === undefined
+        ? req.body
+        : undefined;
     const nextPaths = incomingPaths ? sanitizePaths(incomingPaths) : existing.paths;
+    const nextCustomPaths =
+      req.body?.customPaths !== undefined
+        ? sanitizeCustomPaths(req.body.customPaths) ?? []
+        : existing.customPaths;
     const nextDndMappings =
       req.body?.dndMappings !== undefined
         ? sanitizeDndMappings(req.body.dndMappings) ?? {}
@@ -983,6 +1167,7 @@ async function startServer() {
 
     const payload: FullConfigFileData = {
       paths: nextPaths,
+      customPaths: nextCustomPaths,
       dndMappings: nextDndMappings,
       customDndSources: nextCustomDndSources,
     };
@@ -1222,9 +1407,10 @@ async function startServer() {
     const nextResults: Partial<Record<PathKey, FileLoadResult>> = {};
 
     for (const item of results) {
-      nextResults[item.result.key] = item.result;
+      const k = item.result.key as PathKey;
+      nextResults[k] = item.result;
       if ('dataset' in item && item.dataset) {
-        nextCache[item.result.key] = item.dataset;
+        nextCache[k] = item.dataset;
       }
     }
 

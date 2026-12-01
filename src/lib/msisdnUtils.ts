@@ -1,0 +1,238 @@
+export const PHONE_COLUMN_PATTERN =
+  /^(phone|mobile|contact|number|msisdn|tel|cell|phone_no|mobile_no|contact_no|phone_number|mobile_number|customer_phone|customer_number)$/i;
+export const PHONE_FUZZY_PATTERN = /(phone|mobile|contact|msisdn|number)/i;
+export const DATE_COL_EXACT =
+  /^(call_date|called_date|date|created_at|call_time|timestamp|call_dt|dt|dial_date|answer_date|last_call_date|activity_date)$/i;
+export const DATE_COL_FUZZY = /(date|time|dt|created|called|dialed|answer)/i;
+
+const MONTH_ABBR: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+};
+
+function toIsoDateParts(year: number, month: number, day: number): string | null {
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const mm = month < 10 ? `0${month}` : String(month);
+  const dd = day < 10 ? `0${day}` : String(day);
+  return `${year}-${mm}-${dd}`;
+}
+
+export function createDateParserWithCache(): (rawVal: string) => string | null {
+  const cache = new Map<string, string | null>();
+
+  return (rawVal: string): string | null => {
+    const s = rawVal.trim();
+    if (!s) return null;
+
+    const hit = cache.get(s);
+    if (hit !== undefined) return hit;
+
+    const parsed = parseCellDateToIsoRaw(s);
+    if (cache.size < 16384) {
+      cache.set(s, parsed);
+    }
+    return parsed;
+  };
+}
+
+function parseCellDateToIsoRaw(s: string): string | null {
+  const isoMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
+  if (isoMatch) {
+    return toIsoDateParts(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 36526 && serial <= 73050) {
+      const utcMs = Date.UTC(1899, 11, 30) + serial * 86400000;
+      const d = new Date(utcMs);
+      return toIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+  }
+
+  const monMatch = /^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/](\d{2,4})(?:\s.*)?$/.exec(s);
+  if (monMatch) {
+    const day = Number(monMatch[1]);
+    const monKey = monMatch[2].slice(0, 3).toLowerCase();
+    const month = MONTH_ABBR[monKey];
+    let year = Number(monMatch[3]);
+    if (year < 100) year += 2000;
+    if (month) return toIsoDateParts(year, month, day);
+  }
+
+  const slashMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s.*)?$/.exec(s);
+  if (slashMatch) {
+    const a = Number(slashMatch[1]);
+    const b = Number(slashMatch[2]);
+    let year = Number(slashMatch[3]);
+    if (year < 100) year += 2000;
+    if (a > 12) {
+      return toIsoDateParts(year, b, a);
+    }
+    return toIsoDateParts(year, a, b);
+  }
+
+  const ts = Date.parse(s);
+  if (!Number.isNaN(ts)) {
+    const d = new Date(ts);
+    return toIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+  return null;
+}
+
+export function parseCellDateToIso(rawVal: string): string | null {
+  const s = (rawVal || '').trim();
+  if (!s) return null;
+  return parseCellDateToIsoRaw(s);
+}
+
+/**
+ * Fast char-code MSISDN normalizer (no regex allocations on common paths).
+ */
+export function normalizeMsisdn11(rawVal: string): string {
+  if (!rawVal) return '';
+  const len = rawVal.length;
+
+  // Fast path for already clean 11-digit "01XXXXXXXXX"
+  if (len === 11 && rawVal.charCodeAt(0) === 48 && rawVal.charCodeAt(1) === 49) {
+    let allDigits = true;
+    for (let i = 2; i < 11; i++) {
+      const ch = rawVal.charCodeAt(i);
+      if (ch < 48 || ch > 57) {
+        allDigits = false;
+        break;
+      }
+    }
+    if (allDigits) return rawVal;
+  }
+
+  let end = len;
+  while (end > 0 && rawVal.charCodeAt(end - 1) <= 32) end--;
+  let start = 0;
+  while (start < end && rawVal.charCodeAt(start) <= 32) start++;
+  if (start >= end) return '';
+
+  // Strip trailing ".0", ".00", etc. (common from Excel float cells)
+  let zeroTailEnd = end;
+  while (zeroTailEnd > start && rawVal.charCodeAt(zeroTailEnd - 1) === 48) {
+    zeroTailEnd--;
+  }
+  if (zeroTailEnd > start && zeroTailEnd < end && rawVal.charCodeAt(zeroTailEnd - 1) === 46) {
+    end = zeroTailEnd - 1;
+  }
+
+  let digits = '';
+  for (let i = start; i < end; i++) {
+    const ch = rawVal.charCodeAt(i);
+    if (ch >= 48 && ch <= 57) {
+      digits += rawVal[i];
+    }
+  }
+
+  const dLen = digits.length;
+  if (dLen === 0) return '';
+  if (dLen === 11 && digits.charCodeAt(0) === 48 && digits.charCodeAt(1) === 49) {
+    return digits;
+  }
+  if (dLen === 13 && digits.startsWith('8801')) {
+    return '0' + digits.slice(3);
+  }
+  if (dLen === 10 && digits.charCodeAt(0) === 49) {
+    return '0' + digits;
+  }
+  if (dLen === 15 && digits.startsWith('008801')) {
+    return '0' + digits.slice(5);
+  }
+  if (dLen > 11) {
+    const tail = digits.slice(-11);
+    if (tail.charCodeAt(0) === 48 && tail.charCodeAt(1) === 49) {
+      return tail;
+    }
+  }
+  if (dLen === 11) {
+    return digits;
+  }
+  return '';
+}
+
+export function detectPhoneColumnFromRows(
+  columns: string[],
+  rows: Array<Record<string, string>>
+): string | null {
+  if (columns.length === 0) return null;
+  let targetCol =
+    columns.find((c) => PHONE_COLUMN_PATTERN.test(c.trim())) ||
+    columns.find((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
+
+  if (!targetCol) {
+    let bestScore = -1;
+    const sampleLen = Math.min(rows.length, 30);
+    for (const col of columns) {
+      let hits = 0;
+      for (let i = 0; i < sampleLen; i++) {
+        const val = rows[i][col] || '';
+        let digitCount = 0;
+        for (let k = 0; k < val.length; k++) {
+          const ch = val.charCodeAt(k);
+          if (ch >= 48 && ch <= 57) digitCount++;
+        }
+        if (digitCount >= 10 && digitCount <= 15) hits++;
+      }
+      if (hits > bestScore) {
+        bestScore = hits;
+        targetCol = col;
+      }
+    }
+    if (bestScore <= 0) {
+      targetCol = columns[0];
+    }
+  }
+  return targetCol ?? columns[0] ?? null;
+}
+
+export function detectDateColumnFromRows(
+  columns: string[],
+  rows: Array<Record<string, string>>
+): string | null {
+  if (columns.length === 0) return null;
+  const exact = columns.find((c) => DATE_COL_EXACT.test(c.trim()));
+  if (exact) return exact;
+  const fuzzy = columns.find((c) => DATE_COL_FUZZY.test(c.trim()));
+  if (fuzzy) return fuzzy;
+
+  const sampleLen = Math.min(rows.length, 30);
+  let bestCol: string | null = null;
+  let bestHits = 0;
+  for (const col of columns) {
+    if (PHONE_COLUMN_PATTERN.test(col.trim())) continue;
+    let hits = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      if (parseCellDateToIso(rows[i][col] || '')) hits++;
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestCol = col;
+    }
+  }
+  return bestHits > 0 ? bestCol : null;
+}

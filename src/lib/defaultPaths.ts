@@ -1,6 +1,11 @@
 import type {
+  BuiltInPathFieldDefinition,
+  CustomDndSource,
+  CustomPathDefinition,
   DndListId,
+  FileTypeTag,
   LeadDndMappingMap,
+  MsisdnListId,
   PathFieldDefinition,
   PathKey,
   PathMap,
@@ -51,7 +56,7 @@ export const SEGMENTS: SegmentDefinition[] = [
   },
 ];
 
-export const PATH_DEFINITIONS: PathFieldDefinition[] = [
+export const PATH_DEFINITIONS: BuiltInPathFieldDefinition[] = [
   // Segment 1: Retention Lead Raw File (1 Local File)
   {
     key: 'main_cohort',
@@ -193,10 +198,31 @@ export const DEFAULT_PATHS: PathMap = PATH_DEFINITIONS.reduce((acc, def) => {
 export const ALL_PATH_KEYS: PathKey[] = PATH_DEFINITIONS.map((d) => d.key);
 
 export const LOCAL_STORAGE_PATHS_KEY = 'telesales_lead_engine_paths_v1';
+export const LOCAL_STORAGE_CUSTOM_PATHS_KEY = 'telesales_lead_engine_custom_paths_v1';
 export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mappings_v1';
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
 export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
 export const LOCAL_STORAGE_CUSTOM_DND_KEY = 'telesales_lead_engine_custom_dnd_v1';
+
+export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
+  const trimmed = (rawPath || '').trim().toLowerCase();
+  if (/^https?:\/\//.test(trimmed)) return 'GOOGLE SHEET - AUTO';
+  if (trimmed.endsWith('.csv') || trimmed.endsWith('.txt')) return 'CSV';
+  return 'XLSX';
+}
+
+export function customPathsToFieldDefinitions(
+  customPaths: CustomPathDefinition[]
+): PathFieldDefinition[] {
+  return customPaths.map((cp) => ({
+    key: cp.key,
+    segment: cp.segment,
+    fileType: inferFileTypeFromPath(cp.path),
+    label: cp.label || cp.key,
+    defaultPath: cp.path,
+    isCustom: true,
+  }));
+}
 
 export const DEFAULT_RECENT_FOLDERS: string[] = [
   'H:/My Drive/Python/Telesales_Lead',
@@ -329,8 +355,8 @@ export const DND_SOURCE_DEFINITIONS: DndSourceDefinition[] = [
     category: 'system',
   },
   {
-    id: 'partner_ordered',
-    displayKey: 'partner_ordered',
+    id: 'ordered_customer',
+    displayKey: 'ordered_customer',
     pathKey: 'ordered_customer',
     label: 'Partner Ordered Customer List',
     defaultSourceHint: 'Partner Ordered Customer list.xlsx',
@@ -380,38 +406,176 @@ export const DND_SOURCE_DEFINITIONS: DndSourceDefinition[] = [
 
 export const ALL_BUILT_IN_DND_IDS: DndListId[] = DND_SOURCE_DEFINITIONS.map((d) => d.id);
 
-const RETENTION_DEFAULT_DND: DndListId[] = [
+const RETENTION_DEFAULT_DND: MsisdnListId[] = [
   'metabase_dnd',
-  'extra_dnd_list_lead',
-  'recent_ordered_customer',
   'kam',
   'manual_exclude_xlsx',
   'manual_exclude_gsheet',
+  'recent_ordered_customer',
   'retention_dial',
   'retention_ans',
 ];
 
-const ACQUISITION_DEFAULT_DND: DndListId[] = [
+const ZERO_SERVED_DEFAULT_DND: MsisdnListId[] = [
   'metabase_dnd',
-  'extra_dnd_list_lead',
-  'recent_ordered_customer',
   'kam',
   'manual_exclude_xlsx',
   'manual_exclude_gsheet',
-  'partner_ordered',
-  'out_of_area',
+  'recent_ordered_customer',
   'acquisition_dial',
   'acquisition_ans',
 ];
 
-export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
+const ACQUISITION_DEFAULT_DND: MsisdnListId[] = [
+  'metabase_dnd',
+  'kam',
+  'manual_exclude_xlsx',
+  'manual_exclude_gsheet',
+  'recent_ordered_customer',
+  'out_of_area',
+  'ordered_customer',
+  'extra_dnd_list_lead',
+  'acquisition_dial',
+  'acquisition_ans',
+];
+
+export const INITIAL_DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
   retention_lead: [...RETENTION_DEFAULT_DND],
-  zero_served_lead: [...RETENTION_DEFAULT_DND],
-  new_reg_lead: [...ACQUISITION_DEFAULT_DND],
+  zero_served_lead: [...ZERO_SERVED_DEFAULT_DND],
+  new_reg_lead: [...ACQUISITION_DEFAULT_DND, 'internal_cold'],
   info_call_lead: [...ACQUISITION_DEFAULT_DND],
   internal_aqn_lead: [...ACQUISITION_DEFAULT_DND],
   external_aqn_lead: [...ACQUISITION_DEFAULT_DND],
   ib_called_non_ordered_lead: [...ACQUISITION_DEFAULT_DND],
   plus_80_sec_lead: [...ACQUISITION_DEFAULT_DND],
 };
+
+// [PERSISTED_DND_MAPPINGS_START]
+export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
+  retention_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'retention_dial',
+    'retention_ans',
+  ],
+  zero_served_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
+  new_reg_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+    'internal_cold',
+  ],
+  info_call_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
+  internal_aqn_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
+  external_aqn_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
+  ib_called_non_ordered_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
+  plus_80_sec_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
+};
+// [PERSISTED_DND_MAPPINGS_END]
+
+// [PERSISTED_CUSTOM_PATHS_START]
+export const DEFAULT_CUSTOM_PATHS: CustomPathDefinition[] = [];
+// [PERSISTED_CUSTOM_PATHS_END]
+
+// [PERSISTED_CUSTOM_DND_SOURCES_START]
+export const DEFAULT_CUSTOM_DND_SOURCES: CustomDndSource[] = [];
+// [PERSISTED_CUSTOM_DND_SOURCES_END]
+
+export function canonicalizeDndId(raw: string): MsisdnListId {
+  const clean = raw.trim();
+  const lower = clean.toLowerCase();
+  if (!lower) return clean;
+  if (lower === 'metabase_dnd') return 'metabase_dnd';
+  if (lower === 'manual_exclude' || lower === 'manual_exclude_gsheet') {
+    return 'manual_exclude_gsheet';
+  }
+  if (lower === 'partner_ordered' || lower === 'ordered_customer') {
+    return 'ordered_customer';
+  }
+  if (lower === 'internal_cold_raw' || lower === 'internal_cold') {
+    return 'internal_cold';
+  }
+  if (lower === 'external_cold_main_raw' || lower === 'external_cold') {
+    return 'external_cold';
+  }
+  const builtIn = DND_SOURCE_DEFINITIONS.find(
+    (d) => d.id.toLowerCase() === lower || d.displayKey.toLowerCase() === lower
+  );
+  if (builtIn) return builtIn.id;
+  return clean;
+}
+
 

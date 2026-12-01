@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Lock, MoreVertical, Search } from 'lucide-react';
 import {
-  DEFAULT_DND_MAPPINGS,
+  canonicalizeDndId,
   DND_SOURCE_DEFINITIONS,
+  INITIAL_DEFAULT_DND_MAPPINGS,
   PATH_DEFINITIONS,
 } from '../lib/defaultPaths';
 import {
@@ -13,6 +14,7 @@ import {
 import type {
   CallDetailsFilterConfig,
   CustomDndSource,
+  CustomPathDefinition,
   LeadDndMappingMap,
   MsisdnListId,
   ReadyLeadListId,
@@ -25,6 +27,7 @@ interface Page3ReadyLeadsProps {
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
+  customPaths?: CustomPathDefinition[];
   onChangeDndMapping: (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => void;
 }
 
@@ -45,6 +48,7 @@ export function Page3ReadyLeads({
   filters,
   dndMappings,
   customDndSources = [],
+  customPaths = [],
   onChangeDndMapping,
 }: Page3ReadyLeadsProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
@@ -53,14 +57,14 @@ export function Page3ReadyLeads({
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const optionGroups = useMemo(
-    () => getAvailableDndOptionGroups(customDndSources),
-    [customDndSources]
+    () => getAvailableDndOptionGroups(customDndSources, customPaths),
+    [customDndSources, customPaths]
   );
 
   const leads = useMemo(() => {
     void dataVersion;
-    return getReadyLeadSummaries(dndMappings, filters);
-  }, [dataVersion, dndMappings, filters]);
+    return getReadyLeadSummaries(dndMappings, filters, customDndSources, customPaths);
+  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
 
   const totalLeadRows = useMemo(
     () => leads.reduce((sum, item) => sum + item.rowCount, 0),
@@ -125,13 +129,25 @@ export function Page3ReadyLeads({
 
   const toggleDndOption = (leadId: ReadyLeadListId, optionId: MsisdnListId) => {
     const current = dndMappings[leadId] ?? [];
-    const exists = current.includes(optionId);
-    const next = exists ? current.filter((id) => id !== optionId) : [...current, optionId];
+    const canonicalOption = canonicalizeDndId(optionId);
+    const exists = current.some(
+      (id) => canonicalizeDndId(id).toLowerCase() === canonicalOption.toLowerCase()
+    );
+    const next = exists
+      ? current.filter(
+          (id) => canonicalizeDndId(id).toLowerCase() !== canonicalOption.toLowerCase()
+        )
+      : [...current, canonicalOption];
     onChangeDndMapping(leadId, next);
   };
 
   const getDndDisplayMeta = (id: MsisdnListId) => {
-    const def = DND_SOURCE_DEFINITIONS.find((d) => d.id === id);
+    const canonical = canonicalizeDndId(id);
+    const def = DND_SOURCE_DEFINITIONS.find(
+      (d) =>
+        d.id.toLowerCase() === canonical.toLowerCase() ||
+        d.displayKey.toLowerCase() === canonical.toLowerCase()
+    );
     if (def) {
       const pathDef = PATH_DEFINITIONS.find((p) => p.key === def.pathKey);
       const badge =
@@ -145,7 +161,21 @@ export function Page3ReadyLeads({
         category: def.category,
       };
     }
-    const custom = customDndSources.find((c) => c.id === id);
+    const customPath = customPaths.find(
+      (cp) => cp.key.toLowerCase() === canonical.toLowerCase()
+    );
+    if (customPath) {
+      return {
+        displayKey: customPath.key,
+        label: customPath.label || customPath.key,
+        badge:
+          customPath.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : customPath.fileType,
+        category: 'custom' as const,
+      };
+    }
+    const custom = customDndSources.find(
+      (c) => c.id.toLowerCase() === canonical.toLowerCase()
+    );
     if (custom) {
       return {
         displayKey: custom.id,
@@ -155,8 +185,8 @@ export function Page3ReadyLeads({
       };
     }
     return {
-      displayKey: id,
-      label: id,
+      displayKey: canonical,
+      label: canonical,
       badge: 'LIST',
       category: 'ready' as const,
     };
@@ -174,15 +204,17 @@ export function Page3ReadyLeads({
     );
   };
 
-  const systemDndOptions = DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'system')
-    .map((d) => d.id)
-    .filter(matchesSearch);
+  const systemDndOptions = [
+    ...DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'system').map((d) => d.id),
+    ...customPaths.filter((cp) => cp.segment === 'system_excludes').map((cp) => cp.key),
+  ].filter(matchesSearch);
   const callDetailsOptions = DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'call_details')
     .map((d) => d.id)
     .filter(matchesSearch);
-  const acqExcludeOptions = DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'acquisition')
-    .map((d) => d.id)
-    .filter(matchesSearch);
+  const acqExcludeOptions = [
+    ...DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'acquisition').map((d) => d.id),
+    ...customPaths.filter((cp) => cp.segment === 'acquisition_excludes').map((cp) => cp.key),
+  ].filter(matchesSearch);
   const customOptions = customDndSources.map((s) => s.id).filter(matchesSearch);
   const filteredReadyOptions = optionGroups.readyMsisdnLists.filter(matchesSearch);
 
@@ -200,7 +232,10 @@ export function Page3ReadyLeads({
         </div>
         <div className="space-y-0.5">
           {ids.map((optId) => {
-            const checked = selectedIds.includes(optId);
+            const canonicalOpt = canonicalizeDndId(optId).toLowerCase();
+            const checked = selectedIds.some(
+              (id) => canonicalizeDndId(id).toLowerCase() === canonicalOpt
+            );
             const meta = getDndDisplayMeta(optId);
             return (
               <label
@@ -243,7 +278,7 @@ export function Page3ReadyLeads({
           <div>
             <h2 className="text-xs font-bold text-slate-900">Ready Lead Lists</h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Map DND or Ready MSISDN lists per lead via the ⋮ menu to exclude matching MSISDNs
+              Map DND or Lead MSISDN lists per lead via the ⋮ menu to exclude matching MSISDNs
             </p>
           </div>
           <div className="flex items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
@@ -322,7 +357,7 @@ export function Page3ReadyLeads({
                           onClick={(e) => openMenuForLead(item.id, e.currentTarget)}
                           aria-label={`Select DND lists for ${item.id}`}
                           aria-expanded={menuAnchor?.leadId === item.id}
-                          title="Map DND / Ready MSISDN exclusions"
+                          title="Map DND / Lead MSISDN exclusions"
                           className={`shrink-0 rounded border p-1 transition-colors ${
                             menuAnchor?.leadId === item.id
                               ? 'border-blue-600 bg-blue-50 text-blue-700'
@@ -427,7 +462,10 @@ export function Page3ReadyLeads({
               <button
                 type="button"
                 onClick={() =>
-                  onChangeDndMapping(activeLead.id, [...DEFAULT_DND_MAPPINGS[activeLead.id]])
+                  onChangeDndMapping(
+                    activeLead.id,
+                    [...INITIAL_DEFAULT_DND_MAPPINGS[activeLead.id]]
+                  )
                 }
                 className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
               >
@@ -453,7 +491,7 @@ export function Page3ReadyLeads({
                 type="search"
                 value={dropdownSearch}
                 onChange={(e) => setDropdownSearch(e.target.value)}
-                placeholder="Search DND or Ready MSISDN..."
+                placeholder="Search DND or Lead MSISDN..."
                 aria-label="Filter DND lists"
                 className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-7 pr-2.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
               />
@@ -486,7 +524,7 @@ export function Page3ReadyLeads({
               activeLead.mappedDndIds
             )}
             {renderPopoverGroup(
-              'Ready MSISDN Lists',
+              'Lead MSISDN List',
               filteredReadyOptions,
               activeLead.id,
               activeLead.mappedDndIds

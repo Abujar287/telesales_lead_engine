@@ -131,7 +131,8 @@ export function SequentialProcessTable({
     (item) => item.status === 'done' || item.status === 'error'
   ).length;
   const errorCount = items.filter((item) => item.status === 'error').length;
-  const activeItem = items.find((item) => item.status === 'active');
+  const activeItems = items.filter((item) => item.status === 'active');
+  const activeItem = activeItems[0];
 
   const allFilesFinished =
     !isProcessing &&
@@ -176,7 +177,7 @@ export function SequentialProcessTable({
       {/* Compact Progress Header */}
       <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             {isProcessing ? (
               <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" aria-hidden="true" />
             ) : isCancelled ? (
@@ -186,23 +187,25 @@ export function SequentialProcessTable({
             ) : errorCount > 0 ? (
               <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
             ) : null}
-            <h2 className="text-xs font-bold text-slate-900 truncate">
-              {activeItem
-                ? `Processing: ${activeItem.fileName}${activeItem.stageLabel ? ` — ${activeItem.stageLabel}` : ''}`
-                : isCancelled
-                ? 'Processing Cancelled'
-                : 'Unified Processing Queue (Google Sheet + XLSX + CSV)'}
-            </h2>
-            <span className="font-mono text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-              ({completedCount}/{totalCount})
+            <span className="font-mono text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+              {formatDecimalPct(overallPct)}
             </span>
+            <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+              ({completedCount} / {totalCount})
+            </span>
+            {activeItems.length > 0 && (
+              <span className="text-xs font-medium text-blue-700 truncate">
+                {activeItems.length > 1
+                  ? `· Processing ${activeItems.length} files (${activeItem.fileName})`
+                  : `· ${activeItem.fileName}${activeItem.stageLabel ? ` — ${activeItem.stageLabel}` : ''}`}
+              </span>
+            )}
+            {isCancelled && !isProcessing && (
+              <span className="text-xs font-semibold text-rose-700">· Cancelled</span>
+            )}
           </div>
 
           <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap shrink-0">
-            <span className="font-semibold text-slate-900">{formatDecimalPct(overallPct)}</span>
-            <span aria-hidden="true" className="text-slate-300">
-              ·
-            </span>
             <span
               className={
                 isProcessing

@@ -1,95 +1,152 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import {
-  ALL_BUILT_IN_DND_IDS,
-  DEFAULT_DND_MAPPINGS,
+  Check,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  canonicalizeDndId,
   DEFAULT_PATHS,
   DND_SOURCE_DEFINITIONS,
+  inferFileTypeFromPath,
+  INITIAL_DEFAULT_DND_MAPPINGS,
   PATH_DEFINITIONS,
   READY_LEAD_DEFINITIONS,
-  SEGMENTS,
 } from '../lib/defaultPaths';
 import type {
   CustomDndSource,
+  CustomPathDefinition,
   LeadDndMappingMap,
   MsisdnListId,
   PathKey,
   PathMap,
   ReadyLeadListId,
+  SegmentId,
 } from '../types';
 
 interface PathConfigDrawerProps {
   isOpen: boolean;
   initialSection?: 'paths' | 'dnd';
   paths: PathMap;
+  customPaths: CustomPathDefinition[];
   dndMappings: Partial<LeadDndMappingMap>;
   customDndSources: CustomDndSource[];
   isSaving: boolean;
   onClose: () => void;
-  onSavePaths: (nextPaths: PathMap) => Promise<void>;
+  onSavePaths: (
+    nextPaths: PathMap,
+    nextCustomPaths?: CustomPathDefinition[],
+    options?: { keepOpen?: boolean }
+  ) => Promise<void>;
   onResetDefaults: () => Promise<void>;
   onChangeDndMapping: (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => void;
   onResetAllDndMappings: () => void;
-  onAddCustomDndSource: (source: CustomDndSource) => void;
-  onRemoveCustomDndSource: (id: string) => void;
+  onAddCustomDndSource?: (source: CustomDndSource) => void;
+  onRemoveCustomDndSource?: (id: string) => void;
 }
 
-interface ResolvedDndOption {
-  id: MsisdnListId;
-  displayKey: string;
-  label: string;
-  sourceHint: string;
-  typeBadges: string[];
-  category: 'system' | 'acquisition' | 'call_details' | 'custom';
+const SOURCE_PATH_GROUPS: Array<{
+  id: SegmentId;
+  sourceLabel: string;
+  rows: Array<{ key: PathKey; displayName: string }>;
+}> = [
+  {
+    id: 'retention_raw',
+    sourceLabel: 'Retention Lead Raw File',
+    rows: [{ key: 'main_cohort', displayName: 'main_cohort' }],
+  },
+  {
+    id: 'acquisition_raw',
+    sourceLabel: 'Acquisition Lead Raw File',
+    rows: [
+      { key: 'new_reg', displayName: 'new_reg' },
+      { key: 'internal_cold_raw', displayName: 'internal_cold_raw' },
+      { key: 'external_cold_main_raw', displayName: 'external_cold_main_raw' },
+      { key: 'plus_45', displayName: 'plus_45' },
+      { key: 'ib_call', displayName: 'ib_call' },
+      { key: 'info_call', displayName: 'info_call' },
+    ],
+  },
+  {
+    id: 'system_excludes',
+    sourceLabel: 'Exclude File',
+    rows: [
+      { key: 'metabase_DND', displayName: 'metabase_DND' },
+      { key: 'kam', displayName: 'kam' },
+      { key: 'recent_ordered_customer', displayName: 'recent_ordered_customer' },
+      { key: 'extra_dnd_list_lead', displayName: 'extra_dnd_list_lead' },
+      { key: 'manual_exclude_xlsx', displayName: 'manual_exclude_xlsx' },
+      { key: 'manual_exclude', displayName: 'manual_exclude' },
+    ],
+  },
+  {
+    id: 'acquisition_excludes',
+    sourceLabel: 'Acquisition Exclude',
+    rows: [
+      { key: 'ordered_customer', displayName: 'ordered_customer' },
+      { key: 'out_of_area', displayName: 'out_of_area' },
+    ],
+  },
+  {
+    id: 'previous_month',
+    sourceLabel: 'Telesales Called Customers File',
+    rows: [{ key: 'previous_month', displayName: 'Call_Details_For_TS_Cohort' }],
+  },
+];
+
+const READY_MSISDN_KEY_LIST = [
+  'main_cohort',
+  'new_reg',
+  'internal_cold',
+  'external_cold',
+  'plus_45',
+  'ib_call',
+  'info_call',
+];
+
+function formatDndIdsToText(
+  ids: MsisdnListId[] | undefined,
+  customPaths: CustomPathDefinition[] = [],
+  customDndSources: CustomDndSource[] = []
+): string {
+  if (!ids || ids.length === 0) return '';
+  return ids
+    .map((id) => {
+      const canonical = canonicalizeDndId(id);
+      const def = DND_SOURCE_DEFINITIONS.find(
+        (d) => d.id.toLowerCase() === canonical.toLowerCase()
+      );
+      if (def) return def.displayKey;
+      const cp = customPaths.find((c) => c.key.toLowerCase() === canonical.toLowerCase());
+      if (cp) return cp.key;
+      const cs = customDndSources.find((c) => c.id.toLowerCase() === canonical.toLowerCase());
+      if (cs) return cs.id;
+      return canonical;
+    })
+    .join(',');
 }
 
-function getFileNameFromPath(rawPath: string, fallback: string): string {
-  const trimmed = (rawPath || '').trim();
-  if (!trimmed) return fallback;
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed.length > 42 ? `${trimmed.slice(0, 39)}...` : trimmed;
-  }
-  const normalized = trimmed.replace(/\\/g, '/');
-  const parts = normalized.split('/').filter(Boolean);
-  return parts[parts.length - 1] || fallback;
-}
 
-function stripExtension(fileName: string): string {
-  return fileName.replace(/\.(xlsx|xls|csv)$/i, '').trim();
-}
-
-function inferTypeBadges(
-  rawPath: string,
-  fallbackType: 'XLSX' | 'CSV' | 'GOOGLE SHEET - AUTO' | 'URL'
-): string[] {
-  const trimmed = (rawPath || '').trim().toLowerCase();
-  if (fallbackType === 'GOOGLE SHEET - AUTO') {
-    return ['URL', 'AUTO'];
+function buildDndTextMap(
+  mappings: Partial<LeadDndMappingMap>,
+  customPaths: CustomPathDefinition[],
+  customDndSources: CustomDndSource[]
+): Record<ReadyLeadListId, string> {
+  const out = {} as Record<ReadyLeadListId, string>;
+  for (const def of READY_LEAD_DEFINITIONS) {
+    out[def.id] = formatDndIdsToText(mappings[def.id], customPaths, customDndSources);
   }
-  if (/^https?:\/\//.test(trimmed)) {
-    return ['URL'];
-  }
-  if (trimmed.endsWith('.csv') || trimmed.endsWith('.txt')) {
-    return ['CSV'];
-  }
-  if (trimmed.endsWith('.xlsx') || trimmed.endsWith('.xls')) {
-    return ['XLSX'];
-  }
-  return [fallbackType === 'URL' ? 'URL' : fallbackType];
-}
-
-function slugifyCustomId(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+  return out;
 }
 
 export function PathConfigDrawer({
   isOpen,
   initialSection = 'paths',
   paths,
+  customPaths,
   dndMappings,
   customDndSources,
   isSaving,
@@ -98,75 +155,63 @@ export function PathConfigDrawer({
   onResetDefaults,
   onChangeDndMapping,
   onResetAllDndMappings,
-  onAddCustomDndSource,
-  onRemoveCustomDndSource,
 }: PathConfigDrawerProps) {
   const [draftPaths, setDraftPaths] = useState<PathMap>(paths);
+  const [draftCustomPaths, setDraftCustomPaths] = useState<CustomPathDefinition[]>(customPaths);
+  const [draftDndTexts, setDraftDndTexts] = useState<Record<ReadyLeadListId, string>>(() =>
+    buildDndTextMap(dndMappings, customPaths, customDndSources)
+  );
   const [activeTab, setActiveTab] = useState<'paths' | 'dnd'>(initialSection);
-  const [selectedLeadId, setSelectedLeadId] = useState<ReadyLeadListId>('retention_lead');
-  const [showAddCustom, setShowAddCustom] = useState(false);
-  const [customIdInput, setCustomIdInput] = useState('');
-  const [customLabelInput, setCustomLabelInput] = useState('');
-  const [customPathInput, setCustomPathInput] = useState('');
-  const [customFormError, setCustomFormError] = useState<string | null>(null);
+  const [activeRowLeadId, setActiveRowLeadId] = useState<ReadyLeadListId>('retention_lead');
+  const [dndPopupLeadId, setDndPopupLeadId] = useState<ReadyLeadListId | null>(null);
+  const [popupDraftIds, setPopupDraftIds] = useState<MsisdnListId[]>([]);
+  const [showAddPath, setShowAddPath] = useState(false);
+  const [showAddDndSource, setShowAddDndSource] = useState(false);
+  const [newPathSourceSelection, setNewPathSourceSelection] =
+    useState<string>('system_excludes');
+  const [newCustomSourceName, setNewCustomSourceName] = useState('');
+  const [newPathSegment, setNewPathSegment] = useState<SegmentId>('system_excludes');
+  const [newPathFileName, setNewPathFileName] = useState('');
+  const [newPathValue, setNewPathValue] = useState('');
+  const [newPathError, setNewPathError] = useState<string | null>(null);
+  const [newDndSourceSegment, setNewDndSourceSegment] =
+    useState<SegmentId>('system_excludes');
+  const [newDndSourceName, setNewDndSourceName] = useState('');
+  const [newDndSourcePath, setNewDndSourcePath] = useState('');
+  const [newDndSourceError, setNewDndSourceError] = useState<string | null>(null);
   const [justSavedNote, setJustSavedNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setDraftPaths(paths);
+      setDraftCustomPaths(customPaths);
+      setDraftDndTexts(buildDndTextMap(dndMappings, customPaths, customDndSources));
       setActiveTab(initialSection);
+      setDndPopupLeadId(null);
+      setPopupDraftIds([]);
+      setShowAddDndSource(false);
       setJustSavedNote(null);
-      setCustomFormError(null);
+      setNewPathError(null);
+      setNewDndSourceError(null);
     }
-  }, [isOpen, paths, initialSection]);
+    // Sync when drawer opens or source path definitions update externally
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, paths, customPaths, initialSection]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (dndPopupLeadId) {
+          setDndPopupLeadId(null);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  const dndOptions = useMemo<ResolvedDndOption[]>(() => {
-    const builtIn: ResolvedDndOption[] = DND_SOURCE_DEFINITIONS.map((def) => {
-      const pathDef = PATH_DEFINITIONS.find((p) => p.key === def.pathKey);
-      const livePath = draftPaths[def.pathKey] ?? pathDef?.defaultPath ?? '';
-      const fallbackType = pathDef?.fileType ?? 'XLSX';
-      const sourceHint =
-        def.id === 'manual_exclude_gsheet'
-          ? /^https?:\/\//i.test(livePath)
-            ? 'Google Sheet CSV'
-            : getFileNameFromPath(livePath, def.defaultSourceHint)
-          : getFileNameFromPath(livePath, def.defaultSourceHint);
-
-      return {
-        id: def.id,
-        displayKey: def.displayKey,
-        label: def.label,
-        sourceHint,
-        typeBadges: inferTypeBadges(livePath, fallbackType),
-        category: def.category,
-      };
-    });
-
-    const custom: ResolvedDndOption[] = customDndSources.map((src) => ({
-      id: src.id,
-      displayKey: src.id,
-      label: src.label || src.id,
-      sourceHint: getFileNameFromPath(src.path, src.path),
-      typeBadges: inferTypeBadges(src.path, src.fileType),
-      category: 'custom',
-    }));
-
-    return [...builtIn, ...custom];
-  }, [draftPaths, customDndSources]);
-
-  const allAvailableDndIds = useMemo<MsisdnListId[]>(
-    () => [...ALL_BUILT_IN_DND_IDS, ...customDndSources.map((s) => s.id)],
-    [customDndSources]
-  );
+  }, [isOpen, dndPopupLeadId, onClose]);
 
   const totalMappedRules = useMemo(
     () =>
@@ -177,185 +222,293 @@ export function PathConfigDrawer({
     [dndMappings]
   );
 
-  const activeLeadDef = useMemo(
-    () =>
-      READY_LEAD_DEFINITIONS.find((d) => d.id === selectedLeadId) ?? READY_LEAD_DEFINITIONS[0],
-    [selectedLeadId]
+  const allBuiltInDndIds = useMemo(
+    () => [
+      ...DND_SOURCE_DEFINITIONS.map((d) => d.id),
+      ...draftCustomPaths
+        .filter((cp) => cp.segment === 'system_excludes' || cp.segment === 'acquisition_excludes')
+        .map((cp) => cp.key),
+      ...customDndSources.map((s) => s.id),
+    ],
+    [draftCustomPaths, customDndSources]
   );
 
-  const activeLeadMappedIds = dndMappings[activeLeadDef.id] ?? [];
+  const getOptionMeta = (id: MsisdnListId) => {
+    const canonical = canonicalizeDndId(id);
+    const builtIn = DND_SOURCE_DEFINITIONS.find(
+      (d) => d.id.toLowerCase() === canonical.toLowerCase()
+    );
+    if (builtIn) {
+      const pathDef = PATH_DEFINITIONS.find((p) => p.key === builtIn.pathKey);
+      const badge =
+        pathDef?.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : pathDef?.fileType ?? 'XLSX';
+      return {
+        id: builtIn.id,
+        displayKey: builtIn.displayKey,
+        label: builtIn.label,
+        badge,
+      };
+    }
+    const customPath = draftCustomPaths.find(
+      (cp) => cp.key.toLowerCase() === canonical.toLowerCase()
+    );
+    if (customPath) {
+      return {
+        id: customPath.key,
+        displayKey: customPath.key,
+        label: customPath.label || customPath.key,
+        badge:
+          customPath.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : customPath.fileType,
+      };
+    }
+    const customSrc = customDndSources.find(
+      (cs) => cs.id.toLowerCase() === canonical.toLowerCase()
+    );
+    if (customSrc) {
+      return {
+        id: customSrc.id,
+        displayKey: customSrc.id,
+        label: customSrc.label || customSrc.id,
+        badge: customSrc.fileType,
+      };
+    }
+    return {
+      id: canonical,
+      displayKey: canonical,
+      label: canonical,
+      badge: 'LIST',
+    };
+  };
 
-  if (!isOpen) return null;
 
-  const flashSaved = (msg = 'Saved') => {
+
+  const flashSaved = (msg = 'Stored in code & config') => {
     setJustSavedNote(msg);
     window.setTimeout(() => {
       setJustSavedNote((prev) => (prev === msg ? null : prev));
-    }, 2200);
+    }, 2400);
   };
 
-  const handleToggleDnd = (leadId: ReadyLeadListId, dndId: MsisdnListId) => {
-    const current = dndMappings[leadId] ?? [];
-    const exists = current.includes(dndId);
-    const next = exists ? current.filter((id) => id !== dndId) : [...current, dndId];
-    onChangeDndMapping(leadId, next);
-    flashSaved('Saved to localStorage & config.json');
+  const openDndPopup = (leadId: ReadyLeadListId) => {
+    setActiveRowLeadId(leadId);
+    setDndPopupLeadId(leadId);
+    setPopupDraftIds([...(dndMappings[leadId] ?? [])]);
   };
 
-  const handleSelectAllForLead = (leadId: ReadyLeadListId) => {
-    onChangeDndMapping(leadId, [...allAvailableDndIds]);
-    flashSaved('All DND selected');
+  const updateLeadMapping = (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
+    const deduped: MsisdnListId[] = [];
+    const seen = new Set<string>();
+    for (const raw of nextIds) {
+      const canonical = canonicalizeDndId(raw);
+      const lower = canonical.toLowerCase();
+      if (!lower || seen.has(lower)) continue;
+      seen.add(lower);
+      deduped.push(canonical);
+    }
+    const formatted = formatDndIdsToText(deduped, draftCustomPaths, customDndSources);
+    setDraftDndTexts((prev) => ({ ...prev, [leadId]: formatted }));
+    onChangeDndMapping(leadId, deduped);
+    flashSaved('Stored in code & config');
   };
 
-  const handleClearForLead = (leadId: ReadyLeadListId) => {
-    onChangeDndMapping(leadId, []);
-    flashSaved('Cleared');
+  const handleTogglePopupDraftOption = (optionId: MsisdnListId) => {
+    const canonicalTarget = canonicalizeDndId(optionId);
+    setPopupDraftIds((prev) => {
+      const exists = prev.some(
+        (id) => canonicalizeDndId(id).toLowerCase() === canonicalTarget.toLowerCase()
+      );
+      if (exists) {
+        return prev.filter(
+          (id) => canonicalizeDndId(id).toLowerCase() !== canonicalTarget.toLowerCase()
+        );
+      }
+      return [...prev, canonicalTarget];
+    });
   };
 
-  const handleResetDefaultForLead = (leadId: ReadyLeadListId) => {
-    onChangeDndMapping(leadId, [...DEFAULT_DND_MAPPINGS[leadId]]);
-    flashSaved('Reset to default');
+  const handleConfirmPopupSelection = () => {
+    if (!dndPopupLeadId) return;
+    updateLeadMapping(dndPopupLeadId, popupDraftIds);
+    setDndPopupLeadId(null);
+  };
+
+  const handleResetAllDefault = () => {
+    onResetAllDndMappings();
+    setDraftDndTexts(
+      buildDndTextMap(INITIAL_DEFAULT_DND_MAPPINGS, draftCustomPaths, customDndSources)
+    );
+    flashSaved('Default restored & saved to code');
   };
 
   const handleClearAllLeads = () => {
+    const emptyMap = {} as Record<ReadyLeadListId, string>;
     for (const def of READY_LEAD_DEFINITIONS) {
+      emptyMap[def.id] = '';
       onChangeDndMapping(def.id, []);
     }
-    flashSaved('Cleared all lead mappings');
+    setDraftDndTexts(emptyMap);
+    flashSaved('Cleared & saved to code');
   };
 
-  const handleAddCustomSubmit = () => {
-    const cleanId = slugifyCustomId(customIdInput || customLabelInput);
-    const cleanPath = customPathInput.trim();
-    if (!cleanId) {
-      setCustomFormError('Enter a valid DND identifier (e.g. vip_opt_out).');
+  const existingCustomSourceGroups = useMemo(() => {
+    const map = new Map<string, SegmentId>();
+    for (const cp of draftCustomPaths) {
+      const label = cp.customSourceLabel?.trim();
+      if (label && !map.has(label)) {
+        map.set(label, cp.segment);
+      }
+    }
+    return Array.from(map.entries()).map(([label, segment]) => ({ label, segment }));
+  }, [draftCustomPaths]);
+
+  const handleAddNewPathSubmit = async () => {
+    const rawName = newPathFileName.trim();
+    const cleanKey = rawName.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_.-]/g, '');
+    const cleanPath = newPathValue.trim();
+
+    let resolvedSegment: SegmentId = newPathSegment;
+    let resolvedCustomSourceLabel: string | undefined;
+
+    if (newPathSourceSelection === '__new_source__') {
+      const trimmedSource = newCustomSourceName.trim();
+      if (!trimmedSource) {
+        setNewPathError('Enter a New Source Name (e.g. Partner DND).');
+        return;
+      }
+      resolvedCustomSourceLabel = trimmedSource;
+    } else if (newPathSourceSelection.startsWith('custom_group:')) {
+      const targetLabel = newPathSourceSelection.slice('custom_group:'.length);
+      const foundGroup = existingCustomSourceGroups.find((g) => g.label === targetLabel);
+      resolvedCustomSourceLabel = targetLabel;
+      resolvedSegment = foundGroup?.segment ?? newPathSegment;
+    } else {
+      resolvedSegment = newPathSourceSelection as SegmentId;
+    }
+
+    if (!cleanKey) {
+      setNewPathError('Enter a File Name (e.g. vip_dnd_list).');
       return;
     }
     if (!cleanPath) {
-      setCustomFormError('Enter a file path/name or Google Sheet CSV URL.');
+      setNewPathError('Enter a local file path or Google Sheet CSV URL.');
       return;
     }
-    if (allAvailableDndIds.includes(cleanId)) {
-      setCustomFormError(`DND source "${cleanId}" already exists.`);
-      return;
-    }
-
-    const inferredType: CustomDndSource['fileType'] = /^https?:\/\//i.test(cleanPath)
-      ? 'URL'
-      : cleanPath.toLowerCase().endsWith('.csv')
-      ? 'CSV'
-      : 'XLSX';
-
-    onAddCustomDndSource({
-      id: cleanId,
-      label: customLabelInput.trim() || cleanId,
-      path: cleanPath,
-      fileType: inferredType,
-    });
-    setCustomIdInput('');
-    setCustomLabelInput('');
-    setCustomPathInput('');
-    setCustomFormError(null);
-    setShowAddCustom(false);
-    flashSaved('Custom DND added');
-  };
-
-  const getLeadSourceHint = (sourceKey: PathKey, fallbackHint: string): string => {
-    const livePath = draftPaths[sourceKey] ?? '';
-    return getFileNameFromPath(livePath, fallbackHint);
-  };
-
-  const getDndDisplayKey = (id: MsisdnListId): string => {
-    const opt = dndOptions.find((o) => o.id === id);
-    return opt?.displayKey ?? id;
-  };
-
-  const renderCategoryGroup = (
-    title: string,
-    category: ResolvedDndOption['category']
-  ) => {
-    const items = dndOptions.filter((o) => o.category === category);
-    if (items.length === 0) return null;
-
-    return (
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            {title}
-          </h4>
-          <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-            {items.filter((i) => activeLeadMappedIds.includes(i.id)).length}/{items.length}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {items.map((opt) => {
-            const checked = activeLeadMappedIds.includes(opt.id);
-            return (
-              <div
-                key={opt.id}
-                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 transition-colors ${
-                  checked
-                    ? 'border-blue-300 bg-blue-50/40'
-                    : 'border-slate-200 bg-white hover:bg-slate-50/80'
-                }`}
-              >
-                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => handleToggleDnd(activeLeadDef.id, opt.id)}
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <code className="font-mono text-[11px] font-semibold text-slate-900 truncate">
-                        {opt.displayKey}
-                      </code>
-                      {opt.typeBadges.map((badge) => (
-                        <span
-                          key={badge}
-                          className={`rounded border px-1 py-0 font-mono text-[9px] font-semibold leading-4 ${
-                            badge === 'AUTO'
-                              ? 'border-blue-200 bg-blue-50 text-blue-700'
-                              : badge === 'URL'
-                              ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                              : badge === 'CSV'
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                              : 'border-slate-200 bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {badge}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="mt-0.5 truncate text-[10px] text-slate-500" title={opt.sourceHint}>
-                      {opt.label} · {opt.sourceHint}
-                    </div>
-                  </div>
-                </label>
-
-                {opt.category === 'custom' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRemoveCustomDndSource(opt.id);
-                      flashSaved('Custom DND removed');
-                    }}
-                    title={`Remove ${opt.displayKey}`}
-                    aria-label={`Remove ${opt.displayKey}`}
-                    className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+    const existingBuiltIn = PATH_DEFINITIONS.some(
+      (d) => d.key.toLowerCase() === cleanKey.toLowerCase()
     );
+    const existingCustom = draftCustomPaths.some(
+      (cp) => cp.key.toLowerCase() === cleanKey.toLowerCase()
+    );
+    if (existingBuiltIn || existingCustom) {
+      setNewPathError(`Source "${cleanKey}" already exists.`);
+      return;
+    }
+
+    const newItem: CustomPathDefinition = {
+      key: cleanKey,
+      segment: resolvedSegment,
+      fileType: inferFileTypeFromPath(cleanPath),
+      label: rawName,
+      path: cleanPath,
+      ...(resolvedCustomSourceLabel ? { customSourceLabel: resolvedCustomSourceLabel } : {}),
+    };
+
+    const nextCustom = [...draftCustomPaths, newItem];
+    setDraftCustomPaths(nextCustom);
+    setNewPathFileName('');
+    setNewPathValue('');
+    setNewCustomSourceName('');
+    if (resolvedCustomSourceLabel) {
+      setNewPathSourceSelection(`custom_group:${resolvedCustomSourceLabel}`);
+    }
+    setNewPathError(null);
+    setShowAddPath(false);
+    await onSavePaths(draftPaths, nextCustom, { keepOpen: true });
+    flashSaved('Source added & saved to code');
   };
+
+  const handleAddDndSourceSubmit = async (autoSelectForLeadId?: ReadyLeadListId | null) => {
+    const rawName = newDndSourceName.trim();
+    const cleanKey = rawName.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_.-]/g, '');
+    const cleanPath = newDndSourcePath.trim();
+
+    if (!cleanKey) {
+      setNewDndSourceError('Enter a Source name (e.g. vip_dnd_list).');
+      return;
+    }
+    if (!cleanPath) {
+      setNewDndSourceError('Enter a local file path or Google Sheet CSV URL.');
+      return;
+    }
+    const existingBuiltIn = PATH_DEFINITIONS.some(
+      (d) => d.key.toLowerCase() === cleanKey.toLowerCase()
+    );
+    const existingCustom = draftCustomPaths.some(
+      (cp) => cp.key.toLowerCase() === cleanKey.toLowerCase()
+    );
+    if (existingBuiltIn || existingCustom) {
+      setNewDndSourceError(`Source "${cleanKey}" already exists.`);
+      return;
+    }
+
+    const newItem: CustomPathDefinition = {
+      key: cleanKey,
+      segment: newDndSourceSegment,
+      fileType: inferFileTypeFromPath(cleanPath),
+      label: rawName,
+      path: cleanPath,
+    };
+
+    const nextCustom = [...draftCustomPaths, newItem];
+    setDraftCustomPaths(nextCustom);
+    setNewDndSourceName('');
+    setNewDndSourcePath('');
+    setNewDndSourceError(null);
+    setShowAddDndSource(false);
+    await onSavePaths(draftPaths, nextCustom, { keepOpen: true });
+
+    const targetLead = autoSelectForLeadId ?? activeRowLeadId;
+    if (targetLead) {
+      const current = dndMappings[targetLead] ?? [];
+      if (!current.some((id) => canonicalizeDndId(id).toLowerCase() === cleanKey.toLowerCase())) {
+        updateLeadMapping(targetLead, [...current, cleanKey]);
+      }
+    }
+    flashSaved('Source added & saved to code');
+  };
+
+  const handleRemoveCustomPath = async (keyToRemove: string) => {
+    const nextCustom = draftCustomPaths.filter((cp) => cp.key !== keyToRemove);
+    setDraftCustomPaths(nextCustom);
+    await onSavePaths(draftPaths, nextCustom, { keepOpen: true });
+    flashSaved('Source removed');
+  };
+
+  // Clean 2-category split for the DND selection popup
+  const leftDndListIds: MsisdnListId[] = Array.from(
+    new Set([
+      ...DND_SOURCE_DEFINITIONS.map((d) => d.id),
+      ...draftCustomPaths
+        .filter((cp) => cp.segment === 'system_excludes' || cp.segment === 'acquisition_excludes')
+        .map((cp) => cp.key),
+      ...customDndSources.map((s) => s.id),
+    ])
+  );
+
+  const rightReadyMsisdnIds: MsisdnListId[] = Array.from(
+    new Set([
+      ...READY_MSISDN_KEY_LIST,
+      ...draftCustomPaths
+        .filter((cp) => cp.segment === 'retention_raw' || cp.segment === 'acquisition_raw')
+        .map((cp) => cp.key),
+    ])
+  );
+
+  const popupDraftCanonicalSet = new Set(
+    popupDraftIds.map((id) => canonicalizeDndId(id).toLowerCase())
+  );
+
+  if (!isOpen) return null;
 
   return (
     <div
@@ -370,8 +523,8 @@ export function PathConfigDrawer({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex h-full w-full max-w-3xl flex-col border-l border-slate-200 bg-white shadow-xl">
-        {/* Clean Header + Organized 2-Tab Bar */}
+      <div className="relative z-10 flex h-full w-full max-w-5xl flex-col border-l border-slate-200 bg-white shadow-xl">
+        {/* Clean Header + 2-Tab Bar */}
         <div className="border-b border-slate-200 px-6 pt-4 pb-3 space-y-3">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -379,7 +532,7 @@ export function PathConfigDrawer({
                 Path Settings & DND Mapping
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Configure source file paths and per-lead DND exclusions. Saved to localStorage and config.json.
+                Configure source file paths and per-lead DND exclusions. Persisted directly in code, config.json, and localStorage.
               </p>
             </div>
             <button
@@ -411,7 +564,7 @@ export function PathConfigDrawer({
               >
                 <span>Source Paths</span>
                 <span className="rounded bg-slate-100 px-1.5 py-0 font-mono text-[10px] text-slate-600 tabular-nums">
-                  {PATH_DEFINITIONS.length}
+                  {PATH_DEFINITIONS.length + draftCustomPaths.length}
                 </span>
               </button>
 
@@ -440,7 +593,7 @@ export function PathConfigDrawer({
             </div>
 
             {justSavedNote && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700">
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
                 <Check className="h-3 w-3" aria-hidden="true" />
                 <span>{justSavedNote}</span>
               </span>
@@ -451,94 +604,380 @@ export function PathConfigDrawer({
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto px-6 py-5 bg-slate-50/40">
           {activeTab === 'paths' ? (
-            <div className="space-y-4">
-              {SEGMENTS.map((segment) => {
-                const fields = PATH_DEFINITIONS.filter((d) => d.segment === segment.id);
-                return (
-                  <section
-                    key={segment.id}
-                    className="overflow-hidden rounded-lg border border-slate-200 bg-white"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/70 px-4 py-2.5">
-                      <h3 className="text-xs font-bold text-slate-900">{segment.title}</h3>
-                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                        {fields.length} {fields.length === 1 ? 'path' : 'paths'}
-                      </span>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-slate-600">
+                  Edit any path directly or add a new source path to a group.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddPath((v) => !v);
+                    setNewPathError(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Plus className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                  <span>Add Source</span>
+                </button>
+              </div>
+
+              {showAddPath && (
+                <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900">Add New Source Path</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddPath(false);
+                        setNewPathError(null);
+                      }}
+                      className="text-[11px] text-slate-500 hover:text-slate-800"
+                    >
+                      Close
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                        Source
+                      </label>
+                      <select
+                        value={newPathSourceSelection}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewPathSourceSelection(val);
+                          if (val !== '__new_source__' && !val.startsWith('custom_group:')) {
+                            setNewPathSegment(val as SegmentId);
+                          }
+                        }}
+                        aria-label="New path source"
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                      >
+                        {SOURCE_PATH_GROUPS.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.sourceLabel}
+                          </option>
+                        ))}
+                        {existingCustomSourceGroups.map((cg) => (
+                          <option key={cg.label} value={`custom_group:${cg.label}`}>
+                            {cg.label}
+                          </option>
+                        ))}
+                        <option value="__new_source__">+ Add New Source...</option>
+                      </select>
                     </div>
 
-                    <div className="divide-y divide-slate-100 px-4">
-                      {fields.map((field) => {
-                        const badge =
-                          field.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO URL' : field.fileType;
-                        return (
-                          <div key={field.key} className="py-3 space-y-1.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <code className="font-mono font-semibold text-slate-900">
-                                  {field.key}
-                                </code>
-                                <span className="text-slate-500">{field.label}</span>
-                                {field.ruleNote && (
-                                  <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-800">
-                                    {field.ruleNote}
-                                  </span>
-                                )}
-                              </div>
-                              <span
-                                className={`rounded border px-1.5 py-0 font-mono text-[10px] font-semibold ${
-                                  field.fileType === 'GOOGLE SHEET - AUTO'
-                                    ? 'border-blue-200 bg-blue-50 text-blue-700'
-                                    : field.fileType === 'CSV'
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                    : 'border-slate-200 bg-slate-50 text-slate-600'
-                                }`}
-                              >
-                                {badge}
-                              </span>
-                            </div>
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                        File Name
+                      </label>
+                      <input
+                        type="text"
+                        value={newPathFileName}
+                        onChange={(e) => setNewPathFileName(e.target.value)}
+                        placeholder="e.g. vip_dnd_list"
+                        aria-label="New path file name"
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                      />
+                    </div>
 
-                            <input
-                              type="text"
-                              value={draftPaths[field.key] ?? ''}
-                              onChange={(e) =>
-                                setDraftPaths((prev) => ({
-                                  ...prev,
-                                  [field.key]: e.target.value,
-                                }))
-                              }
-                              aria-label={`${field.key} path`}
-                              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
-                            />
-                          </div>
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                        Path (Local File or Google Sheet URL)
+                      </label>
+                      <input
+                        type="text"
+                        value={newPathValue}
+                        onChange={(e) => setNewPathValue(e.target.value)}
+                        placeholder="H:/My Drive/.../file.xlsx"
+                        aria-label="New path value"
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {newPathSourceSelection === '__new_source__' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-md border border-blue-100 bg-blue-50/40 p-2.5">
+                      <div>
+                        <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                          New Source Name
+                        </label>
+                        <input
+                          type="text"
+                          value={newCustomSourceName}
+                          onChange={(e) => setNewCustomSourceName(e.target.value)}
+                          placeholder="e.g. Campaign Exclude File"
+                          aria-label="New custom source name"
+                          className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-medium text-slate-600 mb-1">
+                          Source Role / Type
+                        </label>
+                        <select
+                          value={newPathSegment}
+                          onChange={(e) => setNewPathSegment(e.target.value as SegmentId)}
+                          aria-label="New source type"
+                          className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                        >
+                          <option value="system_excludes">Exclude File (DND)</option>
+                          <option value="acquisition_excludes">Acquisition Exclude (DND)</option>
+                          <option value="acquisition_raw">Acquisition Lead Raw File</option>
+                          <option value="retention_raw">Retention Lead Raw File</option>
+                          <option value="previous_month">Telesales Called Customers File</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {newPathError && (
+                    <p className="text-[11px] font-medium text-red-600">{newPathError}</p>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={handleAddNewPathSubmit}
+                      className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                    >
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                        <th className="border-r border-slate-200 py-2.5 px-4 font-semibold whitespace-nowrap w-56">
+                          Source
+                        </th>
+                        <th className="border-r border-slate-200 py-2.5 px-4 font-semibold whitespace-nowrap w-56">
+                          File Name
+                        </th>
+                        <th className="py-2.5 px-4 font-semibold">Path</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {SOURCE_PATH_GROUPS.map((group) => {
+                        const customGroupRows = draftCustomPaths.filter(
+                          (cp) => cp.segment === group.id && !cp.customSourceLabel?.trim()
                         );
+                        const mergedRows: Array<
+                          | { kind: 'builtin'; key: PathKey; displayName: string }
+                          | { kind: 'custom'; key: string; displayName: string; path: string }
+                        > = [
+                          ...group.rows.map((r) => ({
+                            kind: 'builtin' as const,
+                            key: r.key,
+                            displayName: r.displayName,
+                          })),
+                          ...customGroupRows.map((cp) => ({
+                            kind: 'custom' as const,
+                            key: cp.key,
+                            displayName: cp.key,
+                            path: cp.path,
+                          })),
+                        ];
+
+                        return mergedRows.map((row, rowIdx) => {
+                          const val =
+                            row.kind === 'builtin' ? draftPaths[row.key] ?? '' : row.path;
+                          const isUrl = /^https?:\/\//i.test(val.trim());
+                          const isGroupEnd = rowIdx === mergedRows.length - 1;
+
+                          return (
+                            <tr
+                              key={row.key}
+                              className={`border-b ${
+                                isGroupEnd ? 'border-slate-300' : 'border-slate-100'
+                              } hover:bg-slate-50/60`}
+                            >
+                              {rowIdx === 0 && (
+                                <td
+                                  rowSpan={mergedRows.length}
+                                  className="border-r border-b border-slate-300 bg-slate-50/50 px-4 py-2.5 align-middle text-xs font-semibold text-slate-800"
+                                >
+                                  {group.sourceLabel}
+                                </td>
+                              )}
+
+                              <td className="border-r border-slate-200 px-4 py-1.5 align-middle whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <code className="font-mono text-xs font-medium text-slate-900">
+                                    {row.displayName}
+                                  </code>
+                                  {row.kind === 'custom' && (
+                                    <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 font-mono text-[9px] font-semibold text-blue-700">
+                                      NEW
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+
+                              <td className="px-2 py-1 align-middle">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={val}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      if (row.kind === 'builtin') {
+                                        const builtInKey = row.key;
+                                        setDraftPaths((prev) => ({
+                                          ...prev,
+                                          [builtInKey]: nextVal,
+                                        }));
+                                      } else {
+                                        setDraftCustomPaths((prev) =>
+                                          prev.map((cp) =>
+                                            cp.key === row.key
+                                              ? {
+                                                  ...cp,
+                                                  path: nextVal,
+                                                  fileType: inferFileTypeFromPath(nextVal),
+                                                }
+                                              : cp
+                                          )
+                                        );
+                                      }
+                                    }}
+                                    aria-label={`${row.displayName} path`}
+                                    className={`w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs focus:border-blue-500 focus:bg-white focus:outline-none ${
+                                      isUrl
+                                        ? 'text-blue-600 underline decoration-blue-300'
+                                        : 'text-slate-800'
+                                    }`}
+                                  />
+                                  {row.kind === 'custom' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRemoveCustomPath(row.key)}
+                                      title={`Delete ${row.displayName}`}
+                                      aria-label={`Delete ${row.displayName}`}
+                                      className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        });
                       })}
-                    </div>
-                  </section>
-                );
-              })}
+
+                      {existingCustomSourceGroups.map((cg) => {
+                        const groupRows = draftCustomPaths.filter(
+                          (cp) => cp.customSourceLabel?.trim() === cg.label
+                        );
+                        return groupRows.map((row, rowIdx) => {
+                          const isUrl = /^https?:\/\//i.test(row.path.trim());
+                          const isGroupEnd = rowIdx === groupRows.length - 1;
+                          return (
+                            <tr
+                              key={row.key}
+                              className={`border-b ${
+                                isGroupEnd ? 'border-slate-300' : 'border-slate-100'
+                              } hover:bg-slate-50/60`}
+                            >
+                              {rowIdx === 0 && (
+                                <td
+                                  rowSpan={groupRows.length}
+                                  className="border-r border-b border-slate-300 bg-slate-50/50 px-4 py-2.5 align-middle text-xs font-semibold text-slate-800"
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <span>{cg.label}</span>
+                                    <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 font-mono text-[9px] font-semibold text-blue-700">
+                                      NEW
+                                    </span>
+                                  </div>
+                                </td>
+                              )}
+
+                              <td className="border-r border-slate-200 px-4 py-1.5 align-middle whitespace-nowrap">
+                                <code className="font-mono text-xs font-medium text-slate-900">
+                                  {row.key}
+                                </code>
+                              </td>
+
+                              <td className="px-2 py-1 align-middle">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={row.path}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setDraftCustomPaths((prev) =>
+                                        prev.map((cp) =>
+                                          cp.key === row.key
+                                            ? {
+                                                ...cp,
+                                                path: nextVal,
+                                                fileType: inferFileTypeFromPath(nextVal),
+                                              }
+                                            : cp
+                                        )
+                                      );
+                                    }}
+                                    aria-label={`${row.key} path`}
+                                    className={`w-full rounded border border-transparent bg-transparent px-2 py-1 font-mono text-xs focus:border-blue-500 focus:bg-white focus:outline-none ${
+                                      isUrl
+                                        ? 'text-blue-600 underline decoration-blue-300'
+                                        : 'text-slate-800'
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRemoveCustomPath(row.key)}
+                                    title={`Delete ${row.key}`}
+                                    aria-label={`Delete ${row.key}`}
+                                    className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        });
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             </div>
           ) : (
-            <div className="space-y-4">
-              {/* Top DND Mapping Toolbar */}
+            <div className="space-y-3.5">
+              {/* Top Minimal Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-slate-600">
-                  Select a lead list below to configure its DND exclusions.
+                  Click any row to highlight it, then click the{' '}
+                  <strong className="font-semibold text-slate-800">DND</strong> column to open the All-DND selector popup.
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setShowAddCustom((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    onClick={() => {
+                      setShowAddDndSource((v) => !v);
+                      setNewDndSourceError(null);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
                   >
-                    <Plus className="h-3 w-3 text-blue-600" aria-hidden="true" />
-                    <span>Add Custom DND</span>
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                    <span>Add Source</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      onResetAllDndMappings();
-                      flashSaved('All reset to default');
-                    }}
+                    onClick={handleResetAllDefault}
                     className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <RotateCcw className="h-3 w-3 text-slate-500" aria-hidden="true" />
@@ -554,18 +993,18 @@ export function PathConfigDrawer({
                 </div>
               </div>
 
-              {/* Collapsible Add Custom DND Form */}
-              {showAddCustom && (
-                <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-2.5">
+              {/* Inline Add Source Form inside DND Mapping */}
+              {showAddDndSource && (
+                <div className="rounded-lg border border-blue-200 bg-white p-3.5 space-y-2.5 shadow-xs">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-900">
-                      Add Custom DND List / Google Sheet URL
+                      Add New DND / Lead Source (Saved to code & All-DND popup)
                     </span>
                     <button
                       type="button"
                       onClick={() => {
-                        setShowAddCustom(false);
-                        setCustomFormError(null);
+                        setShowAddDndSource(false);
+                        setNewDndSourceError(null);
                       }}
                       className="text-[11px] text-slate-500 hover:text-slate-800"
                     >
@@ -573,195 +1012,173 @@ export function PathConfigDrawer({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="block text-[10px] font-medium text-slate-500 mb-1">
-                        List Identifier
+                        Source Group
+                      </label>
+                      <select
+                        value={newDndSourceSegment}
+                        onChange={(e) => setNewDndSourceSegment(e.target.value as SegmentId)}
+                        aria-label="New DND source group"
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                      >
+                        <option value="system_excludes">Exclude File (System DND)</option>
+                        <option value="acquisition_excludes">Acquisition Exclude</option>
+                        <option value="acquisition_raw">Acquisition Raw (Lead MSISDN)</option>
+                        <option value="retention_raw">Retention Raw (Lead MSISDN)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                        Source Name (Key)
                       </label>
                       <input
                         type="text"
-                        value={customIdInput}
-                        onChange={(e) => setCustomIdInput(e.target.value)}
-                        placeholder="e.g. vip_opt_out_dnd"
+                        value={newDndSourceName}
+                        onChange={(e) => setNewDndSourceName(e.target.value)}
+                        placeholder="e.g. vip_dnd_list"
+                        aria-label="New DND source name"
                         className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
                       />
                     </div>
+
                     <div>
                       <label className="block text-[10px] font-medium text-slate-500 mb-1">
-                        Display Label
+                        File Path or Google Sheet URL
                       </label>
                       <input
                         type="text"
-                        value={customLabelInput}
-                        onChange={(e) => setCustomLabelInput(e.target.value)}
-                        placeholder="e.g. VIP Opt-Out List"
-                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                        value={newDndSourcePath}
+                        onChange={(e) => setNewDndSourcePath(e.target.value)}
+                        placeholder="H:/My Drive/.../vip_dnd.xlsx"
+                        aria-label="New DND source path"
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
                       />
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-medium text-slate-500 mb-1">
-                      File Path (.xlsx / .csv) or Google Sheet CSV URL
-                    </label>
-                    <input
-                      type="text"
-                      value={customPathInput}
-                      onChange={(e) => setCustomPathInput(e.target.value)}
-                      placeholder="H:/My Drive/Python/Telesales_Lead/custom_dnd.xlsx or https://docs.google.com/..."
-                      className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
-                    />
-                  </div>
-
-                  {customFormError && (
-                    <p className="text-[11px] font-medium text-red-600">{customFormError}</p>
+                  {newDndSourceError && (
+                    <p className="text-[11px] font-medium text-red-600">{newDndSourceError}</p>
                   )}
 
-                  <div className="flex justify-end">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Will also auto-add to highlighted row{' '}
+                      <code className="font-mono font-semibold text-slate-800">
+                        {activeRowLeadId}
+                      </code>
+                    </span>
                     <button
                       type="button"
-                      onClick={handleAddCustomSubmit}
-                      className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700"
+                      disabled={isSaving}
+                      onClick={() => void handleAddDndSourceSubmit(activeRowLeadId)}
+                      className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
                     >
                       <Plus className="h-3 w-3" aria-hidden="true" />
-                      <span>Add & Sync</span>
+                      <span>Add & Save Source</span>
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Clean 8-Lead Overview Selector Table (retention_lead first) */}
+              {/* Clean 2-Column Spreadsheet-Style DND Mapping Table */}
               <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-500">
-                      <th className="py-2 pl-4 pr-3 font-semibold">List Name</th>
-                      <th className="py-2 px-3 font-semibold">File Source</th>
-                      <th className="py-2 pl-3 pr-4 font-semibold text-right">DND Mapped</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {READY_LEAD_DEFINITIONS.map((leadDef) => {
-                      const mapped = dndMappings[leadDef.id] ?? [];
-                      const isSelected = leadDef.id === activeLeadDef.id;
-                      const cleanSource = stripExtension(
-                        getLeadSourceHint(leadDef.sourceKey, leadDef.defaultSourceHint)
-                      );
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-700">
+                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap w-56">
+                          Lead Segment
+                        </th>
+                        <th className="py-2.5 px-4 font-bold">DND</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {READY_LEAD_DEFINITIONS.map((leadDef) => {
+                        const isRowHighlighted =
+                          dndPopupLeadId === leadDef.id ||
+                          activeRowLeadId === leadDef.id;
+                        const mappedIds = dndMappings[leadDef.id] ?? [];
+                        const displayText =
+                          formatDndIdsToText(mappedIds, draftCustomPaths, customDndSources) ||
+                          draftDndTexts[leadDef.id] ||
+                          '';
 
-                      return (
-                        <tr
-                          key={leadDef.id}
-                          onClick={() => setSelectedLeadId(leadDef.id)}
-                          className={`cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-blue-50/70'
-                              : 'hover:bg-slate-50/80'
-                          }`}
-                        >
-                          <td className="py-2 pl-4 pr-3 align-middle whitespace-nowrap">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`h-2 w-2 rounded-full ${
-                                  isSelected ? 'bg-blue-600' : 'bg-transparent'
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <code className="font-mono text-xs font-semibold text-slate-900">
-                                {leadDef.id}
-                              </code>
-                              {leadDef.isPrimary && (
-                                <span className="rounded border border-blue-200 bg-white px-1.5 py-0 font-mono text-[9px] font-semibold text-blue-700">
-                                  PRIMARY
-                                </span>
-                              )}
-                            </div>
-                          </td>
+                        return (
+                          <tr
+                            key={leadDef.id}
+                            onClick={() => setActiveRowLeadId(leadDef.id)}
+                            className={`transition-colors ${
+                              isRowHighlighted
+                                ? 'bg-blue-50/90 shadow-[inset_3px_0_0_0_#2563eb]'
+                                : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            <td
+                              className={`border-r border-slate-200 px-4 py-2.5 align-middle whitespace-nowrap ${
+                                isRowHighlighted ? 'bg-blue-100/50' : 'bg-slate-50/40'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <code
+                                  className={`font-mono text-xs ${
+                                    isRowHighlighted
+                                      ? 'font-bold text-blue-950'
+                                      : 'font-medium text-slate-900'
+                                  }`}
+                                >
+                                  {leadDef.id}
+                                </code>
+                                {isRowHighlighted && (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-blue-600 shrink-0" />
+                                )}
+                              </div>
+                            </td>
 
-                          <td className="py-2 px-3 align-middle text-xs text-slate-600 whitespace-nowrap">
-                            {cleanSource}
-                          </td>
-
-                          <td className="py-2 pl-3 pr-4 align-middle text-right">
-                            {mapped.length === 0 ? (
-                              <span className="font-mono text-[11px] text-slate-400">None</span>
-                            ) : (
-                              <div className="inline-flex items-center gap-1.5">
-                                <span className="hidden sm:inline font-mono text-[10px] text-slate-500 truncate max-w-[180px]">
-                                  {mapped.slice(0, 2).map(getDndDisplayKey).join(', ')}
-                                  {mapped.length > 2 ? ` +${mapped.length - 2}` : ''}
-                                </span>
-                                <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700 tabular-nums">
-                                  {mapped.length} DND
+                            <td
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDndPopup(leadDef.id);
+                              }}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  openDndPopup(leadDef.id);
+                                }
+                              }}
+                              aria-label={`Select DND lists for ${leadDef.id}`}
+                              className="cursor-pointer px-3 py-2 align-middle group"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="min-w-0 flex-1 font-mono text-xs leading-relaxed break-all">
+                                  {displayText ? (
+                                    <span className="text-slate-900">{displayText}</span>
+                                  ) : (
+                                    <span className="text-slate-400">
+                                      None (click to select DND)
+                                    </span>
+                                  )}
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                    isRowHighlighted
+                                      ? 'border-blue-300 bg-white text-blue-700'
+                                      : 'border-slate-200 bg-slate-50 text-slate-600 group-hover:border-blue-300 group-hover:bg-blue-50 group-hover:text-blue-700'
+                                  }`}
+                                >
+                                  Select
                                 </span>
                               </div>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </section>
-
-              {/* Focused Active Lead DND Mapper Card */}
-              <section className="overflow-hidden rounded-lg border border-blue-200 bg-white">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/40 px-4 py-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="font-mono text-xs font-bold text-slate-900">
-                        {activeLeadDef.id}
-                      </code>
-                      <span
-                        className={`rounded border px-1.5 py-0 font-mono text-[10px] font-semibold ${
-                          activeLeadDef.fileType === 'CSV'
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border-slate-200 bg-white text-slate-600'
-                        }`}
-                      >
-                        {activeLeadDef.fileType}
-                      </span>
-                      <span className="rounded border border-blue-200 bg-white px-1.5 py-0 font-mono text-[10px] font-semibold text-blue-700 tabular-nums">
-                        {activeLeadMappedIds.length} active
-                      </span>
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500 truncate">
-                      {getLeadSourceHint(activeLeadDef.sourceKey, activeLeadDef.defaultSourceHint)}
-                      {activeLeadDef.dynamicSourceHint
-                        ? ` / ${activeLeadDef.dynamicSourceHint}`
-                        : ''}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectAllForLead(activeLeadDef.id)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      Select All DND
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleResetDefaultForLead(activeLeadDef.id)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      Reset to Default
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleClearForLead(activeLeadDef.id)}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-4 space-y-4">
-                  {renderCategoryGroup('System DND Lists', 'system')}
-                  {renderCategoryGroup('Call Details (Dial / Answer)', 'call_details')}
-                  {renderCategoryGroup('Acquisition Excludes', 'acquisition')}
-                  {renderCategoryGroup('Custom DND Sources', 'custom')}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </section>
             </div>
@@ -794,7 +1211,7 @@ export function PathConfigDrawer({
             </button>
             <button
               type="button"
-              onClick={() => onSavePaths(draftPaths)}
+              onClick={() => onSavePaths(draftPaths, draftCustomPaths)}
               disabled={isSaving}
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
             >
@@ -804,6 +1221,142 @@ export function PathConfigDrawer({
           </div>
         </div>
       </div>
+
+      {/* Clean 2-Column DND Checklist Popup: Left = DND Lists | Right = Ready MSISDN Lists */}
+      {dndPopupLeadId && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Select DND for ${dndPopupLeadId}`}
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/35"
+            onClick={() => setDndPopupLeadId(null)}
+            aria-hidden="true"
+          />
+
+          <div className="relative z-10 flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            {/* Simple Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+              <code className="font-mono text-xs font-bold text-slate-900">
+                {dndPopupLeadId}
+              </code>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPopupDraftIds([...allBuiltInDndIds])}
+                  className="text-[11px] font-medium text-blue-600 hover:underline"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPopupDraftIds([])}
+                  className="text-[11px] font-medium text-slate-500 hover:underline"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDndPopupLeadId(null)}
+                  aria-label="Close popup"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* 2 Side-by-Side Columns: Left = DND Lists | Right = Ready MSISDN Lists */}
+            <div className="grid flex-1 grid-cols-1 overflow-y-auto divide-y divide-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+              {/* Left Column: DND Lists */}
+              <div className="flex flex-col">
+                <div className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 px-4 py-2 text-[11px] font-bold text-slate-700">
+                  DND Lists
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {leftDndListIds.map((optId) => {
+                    const meta = getOptionMeta(optId);
+                    const checked = popupDraftCanonicalSet.has(
+                      canonicalizeDndId(optId).toLowerCase()
+                    );
+                    return (
+                      <label
+                        key={optId}
+                        className={`flex cursor-pointer items-center gap-2.5 px-4 py-2 text-xs transition-colors ${
+                          checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleTogglePopupDraftOption(optId)}
+                          className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <span className="font-mono text-xs text-slate-800">
+                          {meta.displayKey}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Right Column: Lead MSISDN List */}
+              <div className="flex flex-col">
+                <div className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 px-4 py-2 text-[11px] font-bold text-slate-700">
+                  Lead MSISDN List
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {rightReadyMsisdnIds.map((optId) => {
+                    const meta = getOptionMeta(optId);
+                    const checked = popupDraftCanonicalSet.has(
+                      canonicalizeDndId(optId).toLowerCase()
+                    );
+                    return (
+                      <label
+                        key={optId}
+                        className={`flex cursor-pointer items-center gap-2.5 px-4 py-2 text-xs transition-colors ${
+                          checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleTogglePopupDraftOption(optId)}
+                          className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <span className="font-mono text-xs text-slate-800">
+                          {meta.displayKey}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Select Button Footer */}
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => setDndPopupLeadId(null)}
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPopupSelection}
+                className="rounded-md bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Select
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
