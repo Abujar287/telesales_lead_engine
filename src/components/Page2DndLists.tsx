@@ -13,6 +13,7 @@ interface Page2DndListsProps {
   filters: CallDetailsFilterConfig;
   onChangeFilters: (next: CallDetailsFilterConfig) => void;
   dataVersion: number;
+  isProcessing: boolean;
 }
 
 function addDaysIso(isoDate: string, deltaDays: number): string {
@@ -122,6 +123,7 @@ export function Page2DndLists({
   filters,
   onChangeFilters,
   dataVersion,
+  isProcessing,
 }: Page2DndListsProps) {
   const [modalTarget, setModalTarget] = useState<{
     id: MsisdnListId;
@@ -169,7 +171,7 @@ export function Page2DndLists({
                 <td className="py-2 pl-3 pr-4 align-middle text-right whitespace-nowrap">
                   <button
                     type="button"
-                    disabled={item.rowCount === 0}
+                    disabled={isProcessing || item.rowCount === 0}
                     onClick={() =>
                       setModalTarget({ id: item.id, title: item.sourceLabel })
                     }

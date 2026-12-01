@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, Loader2, Lock } from 'lucide-react';
 import type { ProcessingQueueItem } from '../types';
 
 interface SequentialProcessTableProps {
@@ -6,6 +6,13 @@ interface SequentialProcessTableProps {
   isProcessing: boolean;
   isCompletedForSelection: boolean;
   elapsedMs: number;
+  onPreviewFile: (item: ProcessingQueueItem) => void;
+}
+
+function formatDecimalPct(pct: number): string {
+  if (pct <= 0) return '0%';
+  if (pct >= 100) return '100%';
+  return `${pct.toFixed(1)}%`;
 }
 
 export function SequentialProcessTable({
@@ -13,6 +20,7 @@ export function SequentialProcessTable({
   isProcessing,
   isCompletedForSelection,
   elapsedMs,
+  onPreviewFile,
 }: SequentialProcessTableProps) {
   const totalCount = items.length;
   const completedCount = items.filter(
@@ -21,10 +29,17 @@ export function SequentialProcessTable({
   const errorCount = items.filter((item) => item.status === 'error').length;
   const activeItem = items.find((item) => item.status === 'active');
 
-  const overallPct =
+  const allFilesFinished =
+    !isProcessing &&
+    isCompletedForSelection &&
+    totalCount > 0 &&
+    items.every((item) => item.status === 'done' || item.status === 'error');
+
+  const rawOverallPct =
     totalCount > 0
-      ? Math.round(items.reduce((sum, item) => sum + item.progressPct, 0) / totalCount)
+      ? items.reduce((sum, item) => sum + item.progressPct, 0) / totalCount
       : 0;
+  const overallPct = Math.round(rawOverallPct * 10) / 10;
 
   const elapsedSec = (elapsedMs / 1000).toFixed(1);
   const timeText = isProcessing
@@ -32,6 +47,9 @@ export function SequentialProcessTable({
     : isCompletedForSelection || completedCount > 0
     ? `Done in ${elapsedSec}s`
     : 'Ready';
+
+  const canPreviewKey = (item: ProcessingQueueItem): boolean =>
+    allFilesFinished && item.status === 'done' && (item.rowCount ?? 0) > 0;
 
   return (
     <section
@@ -60,7 +78,7 @@ export function SequentialProcessTable({
           </div>
 
           <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap shrink-0">
-            <span className="font-semibold text-slate-900">{overallPct}%</span>
+            <span className="font-semibold text-slate-900">{formatDecimalPct(overallPct)}</span>
             <span aria-hidden="true" className="text-slate-300">
               ·
             </span>
@@ -81,32 +99,35 @@ export function SequentialProcessTable({
         <div
           className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200"
           role="progressbar"
-          aria-valuenow={overallPct}
+          aria-valuenow={Math.round(overallPct)}
           aria-valuemin={0}
           aria-valuemax={100}
         >
           <div
-            className={`h-full transition-all duration-150 ${
+            className={`h-full transition-[width] duration-75 ${
               !isProcessing && completedCount === totalCount && totalCount > 0 && errorCount === 0
                 ? 'bg-emerald-600'
                 : errorCount > 0 && !isProcessing
                 ? 'bg-amber-600'
                 : 'bg-blue-600'
             }`}
-            style={{ width: `${overallPct}%` }}
+            style={{ width: `${Math.min(100, overallPct)}%` }}
           />
         </div>
       </div>
 
-      {/* Exact 3-Column Table: File Name | Size | Progress & Ratio */}
+      {/* 4-Column Table: File Name | Size | Progress & Ratio | Preview */}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-white text-[11px] text-slate-500">
               <th className="py-2.5 pl-5 pr-3 font-semibold">File Name</th>
-              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-32">Size</th>
-              <th className="py-2.5 pl-3 pr-5 font-semibold whitespace-nowrap w-72">
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Size</th>
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-64">
                 Progress & Ratio
+              </th>
+              <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-28">
+                Preview
               </th>
             </tr>
           </thead>
@@ -115,6 +136,7 @@ export function SequentialProcessTable({
               const isDone = item.status === 'done';
               const isError = item.status === 'error';
               const isActive = item.status === 'active';
+              const unlocked = canPreviewKey(item);
 
               return (
                 <tr
@@ -155,11 +177,11 @@ export function SequentialProcessTable({
                   </td>
 
                   {/* 3. Progress & Ratio */}
-                  <td className="py-2.5 pl-3 pr-5 align-middle whitespace-nowrap">
+                  <td className="py-2.5 px-3 align-middle whitespace-nowrap">
                     <div className="flex items-center gap-2.5">
                       <div className="h-1.5 w-32 overflow-hidden rounded-full bg-slate-200 shrink-0">
                         <div
-                          className={`h-full transition-all duration-150 ${
+                          className={`h-full transition-[width] duration-75 ${
                             isDone
                               ? 'bg-emerald-600'
                               : isError
@@ -168,7 +190,7 @@ export function SequentialProcessTable({
                               ? 'bg-blue-600'
                               : 'bg-slate-300'
                           }`}
-                          style={{ width: `${item.progressPct}%` }}
+                          style={{ width: `${Math.min(100, item.progressPct)}%` }}
                         />
                       </div>
 
@@ -185,9 +207,33 @@ export function SequentialProcessTable({
                       >
                         {isError
                           ? 'Failed'
-                          : `${item.progressPct}% (${item.completedSteps}/${item.totalSteps})`}
+                          : `${formatDecimalPct(item.progressPct)} (${item.completedSteps}/${item.totalSteps})`}
                       </span>
                     </div>
+                  </td>
+
+                  {/* 4. Preview (Locked until all selected files finish) */}
+                  <td className="py-2.5 pl-3 pr-5 align-middle text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      disabled={!unlocked}
+                      onClick={() => onPreviewFile(item)}
+                      title={
+                        !allFilesFinished
+                          ? 'Preview unlocks after all selected files reach 100%'
+                          : isError
+                          ? 'File failed to process'
+                          : `Preview ${item.fileName}`
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
+                    >
+                      {!allFilesFinished ? (
+                        <Lock className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                      )}
+                      <span>Preview</span>
+                    </button>
                   </td>
                 </tr>
               );

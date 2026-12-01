@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LeadDatasetPreviewModal } from './components/LeadDatasetPreviewModal';
 import { Page2DndLists } from './components/Page2DndLists';
+import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
@@ -16,6 +18,7 @@ import {
   processGoogleSheetClient,
   processLocalFileClient,
   resetClientDatasets,
+  type DatasetPreviewTarget,
 } from './lib/clientProcessor';
 import type {
   AppPage,
@@ -166,6 +169,7 @@ export default function App() {
   );
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
+  const [filePreviewTarget, setFilePreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -311,6 +315,7 @@ export default function App() {
     }, 100);
 
     try {
+      setFilePreviewTarget(null);
       resetClientDatasets();
 
       for (let i = 0; i < initialQueue.length; i++) {
@@ -322,7 +327,7 @@ export default function App() {
 
         updateQueueItem(item.key, {
           status: 'active',
-          progressPct: 10,
+          progressPct: 1.0,
           completedSteps: 0,
         });
 
@@ -461,16 +466,33 @@ export default function App() {
               isProcessing={isProcessing}
               isCompletedForSelection={isCompletedForSelection}
               elapsedMs={elapsedMs}
+              onPreviewFile={(item) =>
+                setFilePreviewTarget({
+                  kind: 'source',
+                  key: item.key,
+                  title: item.fileName,
+                  subtitle: item.ruleBadge ? `${item.sizeLabel} · ${item.ruleBadge}` : item.sizeLabel,
+                })
+              }
             />
           </>
-        ) : (
+        ) : activePage === 'dnd_lists' ? (
           <Page2DndLists
             filters={callDetailsFilters}
             onChangeFilters={setCallDetailsFilters}
             dataVersion={dataVersion}
+            isProcessing={isProcessing}
           />
+        ) : (
+          <Page3ReadyLeads dataVersion={dataVersion} isProcessing={isProcessing} />
         )}
       </main>
+
+      {/* File Preview Modal (Unlocked after all selected files finish processing) */}
+      <LeadDatasetPreviewModal
+        target={filePreviewTarget}
+        onClose={() => setFilePreviewTarget(null)}
+      />
 
       {/* Per-Segment Popup Modal for quick viewing/editing */}
       <SegmentPathsModal

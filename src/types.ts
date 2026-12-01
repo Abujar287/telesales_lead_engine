@@ -134,7 +134,37 @@ export interface PreviewTarget {
   sourceKey: string;
 }
 
-export type AppPage = 'loader' | 'dnd_lists';
+export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads';
+
+export type ReadyLeadListId =
+  | 'retention_lead'
+  | 'zero_served_lead'
+  | 'new_reg_lead'
+  | 'info_call_lead'
+  | 'internal_aqn_lead'
+  | 'external_aqn_lead'
+  | 'ib_called_non_ordered_lead'
+  | 'plus_80_sec_lead';
+
+export interface ReadyLeadSummary {
+  id: ReadyLeadListId;
+  sourceLabel: string;
+  ruleNote?: string;
+  rowCount: number;
+  isLoaded: boolean;
+}
+
+export interface DatasetPreviewResponse {
+  title: string;
+  subtitle: string;
+  page: number;
+  pageSize: number;
+  totalRows: number;
+  filteredRows: number;
+  totalPages: number;
+  columns: string[];
+  rows: Array<Record<string, string>>;
+}
 
 export interface DateRangeRule {
   days: number;

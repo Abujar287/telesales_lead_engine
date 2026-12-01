@@ -80,6 +80,17 @@ export function TopControlBar({
             >
               2. DND & Ready MSISDN
             </button>
+            <button
+              type="button"
+              onClick={() => onChangePage('ready_leads')}
+              className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activePage === 'ready_leads'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              3. Ready Lead Lists
+            </button>
           </nav>
 
           {activePage === 'loader' && selectedFolderName && (
