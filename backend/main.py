@@ -89,11 +89,13 @@ FILE_TYPE_MAP: Dict[str, str] = {
 
 CACHED_DFS: Dict[str, pd.DataFrame] = {}
 CACHED_RESULTS: Dict[str, Any] = {}
+CACHED_COLUMN_MAPPINGS: List[Dict[str, str]] = []
 
 
 class PathPayload(BaseModel):
-    paths: Dict[str, str]
+    paths: Optional[Dict[str, str]] = None
     selectedKeys: Optional[List[str]] = None
+    columnMappings: Optional[List[Dict[str, Any]]] = None
 
 
 class SingleProcessPayload(BaseModel):
@@ -110,20 +112,59 @@ def sanitize_paths(raw: Optional[Dict[str, str]]) -> Dict[str, str]:
     return merged
 
 
-def read_config() -> Dict[str, str]:
+def sanitize_column_mappings(raw: Optional[List[Dict[str, Any]]]) -> List[Dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    clean: List[Dict[str, str]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        target_key = str(item.get("targetKey", "")).strip()
+        col_name = str(item.get("columnName", "")).strip()
+        expr = str(item.get("expression", ""))
+        item_id = str(item.get("id", "")).strip() or f"{target_key}_{col_name}_{idx}"
+        if target_key in DEFAULT_PATHS and col_name:
+            clean.append({
+                "id": item_id,
+                "targetKey": target_key,
+                "columnName": col_name,
+                "expression": expr,
+            })
+    return clean
+
+
+def read_full_config() -> Dict[str, Any]:
+    global CACHED_COLUMN_MAPPINGS
     if CONFIG_PATH.exists():
         try:
             with CONFIG_PATH.open("r", encoding="utf-8") as f:
-                return sanitize_paths(json.load(f))
+                data = json.load(f)
+            if isinstance(data, dict) and "paths" in data:
+                paths = sanitize_paths(data.get("paths"))
+                mappings = sanitize_column_mappings(data.get("columnMappings"))
+                CACHED_COLUMN_MAPPINGS = mappings
+                return {"paths": paths, "columnMappings": mappings}
+            if isinstance(data, dict):
+                return {"paths": sanitize_paths(data), "columnMappings": CACHED_COLUMN_MAPPINGS}
         except Exception:
             pass
-    write_config(DEFAULT_PATHS)
-    return dict(DEFAULT_PATHS)
+    write_full_config(DEFAULT_PATHS, CACHED_COLUMN_MAPPINGS)
+    return {"paths": dict(DEFAULT_PATHS), "columnMappings": CACHED_COLUMN_MAPPINGS}
+
+
+def read_config() -> Dict[str, str]:
+    return read_full_config()["paths"]
+
+
+def write_full_config(paths: Dict[str, str], mappings: List[Dict[str, str]]) -> None:
+    global CACHED_COLUMN_MAPPINGS
+    CACHED_COLUMN_MAPPINGS = mappings
+    with CONFIG_PATH.open("w", encoding="utf-8") as f:
+        json.dump({"paths": paths, "columnMappings": mappings}, f, indent=2)
 
 
 def write_config(paths: Dict[str, str]) -> None:
-    with CONFIG_PATH.open("w", encoding="utf-8") as f:
-        json.dump(paths, f, indent=2)
+    write_full_config(paths, CACHED_COLUMN_MAPPINGS)
 
 
 def load_source(key: str, target_path: str) -> Dict[str, Any]:
@@ -253,14 +294,20 @@ def health():
 
 @app.get("/api/config")
 def get_config():
-    return {"paths": read_config()}
+    return read_full_config()
 
 
 @app.post("/api/config")
 def save_config(payload: PathPayload):
-    paths = sanitize_paths(payload.paths)
-    write_config(paths)
-    return {"paths": paths}
+    existing = read_full_config()
+    paths = sanitize_paths(payload.paths if payload.paths is not None else existing["paths"])
+    mappings = (
+        sanitize_column_mappings(payload.columnMappings)
+        if payload.columnMappings is not None
+        else existing["columnMappings"]
+    )
+    write_full_config(paths, mappings)
+    return {"paths": paths, "columnMappings": mappings}
 
 
 def build_load_data_payload(paths: Dict[str, str], total_duration_ms: int) -> Dict[str, Any]:
@@ -408,10 +455,14 @@ def get_preview(
     page: int = Query(1, ge=1),
     pageSize: int = Query(50, ge=10, le=200),
 ):
+    if not CACHED_COLUMN_MAPPINGS:
+        read_full_config()
+
     seg_keys = [k for k, s in SEGMENT_MAP.items() if s == segment]
     active_keys = seg_keys if sourceKey == "all" else [k for k in seg_keys if k == sourceKey]
 
     frames = []
+    mapped_cols: List[str] = []
     include_source = sourceKey == "all" and len(active_keys) > 1
     for k in active_keys:
         df = CACHED_DFS.get(k)
@@ -419,6 +470,24 @@ def get_preview(
             chunk = df.copy()
             if include_source:
                 chunk.insert(0, "_source_file", k)
+            for rule in CACHED_COLUMN_MAPPINGS:
+                if rule["targetKey"] == k:
+                    col_name = rule["columnName"]
+                    expr = rule["expression"]
+                    if col_name not in mapped_cols:
+                        mapped_cols.append(col_name)
+                    if "{" in expr:
+                        def eval_row(r: pd.Series, e: str = expr, sk: str = k, sg: str = segment) -> str:
+                            return re.sub(
+                                r"\{([^}]+)\}",
+                                lambda m: sk if m.group(1).strip() in ("_source_file", "_file_key")
+                                else sg if m.group(1).strip() == "_segment"
+                                else str(r.get(m.group(1).strip(), "")),
+                                e,
+                            )
+                        chunk[col_name] = chunk.apply(eval_row, axis=1)
+                    else:
+                        chunk[col_name] = expr
             frames.append(chunk)
 
     if not frames:
@@ -433,6 +502,7 @@ def get_preview(
             "filteredRows": 0,
             "totalPages": 1,
             "columns": [],
+            "mappedColumns": [],
             "rows": [],
         }
 
@@ -464,5 +534,6 @@ def get_preview(
         "filteredRows": filtered_rows,
         "totalPages": total_pages,
         "columns": [str(c) for c in combined.columns],
+        "mappedColumns": mapped_cols,
         "rows": paged.to_dict(orient="records"),
     }

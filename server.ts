@@ -7,6 +7,7 @@ import * as XLSX from 'xlsx';
 import { createServer as createViteServer } from 'vite';
 import { DEFAULT_PATHS, PATH_DEFINITIONS } from './src/lib/defaultPaths.ts';
 import type {
+  ColumnMappingRule,
   DashboardSummary,
   FileLoadResult,
   LoadDataResponse,
@@ -29,6 +30,7 @@ interface CachedSourceDataset {
 
 let cachedDatasets: Partial<Record<PathKey, CachedSourceDataset>> = {};
 let lastFileResults: Partial<Record<PathKey, FileLoadResult>> = {};
+let cachedColumnMappings: ColumnMappingRule[] = [];
 const uploadedFileOverrides: Partial<
   Record<PathKey, { buffer: Buffer; fileName: string; pathAtUpload: string }>
 > = {};
@@ -47,23 +49,92 @@ function sanitizePaths(input: unknown): PathMap {
   return merged;
 }
 
-async function readConfigFile(): Promise<PathMap> {
+const VALID_PATH_KEYS = new Set<string>(PATH_DEFINITIONS.map((d) => d.key));
+
+function sanitizeColumnMappings(input: unknown): ColumnMappingRule[] {
+  if (!Array.isArray(input)) return [];
+  const clean: ColumnMappingRule[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const targetKey = typeof rec.targetKey === 'string' ? rec.targetKey.trim() : '';
+    const columnName = typeof rec.columnName === 'string' ? rec.columnName.trim() : '';
+    const expression = typeof rec.expression === 'string' ? rec.expression : '';
+    const id =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim()
+        : `${targetKey}_${columnName}_${clean.length}`;
+    if (VALID_PATH_KEYS.has(targetKey) && columnName) {
+      clean.push({
+        id,
+        targetKey: targetKey as PathKey,
+        columnName,
+        expression,
+      });
+    }
+  }
+  return clean;
+}
+
+async function readFullConfig(): Promise<{
+  paths: PathMap;
+  columnMappings: ColumnMappingRule[];
+}> {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const raw = await fs.promises.readFile(CONFIG_FILE, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return sanitizePaths(parsed);
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
+        const paths = sanitizePaths(parsed.paths);
+        const columnMappings = sanitizeColumnMappings(parsed.columnMappings);
+        cachedColumnMappings = columnMappings;
+        return { paths, columnMappings };
+      }
+      const paths = sanitizePaths(parsed);
+      return { paths, columnMappings: cachedColumnMappings };
     }
   } catch {
     // Fallback to defaults if config.json is unreadable or malformed
   }
-  const defaults = { ...DEFAULT_PATHS };
-  await writeConfigFile(defaults);
+  const defaults = { paths: { ...DEFAULT_PATHS }, columnMappings: [] as ColumnMappingRule[] };
+  await writeFullConfig(defaults.paths, defaults.columnMappings);
   return defaults;
 }
 
+async function readConfigFile(): Promise<PathMap> {
+  const cfg = await readFullConfig();
+  return cfg.paths;
+}
+
+async function writeFullConfig(
+  paths: PathMap,
+  columnMappings: ColumnMappingRule[]
+): Promise<void> {
+  cachedColumnMappings = columnMappings;
+  await fs.promises.writeFile(
+    CONFIG_FILE,
+    JSON.stringify({ paths, columnMappings }, null, 2),
+    'utf-8'
+  );
+}
+
 async function writeConfigFile(paths: PathMap): Promise<void> {
-  await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(paths, null, 2), 'utf-8');
+  await writeFullConfig(paths, cachedColumnMappings);
+}
+
+function evaluateColumnExpression(
+  expression: string,
+  row: Record<string, string>,
+  sourceKey: PathKey,
+  segment: SegmentId
+): string {
+  if (!expression.includes('{')) return expression;
+  return expression.replace(/\{([^}]+)\}/g, (_match, token: string) => {
+    const key = token.trim();
+    if (key === '_source_file' || key === '_file_key') return sourceKey;
+    if (key === '_segment') return segment;
+    return row[key] ?? '';
+  });
 }
 
 function detectDelimiter(sampleText: string): string {
@@ -530,15 +601,20 @@ async function startServer() {
   });
 
   app.get('/api/config', async (_req, res) => {
-    const paths = await readConfigFile();
-    res.json({ paths });
+    const cfg = await readFullConfig();
+    res.json(cfg);
   });
 
   app.post('/api/config', async (req, res) => {
-    const incoming = req.body?.paths ?? req.body;
-    const sanitized = sanitizePaths(incoming);
-    await writeConfigFile(sanitized);
-    res.json({ paths: sanitized });
+    const existing = await readFullConfig();
+    const incomingPaths = req.body?.paths ?? (req.body?.columnMappings ? existing.paths : req.body);
+    const sanitizedPaths = sanitizePaths(incomingPaths);
+    const sanitizedMappings =
+      'columnMappings' in (req.body || {})
+        ? sanitizeColumnMappings(req.body.columnMappings)
+        : existing.columnMappings;
+    await writeFullConfig(sanitizedPaths, sanitizedMappings);
+    res.json({ paths: sanitizedPaths, columnMappings: sanitizedMappings });
   });
 
   const pendingChunks = new Map<string, { chunks: Buffer[]; totalChunks: number; createdAt: number }>();
@@ -785,7 +861,7 @@ async function startServer() {
     res.json(payload);
   });
 
-  app.get('/api/preview', (req, res) => {
+  app.get('/api/preview', async (req, res) => {
     const segment = (req.query.segment as SegmentId) || 'retention_raw';
     const sourceKey = (req.query.sourceKey as string) || 'all';
     const callStatus = (req.query.callStatus as 'all' | 'Dialed' | 'Answered') || 'all';
@@ -793,11 +869,16 @@ async function startServer() {
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize) || 50));
 
+    if (cachedColumnMappings.length === 0) {
+      await readFullConfig();
+    }
+
     const segmentDefs = PATH_DEFINITIONS.filter((d) => d.segment === segment);
     const activeDefs =
       sourceKey === 'all' ? segmentDefs : segmentDefs.filter((d) => d.key === sourceKey);
 
     const colSet = new Set<string>();
+    const mappedColSet = new Set<string>();
     const includeSourceColumn = sourceKey === 'all' && activeDefs.length > 1;
     if (includeSourceColumn) {
       colSet.add('_source_file');
@@ -811,14 +892,28 @@ async function startServer() {
       for (const col of ds.columns) {
         colSet.add(col);
       }
-      if (includeSourceColumn) {
-        for (const row of ds.rows) {
-          combinedRows.push({ _source_file: def.key, ...row });
+      const rulesForSource = cachedColumnMappings.filter((r) => r.targetKey === def.key);
+      for (const rule of rulesForSource) {
+        colSet.add(rule.columnName);
+        mappedColSet.add(rule.columnName);
+      }
+
+      for (const row of ds.rows) {
+        let enriched: Record<string, string> = includeSourceColumn
+          ? { _source_file: def.key, ...row }
+          : row;
+        if (rulesForSource.length > 0) {
+          enriched = { ...enriched };
+          for (const rule of rulesForSource) {
+            enriched[rule.columnName] = evaluateColumnExpression(
+              rule.expression,
+              enriched,
+              def.key,
+              def.segment
+            );
+          }
         }
-      } else {
-        for (const row of ds.rows) {
-          combinedRows.push(row);
-        }
+        combinedRows.push(enriched);
       }
     }
 
@@ -851,6 +946,7 @@ async function startServer() {
       filteredRows,
       totalPages,
       columns: Array.from(colSet),
+      mappedColumns: Array.from(mappedColSet),
       rows: pagedRows,
     };
 

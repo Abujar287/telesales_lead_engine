@@ -185,6 +185,7 @@ export const DEFAULT_PATHS: PathMap = PATH_DEFINITIONS.reduce((acc, def) => {
 export const ALL_PATH_KEYS: PathKey[] = PATH_DEFINITIONS.map((d) => d.key);
 
 export const LOCAL_STORAGE_PATHS_KEY = 'telesales_lead_engine_paths_v1';
+export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mappings_v1';
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
 
 export const DEFAULT_RECENT_FOLDERS: string[] = [

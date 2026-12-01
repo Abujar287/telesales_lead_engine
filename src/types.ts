@@ -5,8 +5,6 @@ export type SegmentId =
   | 'previous_month'
   | 'acquisition_excludes';
 
-export type TabId = 'overview' | SegmentId;
-
 export type FileTypeTag = 'XLSX' | 'CSV' | 'GOOGLE SHEET - AUTO';
 
 export type PathKey =
@@ -29,6 +27,13 @@ export type PathKey =
 
 export type PathMap = Record<PathKey, string>;
 
+export interface ColumnMappingRule {
+  id: string;
+  targetKey: PathKey;
+  columnName: string;
+  expression: string;
+}
+
 export interface PathFieldDefinition {
   key: PathKey;
   segment: SegmentId;
@@ -46,8 +51,6 @@ export interface SegmentDefinition {
   tabLabel: string;
   description: string;
 }
-
-export type MatchFilter = 'all' | 'matched' | 'unmatched' | 'auto';
 
 export interface StagedMatchInfo {
   key: PathKey;
@@ -113,6 +116,7 @@ export interface PaginatedPreviewResponse {
   filteredRows: number;
   totalPages: number;
   columns: string[];
+  mappedColumns?: string[];
   rows: Array<Record<string, string>>;
 }
 
@@ -121,10 +125,20 @@ export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error';
 export interface ProcessingQueueItem {
   key: PathKey;
   fileName: string;
+  fileTypeLabel: string;
   sizeLabel: string;
   ruleBadge?: string;
   status: QueueItemStatus;
   progressPct: number;
+  completedSteps: number;
+  totalSteps: number;
   rowCount?: number;
+  durationMs?: number;
   error?: string;
+}
+
+export interface PreviewTarget {
+  title: string;
+  segment: SegmentId;
+  sourceKey: string; // 'all' or specific PathKey
 }
