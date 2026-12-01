@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilePreviewModal } from './components/FilePreviewModal';
+import { Page2DndLists } from './components/Page2DndLists';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
 import { SegmentSummaryGrid } from './components/SegmentSummaryGrid';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
@@ -13,6 +14,8 @@ import {
   PATH_DEFINITIONS,
 } from './lib/defaultPaths';
 import type {
+  AppPage,
+  CallDetailsFilterConfig,
   ColumnMappingRule,
   LoadDataResponse,
   PathKey,
@@ -21,6 +24,37 @@ import type {
   ProcessingQueueItem,
   StagedMatchInfo,
 } from './types';
+
+function getTodayIsoLocal(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function subtractDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d) - days * 86400000);
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function createDefaultCallFilters(): CallDetailsFilterConfig {
+  const today = getTodayIsoLocal();
+  return {
+    acquisition: {
+      dial: { days: 14, startDate: subtractDaysIso(today, 14), endDate: today },
+      answer: { days: 30, startDate: subtractDaysIso(today, 30), endDate: today },
+    },
+    retention: {
+      dial: { days: 7, startDate: subtractDaysIso(today, 7), endDate: today },
+      answer: { days: 45, startDate: subtractDaysIso(today, 45), endDate: today },
+    },
+  };
+}
 
 const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB chunks stay safely under Cloud Run's 32 MB body cap
 
@@ -161,7 +195,14 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const timerRef = useRef<number | null>(null);
 
-  // Results, preview modal, drawer
+  // Page & Results, preview modal, drawer
+  const [activePage, setActivePage] = useState<AppPage>('loader');
+  const [callDetailsFilters, setCallDetailsFilters] = useState<CallDetailsFilterConfig>(() =>
+    createDefaultCallFilters()
+  );
+  const [shuffleLeadLists, setShuffleLeadLists] = useState<boolean>(false);
+  const [dataVersion, setDataVersion] = useState<number>(0);
+
   const [loadResult, setLoadResult] = useState<LoadDataResponse | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [mappingVersion, setMappingVersion] = useState<number>(0);
@@ -511,6 +552,7 @@ export default function App() {
       }
 
       setIsCompletedForSelection(true);
+      setDataVersion((v) => v + 1);
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Sequential processing failed');
     } finally {
@@ -531,8 +573,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* 1. Top Controls & Smart Process Button State */}
+      {/* Top Controls & Page Switcher */}
       <TopControlBar
+        activePage={activePage}
+        onChangePage={setActivePage}
         selectedFolderName={selectedFolderName}
         matchedLocalCount={matchedLocalCount}
         totalLocalCount={totalLocalCount}
@@ -554,45 +598,57 @@ export default function App() {
           </div>
         )}
 
-        {/* 2. Main Sequential Processing Table (One File at a Time) */}
-        <SequentialProcessTable
-          items={queueItems}
-          columnMappings={columnMappings}
-          isProcessing={isProcessing}
-          isCompletedForSelection={isCompletedForSelection}
-          elapsedMs={elapsedMs}
-          onPreviewFile={(key, fileName) => {
-            const def = PATH_DEFINITIONS.find((d) => d.key === key);
-            if (def) {
-              setPreviewTarget({
-                title: fileName,
-                segment: def.segment,
-                sourceKey: key,
-              });
-            }
-          }}
-        />
+        {activePage === 'loader' ? (
+          <>
+            {/* Main Sequential Processing Table (One File at a Time) */}
+            <SequentialProcessTable
+              items={queueItems}
+              columnMappings={columnMappings}
+              isProcessing={isProcessing}
+              isCompletedForSelection={isCompletedForSelection}
+              elapsedMs={elapsedMs}
+              onPreviewFile={(key, fileName) => {
+                const def = PATH_DEFINITIONS.find((d) => d.key === key);
+                if (def) {
+                  setPreviewTarget({
+                    title: fileName,
+                    segment: def.segment,
+                    sourceKey: key,
+                  });
+                }
+              }}
+            />
 
-        {/* 3. Segment-Wise File Preview & Count Section */}
-        <SegmentSummaryGrid
-          stagedMatches={stagedMatches}
-          loadResult={loadResult}
-          columnMappings={columnMappings}
-          onPreviewSegment={(segment, title) =>
-            setPreviewTarget({
-              title,
-              segment,
-              sourceKey: 'all',
-            })
-          }
-          onPreviewFile={(segment, key, title) =>
-            setPreviewTarget({
-              title,
-              segment,
-              sourceKey: key,
-            })
-          }
-        />
+            {/* Segment-Wise File Preview & Count Section */}
+            <SegmentSummaryGrid
+              stagedMatches={stagedMatches}
+              loadResult={loadResult}
+              columnMappings={columnMappings}
+              onPreviewSegment={(segment, title) =>
+                setPreviewTarget({
+                  title,
+                  segment,
+                  sourceKey: 'all',
+                })
+              }
+              onPreviewFile={(segment, key, title) =>
+                setPreviewTarget({
+                  title,
+                  segment,
+                  sourceKey: key,
+                })
+              }
+            />
+          </>
+        ) : (
+          <Page2DndLists
+            filters={callDetailsFilters}
+            onChangeFilters={setCallDetailsFilters}
+            shuffleLeadLists={shuffleLeadLists}
+            onToggleShuffle={() => setShuffleLeadLists((s) => !s)}
+            dataVersion={dataVersion}
+          />
+        )}
       </main>
 
       {/* Individual File / Segment Preview Modal (always shows mapped new columns) */}

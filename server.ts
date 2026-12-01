@@ -7,10 +7,15 @@ import * as XLSX from 'xlsx';
 import { createServer as createViteServer } from 'vite';
 import { DEFAULT_PATHS, PATH_DEFINITIONS } from './src/lib/defaultPaths.ts';
 import type {
+  CallDetailsFilterConfig,
   ColumnMappingRule,
   DashboardSummary,
   FileLoadResult,
   LoadDataResponse,
+  MsisdnListId,
+  MsisdnListSummary,
+  MsisdnListsResponse,
+  MsisdnPreviewResponse,
   PaginatedPreviewResponse,
   PathFieldDefinition,
   PathKey,
@@ -500,6 +505,403 @@ function computeUniqueSystemExcludeNumbers(datasets: CachedSourceDataset[]): num
   return uniqueNumbers.size;
 }
 
+const DATE_COL_EXACT = /^(call_date|called_date|date|created_at|call_time|timestamp|call_dt|dt|dial_date|answer_date|last_call_date|activity_date)$/i;
+const DATE_COL_FUZZY = /(date|time|dt|created|called|dialed|answer)/i;
+const MONTH_ABBR: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+function toIsoDateParts(year: number, month: number, day: number): string | null {
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const mm = String(month).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  return `${year}-${mm}-${dd}`;
+}
+
+function parseCellDateToIso(rawVal: string): string | null {
+  const s = (rawVal || '').trim();
+  if (!s) return null;
+
+  // 1. ISO YYYY-MM-DD or YYYY/MM/DD (optionally followed by time)
+  const isoMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/.exec(s);
+  if (isoMatch) {
+    return toIsoDateParts(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  // 2. Excel serial date number (approx 2000-2099)
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 36526 && serial <= 73050) {
+      const utcMs = Date.UTC(1899, 11, 30) + serial * 86400000;
+      const d = new Date(utcMs);
+      return toIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+  }
+
+  // 3. DD-MMM-YYYY or DD-MMM-YY (e.g. 25-Nov-2026 or 25-Nov-26)
+  const monMatch = /^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/](\d{2,4})(?:\s.*)?$/.exec(s);
+  if (monMatch) {
+    const day = Number(monMatch[1]);
+    const monKey = monMatch[2].slice(0, 3).toLowerCase();
+    const month = MONTH_ABBR[monKey];
+    let year = Number(monMatch[3]);
+    if (year < 100) year += 2000;
+    if (month) return toIsoDateParts(year, month, day);
+  }
+
+  // 4. Slash/dash numeric dates: M/D/YY, MM/DD/YYYY, DD/MM/YYYY
+  const slashMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s.*)?$/.exec(s);
+  if (slashMatch) {
+    const a = Number(slashMatch[1]);
+    const b = Number(slashMatch[2]);
+    let year = Number(slashMatch[3]);
+    if (year < 100) year += 2000;
+    // If first number > 12 -> DD/MM; if second > 12 -> MM/DD; otherwise SheetJS US default MM/DD
+    if (a > 12) {
+      return toIsoDateParts(year, b, a);
+    }
+    return toIsoDateParts(year, a, b);
+  }
+
+  // 5. Fallback Date.parse
+  const ts = Date.parse(s);
+  if (!Number.isNaN(ts)) {
+    const d = new Date(ts);
+    return toIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+  return null;
+}
+
+function detectPhoneColumn(ds: CachedSourceDataset): string | null {
+  if (ds.columns.length === 0) return null;
+  let targetCol =
+    ds.columns.find((c) => PHONE_COLUMN_PATTERN.test(c.trim())) ||
+    ds.columns.find((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
+
+  if (!targetCol) {
+    let bestScore = -1;
+    const sample = ds.rows.slice(0, 30);
+    for (const col of ds.columns) {
+      let hits = 0;
+      for (const row of sample) {
+        const digits = (row[col] || '').replace(/\.0+$/, '').replace(/\D/g, '');
+        if (digits.length >= 10 && digits.length <= 15) hits++;
+      }
+      if (hits > bestScore) {
+        bestScore = hits;
+        targetCol = col;
+      }
+    }
+    if (bestScore <= 0) {
+      targetCol = ds.columns[0];
+    }
+  }
+  return targetCol ?? ds.columns[0] ?? null;
+}
+
+function detectDateColumn(ds: CachedSourceDataset): string | null {
+  if (ds.columns.length === 0) return null;
+  const exact = ds.columns.find((c) => DATE_COL_EXACT.test(c.trim()));
+  if (exact) return exact;
+  const fuzzy = ds.columns.find((c) => DATE_COL_FUZZY.test(c.trim()));
+  if (fuzzy) return fuzzy;
+
+  const sample = ds.rows.slice(0, 30);
+  let bestCol: string | null = null;
+  let bestHits = 0;
+  for (const col of ds.columns) {
+    if (PHONE_COLUMN_PATTERN.test(col.trim())) continue;
+    let hits = 0;
+    for (const row of sample) {
+      if (parseCellDateToIso(row[col] || '')) hits++;
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestCol = col;
+    }
+  }
+  return bestHits > 0 ? bestCol : null;
+}
+
+function normalizeMsisdn11(rawVal: string): string {
+  const cleaned = (rawVal || '').trim().replace(/\.0+$/, '');
+  if (!cleaned) return '';
+  const digits = cleaned.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('008801') && digits.length === 15) {
+    return '0' + digits.slice(5);
+  }
+  if (digits.startsWith('8801') && digits.length === 13) {
+    return '0' + digits.slice(3);
+  }
+  if (digits.length === 10 && digits.startsWith('1')) {
+    return '0' + digits;
+  }
+  if (digits.length === 11 && digits.startsWith('01')) {
+    return digits;
+  }
+  if (digits.length > 11 && digits.slice(-11).startsWith('01')) {
+    return digits.slice(-11);
+  }
+  if (digits.length === 11) {
+    return digits;
+  }
+  return '';
+}
+
+function extractUniqueMsisdns(ds: CachedSourceDataset | undefined): string[] {
+  if (!ds || ds.rows.length === 0) return [];
+  const phoneCol = detectPhoneColumn(ds);
+  if (!phoneCol) return [];
+  const seen = new Set<string>();
+  for (const row of ds.rows) {
+    const normalized = normalizeMsisdn11(row[phoneCol] || '');
+    if (normalized) {
+      seen.add(normalized);
+    }
+  }
+  return Array.from(seen);
+}
+
+function shuffleArray<T>(input: T[]): T[] {
+  const copy = [...input];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
+let cachedShuffledLists: Partial<Record<MsisdnListId, string[]>> = {};
+
+const DND_EXCLUDE_SPECS: Array<{
+  id: MsisdnListId;
+  sourceKey: PathKey;
+  sourceLabel: string;
+}> = [
+  { id: 'recent_ordered_customer_msisdn', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
+  { id: 'metabase_dnd_msisdn', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
+  { id: 'kam_tagged_msisdn', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
+  { id: 'manual_exclude_xlsx_msisdn', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
+  { id: 'manual_exclude_gsheet_msisdn', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
+  { id: 'partner_ordered_msisdn', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
+  { id: 'out_of_area_msisdn', sourceKey: 'out_of_area', sourceLabel: 'Out Of Area & S Manager Customer.xlsx' },
+];
+
+const LEAD_SOURCE_SPECS: Array<{
+  id: MsisdnListId;
+  sourceKey: PathKey;
+  sourceLabel: string;
+}> = [
+  { id: 'main_cohort_msisdn', sourceKey: 'main_cohort', sourceLabel: 'Main Cohort.xlsx' },
+  { id: 'new_reg_msisdn', sourceKey: 'new_reg', sourceLabel: 'new_reg.xlsx' },
+  { id: 'internal_cold_msisdn', sourceKey: 'internal_cold_raw', sourceLabel: 'Internal Cold Call Raw.xlsx' },
+  { id: 'external_cold_msisdn', sourceKey: 'external_cold_main_raw', sourceLabel: 'All City Cold.csv' },
+  { id: 'plus_45_msisdn', sourceKey: 'plus_45', sourceLabel: 'plus_45.csv' },
+  { id: 'ib_call_msisdn', sourceKey: 'ib_call', sourceLabel: 'ib_called_non_ordered_lead.csv' },
+  { id: 'info_call_msisdn', sourceKey: 'info_call', sourceLabel: 'info_calls.xlsx' },
+];
+
+function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnListsResponse {
+  const nextLists: Partial<Record<MsisdnListId, string[]>> = {};
+  const dndLists: MsisdnListSummary[] = [];
+
+  for (const spec of DND_EXCLUDE_SPECS) {
+    const ds = cachedDatasets[spec.sourceKey];
+    const list = extractUniqueMsisdns(ds);
+    nextLists[spec.id] = list;
+    dndLists.push({
+      id: spec.id,
+      group: 'dnd_exclude',
+      sourceKey: spec.sourceKey,
+      sourceLabel: spec.sourceLabel,
+      sourceBadge: 'Exclude File',
+      uniqueCount: list.length,
+      rawRowCount: ds?.rows.length ?? 0,
+      isLoaded: Boolean(ds),
+    });
+  }
+
+  const prevDs = cachedDatasets.previous_month;
+  const phoneCol = prevDs ? detectPhoneColumn(prevDs) : null;
+  const dateCol = prevDs ? detectDateColumn(prevDs) : null;
+
+  const acqDialSet = new Set<string>();
+  const acqAnsSet = new Set<string>();
+  const retDialSet = new Set<string>();
+  const retAnsSet = new Set<string>();
+
+  let dialRawCount = 0;
+  let ansRawCount = 0;
+
+  if (prevDs && phoneCol) {
+    for (const row of prevDs.rows) {
+      const msisdn = normalizeMsisdn11(row[phoneCol] || '');
+      if (!msisdn) continue;
+      const status = (row.call_status || '').trim();
+      const rowDateIso = dateCol ? parseCellDateToIso(row[dateCol] || '') : null;
+
+      if (status === 'Dialed') {
+        dialRawCount++;
+        const inAcq =
+          !dateCol ||
+          !rowDateIso ||
+          (rowDateIso >= filters.acquisition.dial.startDate &&
+            rowDateIso <= filters.acquisition.dial.endDate);
+        if (inAcq && (!dateCol || rowDateIso)) {
+          acqDialSet.add(msisdn);
+        }
+
+        const inRet =
+          !dateCol ||
+          !rowDateIso ||
+          (rowDateIso >= filters.retention.dial.startDate &&
+            rowDateIso <= filters.retention.dial.endDate);
+        if (inRet && (!dateCol || rowDateIso)) {
+          retDialSet.add(msisdn);
+        }
+      } else if (status === 'Answered') {
+        ansRawCount++;
+        const inAcq =
+          !dateCol ||
+          !rowDateIso ||
+          (rowDateIso >= filters.acquisition.answer.startDate &&
+            rowDateIso <= filters.acquisition.answer.endDate);
+        if (inAcq && (!dateCol || rowDateIso)) {
+          acqAnsSet.add(msisdn);
+        }
+
+        const inRet =
+          !dateCol ||
+          !rowDateIso ||
+          (rowDateIso >= filters.retention.answer.startDate &&
+            rowDateIso <= filters.retention.answer.endDate);
+        if (inRet && (!dateCol || rowDateIso)) {
+          retAnsSet.add(msisdn);
+        }
+      }
+    }
+  }
+
+  nextLists.acquisition_dial_dnd = Array.from(acqDialSet);
+  nextLists.acquisition_ans_dnd = Array.from(acqAnsSet);
+  nextLists.retention_dial_dnd = Array.from(retDialSet);
+  nextLists.retention_ans_dnd = Array.from(retAnsSet);
+
+  const callSpecs: Array<{
+    id: MsisdnListId;
+    label: string;
+    detail: string;
+    rawCount: number;
+  }> = [
+    {
+      id: 'acquisition_dial_dnd',
+      label: 'Sheet1 (Dial) · Acquisition',
+      detail: `${filters.acquisition.dial.days}d (${filters.acquisition.dial.startDate} to ${filters.acquisition.dial.endDate})`,
+      rawCount: dialRawCount,
+    },
+    {
+      id: 'acquisition_ans_dnd',
+      label: 'Sheet2 (Answer) · Acquisition',
+      detail: `${filters.acquisition.answer.days}d (${filters.acquisition.answer.startDate} to ${filters.acquisition.answer.endDate})`,
+      rawCount: ansRawCount,
+    },
+    {
+      id: 'retention_dial_dnd',
+      label: 'Sheet1 (Dial) · Retention',
+      detail: `${filters.retention.dial.days}d (${filters.retention.dial.startDate} to ${filters.retention.dial.endDate})`,
+      rawCount: dialRawCount,
+    },
+    {
+      id: 'retention_ans_dnd',
+      label: 'Sheet2 (Answer) · Retention',
+      detail: `${filters.retention.answer.days}d (${filters.retention.answer.startDate} to ${filters.retention.answer.endDate})`,
+      rawCount: ansRawCount,
+    },
+  ];
+
+  for (const cs of callSpecs) {
+    const arr = nextLists[cs.id] ?? [];
+    dndLists.push({
+      id: cs.id,
+      group: 'dnd_call',
+      sourceKey: 'previous_month',
+      sourceLabel: cs.label,
+      sourceBadge: 'Call Filter',
+      uniqueCount: arr.length,
+      rawRowCount: cs.rawCount,
+      isLoaded: Boolean(prevDs),
+      ruleDetail: cs.detail,
+    });
+  }
+
+  const leadLists: MsisdnListSummary[] = [];
+  const combinedPoolSet = new Set<string>();
+  let totalRawLeadRows = 0;
+
+  for (const spec of LEAD_SOURCE_SPECS) {
+    const ds = cachedDatasets[spec.sourceKey];
+    const list = extractUniqueMsisdns(ds);
+    nextLists[spec.id] = list;
+    for (const num of list) {
+      combinedPoolSet.add(num);
+    }
+    const rawCount = ds?.rows.length ?? 0;
+    totalRawLeadRows += rawCount;
+    leadLists.push({
+      id: spec.id,
+      group: 'lead_source',
+      sourceKey: spec.sourceKey,
+      sourceLabel: spec.sourceLabel,
+      sourceBadge: 'Lead Source',
+      uniqueCount: list.length,
+      rawRowCount: rawCount,
+      isLoaded: Boolean(ds),
+    });
+  }
+
+  const combinedArr = Array.from(combinedPoolSet);
+  nextLists.combined_lead_pool = combinedArr;
+
+  cachedMsisdnLists = nextLists;
+  cachedShuffledLists = {};
+
+  return {
+    dndLists,
+    leadLists,
+    combinedLeadPool: {
+      id: 'combined_lead_pool',
+      group: 'lead_pool',
+      sourceLabel: 'Combined Lead Pool (All 7 Sources)',
+      sourceBadge: 'Combined Pool',
+      uniqueCount: combinedArr.length,
+      rawRowCount: totalRawLeadRows,
+      isLoaded: leadLists.some((l) => l.isLoaded),
+    },
+    callDetailsStats: {
+      loaded: Boolean(prevDs),
+      totalRows: prevDs?.rows.length ?? 0,
+      detectedDateColumn: dateCol,
+      detectedPhoneColumn: phoneCol,
+    },
+    computedAt: new Date().toISOString(),
+  };
+}
+
 function buildLoadDataPayload(
   paths: PathMap,
   totalDurationMs: number
@@ -630,6 +1032,8 @@ async function startServer() {
 
     cachedDatasets = {};
     lastFileResults = {};
+    cachedMsisdnLists = {};
+    cachedShuffledLists = {};
     pendingChunks.clear();
     for (const def of PATH_DEFINITIONS) {
       if (!selectedSet.has(def.key)) {
@@ -951,6 +1355,94 @@ async function startServer() {
     };
 
     res.json(response);
+  });
+
+  app.post('/api/msisdn-lists', (req, res) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultRule = (days: number) => ({
+      days,
+      endDate: today,
+      startDate: today,
+    });
+    const incoming = (req.body?.filters ?? req.body ?? {}) as Partial<CallDetailsFilterConfig>;
+    const filters: CallDetailsFilterConfig = {
+      acquisition: {
+        dial: incoming.acquisition?.dial ?? defaultRule(14),
+        answer: incoming.acquisition?.answer ?? defaultRule(30),
+      },
+      retention: {
+        dial: incoming.retention?.dial ?? defaultRule(7),
+        answer: incoming.retention?.answer ?? defaultRule(45),
+      },
+    };
+    const payload = computeMsisdnListsPayload(filters);
+    res.json(payload);
+  });
+
+  app.get('/api/msisdn-list/preview', (req, res) => {
+    const listId = (req.query.listId as MsisdnListId) || 'main_cohort_msisdn';
+    const search = ((req.query.search as string) || '').trim();
+    const shuffled = req.query.shuffled === 'true';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize) || 50));
+
+    let sourceArr = cachedMsisdnLists[listId] ?? [];
+    if (shuffled && sourceArr.length > 0) {
+      if (!cachedShuffledLists[listId]) {
+        cachedShuffledLists[listId] = shuffleArray(sourceArr);
+      }
+      sourceArr = cachedShuffledLists[listId] ?? sourceArr;
+    }
+
+    const totalCount = sourceArr.length;
+    const filtered = search
+      ? sourceArr.filter((num) => num.includes(search))
+      : sourceArr;
+    const filteredCount = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(filteredCount / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const startIdx = (safePage - 1) * pageSize;
+
+    const response: MsisdnPreviewResponse = {
+      listId,
+      page: safePage,
+      pageSize,
+      totalCount,
+      filteredCount,
+      totalPages,
+      shuffled,
+      items: filtered.slice(startIdx, startIdx + pageSize),
+    };
+    res.json(response);
+  });
+
+  app.get('/api/msisdn-list/export', (req, res) => {
+    const listId = (req.query.listId as MsisdnListId) || 'main_cohort_msisdn';
+    const shuffled = req.query.shuffled === 'true';
+    const reshuffle = req.query.reshuffle === 'true';
+    const format = ((req.query.format as string) || 'json').toLowerCase();
+
+    let sourceArr = cachedMsisdnLists[listId] ?? [];
+    if (shuffled && sourceArr.length > 0) {
+      if (reshuffle || !cachedShuffledLists[listId]) {
+        cachedShuffledLists[listId] = shuffleArray(sourceArr);
+      }
+      sourceArr = cachedShuffledLists[listId] ?? sourceArr;
+    }
+
+    if (format === 'txt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${listId}.txt"`);
+      res.send(sourceArr.join('\n'));
+      return;
+    }
+    if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${listId}.csv"`);
+      res.send(['MSISDN', ...sourceArr].join('\n'));
+      return;
+    }
+    res.json({ listId, count: sourceArr.length, msisdns: sourceArr });
   });
 
   const distDir = path.resolve(process.cwd(), 'dist');

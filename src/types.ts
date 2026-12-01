@@ -142,3 +142,88 @@ export interface PreviewTarget {
   segment: SegmentId;
   sourceKey: string; // 'all' or specific PathKey
 }
+
+export type AppPage = 'loader' | 'dnd_lists';
+
+export interface DateRangeRule {
+  days: number;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+}
+
+export interface CallDetailsFilterConfig {
+  acquisition: {
+    dial: DateRangeRule; // Default 14 days (Sheet1)
+    answer: DateRangeRule; // Default 30 days (Sheet2)
+  };
+  retention: {
+    dial: DateRangeRule; // Default 7 days (Sheet1)
+    answer: DateRangeRule; // Default 45 days (Sheet2)
+  };
+}
+
+export type DndExcludeListId =
+  | 'recent_ordered_customer_msisdn'
+  | 'metabase_dnd_msisdn'
+  | 'kam_tagged_msisdn'
+  | 'manual_exclude_xlsx_msisdn'
+  | 'manual_exclude_gsheet_msisdn'
+  | 'partner_ordered_msisdn'
+  | 'out_of_area_msisdn';
+
+export type DndCallFilterListId =
+  | 'acquisition_dial_dnd'
+  | 'acquisition_ans_dnd'
+  | 'retention_dial_dnd'
+  | 'retention_ans_dnd';
+
+export type LeadSourceListId =
+  | 'main_cohort_msisdn'
+  | 'new_reg_msisdn'
+  | 'internal_cold_msisdn'
+  | 'external_cold_msisdn'
+  | 'plus_45_msisdn'
+  | 'ib_call_msisdn'
+  | 'info_call_msisdn';
+
+export type MsisdnListId =
+  | DndExcludeListId
+  | DndCallFilterListId
+  | LeadSourceListId
+  | 'combined_lead_pool';
+
+export interface MsisdnListSummary {
+  id: MsisdnListId;
+  group: 'dnd_exclude' | 'dnd_call' | 'lead_source' | 'lead_pool';
+  sourceKey?: PathKey;
+  sourceLabel: string;
+  sourceBadge: 'Exclude File' | 'Call Filter' | 'Lead Source' | 'Combined Pool';
+  uniqueCount: number;
+  rawRowCount: number;
+  isLoaded: boolean;
+  ruleDetail?: string;
+}
+
+export interface MsisdnListsResponse {
+  dndLists: MsisdnListSummary[];
+  leadLists: MsisdnListSummary[];
+  combinedLeadPool: MsisdnListSummary;
+  callDetailsStats: {
+    loaded: boolean;
+    totalRows: number;
+    detectedDateColumn: string | null;
+    detectedPhoneColumn: string | null;
+  };
+  computedAt: string;
+}
+
+export interface MsisdnPreviewResponse {
+  listId: MsisdnListId;
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  filteredCount: number;
+  totalPages: number;
+  shuffled: boolean;
+  items: string[];
+}
