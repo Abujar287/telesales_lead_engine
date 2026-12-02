@@ -534,7 +534,7 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
     ruleNote: 'Inbound called non-ordered',
   },
 
-  // 3 plus_80_sec_lead rows (Customer_Status_Details based)
+  // plus_80_sec_lead rows (Customer_Status_Details based)
   {
     id: 'plus_80_sec_new_reg_lead',
     listName: 'plus_80_sec_lead',
@@ -543,18 +543,60 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
     ruleNote: 'Customer_Status_Details like "New Reg"',
   },
   {
-    id: 'plus_80_sec_internal_lead',
+    id: '80+ S AQN Created=0',
     listName: 'plus_80_sec_lead',
     mainLeadMapping: 'plus_80_sec_internal_lead',
     sourceLabel: 'plus_45.csv',
-    ruleNote: 'Customer_Status_Details in 80+ S AQN Created=0',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN Created=0',
   },
   {
-    id: 'plus_80_sec_external_lead',
+    id: '80+ S AQN DHK',
     listName: 'plus_80_sec_lead',
     mainLeadMapping: 'plus_80_sec_external_lead',
     sourceLabel: 'plus_45.csv',
-    ruleNote: 'Customer_Status_Details else external',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN DHK',
+  },
+  {
+    id: '80+ S AQN CTG',
+    listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN CTG',
+  },
+  {
+    id: '80+ S AQN DHK Pathao',
+    listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN DHK Pathao',
+  },
+  {
+    id: '80+ S AQN DHK Daraz',
+    listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN DHK Daraz',
+  },
+  {
+    id: '80+ S AQN DHK H&C',
+    listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN DHK H&C',
+  },
+  {
+    id: '80+ S AQN DHK H&C Female',
+    listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN DHK H&C Female',
+  },
+  {
+    id: '80+ S AQN DHK gp star',
+    listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details = 80+ S AQN DHK gp star',
   },
 ];
 

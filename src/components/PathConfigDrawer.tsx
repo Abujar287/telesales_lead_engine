@@ -67,7 +67,7 @@ export interface DrawerImportMappingResult {
 
 interface PathConfigDrawerProps {
   isOpen: boolean;
-  initialSection?: 'paths' | 'dnd' | 'selected_lead' | 'column_management';
+  initialSection?: 'paths' | 'dnd' | (string & {});
   paths: PathMap;
   customPaths: CustomPathDefinition[];
   dndMappings: Partial<LeadDndMappingMap>;
@@ -250,14 +250,8 @@ function PathConfigDrawerInner({
   const [draftDndTexts, setDraftDndTexts] = useState<Record<ReadyLeadListId, string>>(() =>
     buildDndTextMap(dndMappings, customPaths)
   );
-  const [activeTab, setActiveTab] = useState<
-    'paths' | 'dnd' | 'column_management'
-  >(
-    initialSection === 'column_management'
-      ? 'column_management'
-      : initialSection === 'dnd'
-      ? 'dnd'
-      : 'paths'
+  const [activeTab, setActiveTab] = useState<'paths' | 'dnd'>(
+    initialSection === 'dnd' ? 'dnd' : 'paths'
   );
   const [newColName, setNewColName] = useState('');
   const [newColSource, setNewColSource] = useState('');
@@ -300,11 +294,7 @@ function PathConfigDrawerInner({
       setDraftPaths(paths);
       setDraftCustomPaths(customPaths);
       setActiveTab(
-        initialSection === 'column_management'
-          ? 'column_management'
-          : initialSection === 'dnd'
-          ? 'dnd'
-          : 'paths'
+        initialSection === 'dnd' ? 'dnd' : 'paths'
       );
       setDndPopupLeadId(null);
       setPopupDraftIds([]);
@@ -676,11 +666,8 @@ function PathConfigDrawerInner({
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 id="path-drawer-title" className="text-base font-bold text-slate-900">
-                Path Settings, DND Mapping & Selected Lead
+                {activeTab === 'dnd' ? 'DND Mapping' : 'Path Settings'}
               </h2>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Configure source paths, per-lead DND exclusions, and lead_limit caps. Export or import all mappings as .xlsx anytime.
-              </p>
             </div>
             <button
               type="button"
@@ -770,29 +757,7 @@ function PathConfigDrawerInner({
               </button>
 
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'column_management'}
-                onClick={() => setActiveTab('column_management')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  activeTab === 'column_management'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Columns3 className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                <span className="font-mono text-[11px]">limited_lead_column_management</span>
-                <span
-                  className={`rounded px-1.5 py-0 font-mono text-[10px] tabular-nums ${
-                    finalLeadColumns.length > 0
-                      ? 'bg-indigo-50 text-indigo-700'
-                      : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  {finalLeadColumns.length > 0 ? finalLeadColumns.length : 'Auto'}
-                </span>
-              </button>
+
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -802,227 +767,8 @@ function PathConfigDrawerInner({
                   <span>{justSavedNote}</span>
                 </span>
               )}
-
-              {onExportMappings && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportMappings(draftPaths, draftCustomPaths);
-                    flashSaved('Exported mappings to XLSX');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900"
-                >
-                  <Download className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                  <span>Export XLSX</span>
-                </button>
-              )}
-
-              {onImportMappings && (
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => mappingImportInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
-                >
-                  <Upload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                  <span>Import XLSX</span>
-                </button>
-              )}
-
-              {onBackupToGitHub && (
-                <button
-                  type="button"
-                  disabled={isSaving || isGitHubSyncing}
-                  onClick={async () => {
-                    setImportError(null);
-                    try {
-                      const res = await onBackupToGitHub(draftPaths, draftCustomPaths);
-                      if (res) {
-                        flashSaved(`Backed up JSON to GitHub`);
-                      }
-                    } catch (err) {
-                      setImportError(err instanceof Error ? err.message : 'GitHub backup failed');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                >
-                  {isGitHubSyncing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <CloudUpload className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                  )}
-                  <span>Backup GitHub</span>
-                </button>
-              )}
-
-              {onRestoreFromGitHub && (
-                <button
-                  type="button"
-                  disabled={isSaving || isGitHubSyncing}
-                  onClick={async () => {
-                    setImportError(null);
-                    try {
-                      const res = await onRestoreFromGitHub();
-                      if (res) {
-                        if (res.paths) setDraftPaths(res.paths);
-                        if (res.customPaths) setDraftCustomPaths(res.customPaths);
-                        if (res.dndMappings) {
-                          setDraftDndTexts(
-                            buildDndTextMap(
-                              res.dndMappings,
-                              res.customPaths ?? draftCustomPaths
-                            )
-                          );
-                        }
-                        flashSaved(res.summaryText || 'Restored mappings from GitHub');
-                      }
-                    } catch (err) {
-                      setImportError(err instanceof Error ? err.message : 'GitHub restore failed');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
-                >
-                  <CloudDownload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                  <span>Restore GitHub</span>
-                </button>
-              )}
             </div>
           </div>
-
-          {githubStatus && (
-            <div className="rounded-md border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-slate-600">
-                  <GitBranch className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                  <span className="font-mono font-semibold text-slate-800">
-                    {githubStatus.repo}
-                  </span>
-                  <span className="text-slate-400">·</span>
-                  <span className="font-mono text-slate-700">{githubStatus.branch}</span>
-                  <span className="text-slate-400">·</span>
-                  <span className="font-mono text-slate-700">{githubStatus.filePath}</span>
-                  <span
-                    className={`rounded border px-1.5 py-0 font-mono text-[10px] font-semibold ${
-                      githubStatus.connected
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                        : 'border-amber-200 bg-amber-50 text-amber-700'
-                    }`}
-                  >
-                    {githubStatus.connected
-                      ? githubStatus.authMode === 'oauth' && githubStatus.userLogin
-                        ? `Connected (@${githubStatus.userLogin})`
-                        : 'Server Token Ready'
-                      : 'Read-only (Set GITHUB_TOKEN or OAuth)'}
-                  </span>
-                  {githubStatus.autoSync && githubStatus.connected && (
-                    <span className="text-[10px] font-medium text-emerald-700">
-                      Auto-save ON
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {githubStatus.oauthConfigured && !githubStatus.connected && onConnectGitHub && (
-                    <button
-                      type="button"
-                      onClick={() => void onConnectGitHub()}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      Connect GitHub
-                    </button>
-                  )}
-                  {githubStatus.authMode === 'oauth' && onDisconnectGitHub && (
-                    <button
-                      type="button"
-                      onClick={() => void onDisconnectGitHub()}
-                      className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
-                    >
-                      Disconnect
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowGitHubSettings((v) => !v)}
-                    className="font-medium text-blue-600 hover:underline"
-                  >
-                    {showGitHubSettings ? 'Hide Repo Settings' : 'Repo Settings'}
-                  </button>
-                </div>
-              </div>
-
-              {showGitHubSettings && onSaveGitHubSettings && (
-                <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-4 gap-2 border-t border-slate-200 pt-2.5">
-                  <div>
-                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      Repository (owner/repo)
-                    </label>
-                    <input
-                      type="text"
-                      value={ghRepo}
-                      onChange={(e) => setGhRepo(e.target.value)}
-                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      Branch
-                    </label>
-                    <input
-                      type="text"
-                      value={ghBranch}
-                      onChange={(e) => setGhBranch(e.target.value)}
-                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
-                      JSON File Path
-                    </label>
-                    <input
-                      type="text"
-                      value={ghFilePath}
-                      onChange={(e) => setGhFilePath(e.target.value)}
-                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none"
-                    />
-                  </div>
-                  <div className="flex items-end justify-between gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 py-1 text-[11px] text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={ghAutoSync}
-                        onChange={(e) => setGhAutoSync(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
-                      />
-                      <span>Auto-save</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setImportError(null);
-                        try {
-                          await onSaveGitHubSettings({
-                            repo: ghRepo.trim(),
-                            branch: ghBranch.trim(),
-                            filePath: ghFilePath.trim(),
-                            autoSync: ghAutoSync,
-                          });
-                          setShowGitHubSettings(false);
-                          flashSaved('GitHub repo settings saved');
-                        } catch (err) {
-                          setImportError(
-                            err instanceof Error ? err.message : 'Failed to save GitHub settings'
-                          );
-                        }
-                      }}
-                      className="rounded bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
           {importError && (
             <div
@@ -1046,23 +792,6 @@ function PathConfigDrawerInner({
         <div className="flex-1 overflow-y-auto px-6 py-5 bg-slate-50/40">
           {activeTab === 'paths' ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-600">
-                  Edit any path directly or add a new source path to a group.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddPath((v) => !v);
-                    setNewPathError(null);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Plus className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                  <span>Add Source</span>
-                </button>
-              </div>
-
               {showAddPath && (
                 <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-2.5">
                   <input
@@ -1578,40 +1307,18 @@ function PathConfigDrawerInner({
             </div>
           ) : activeTab === 'dnd' ? (
             <div className="space-y-3.5">
-              {/* Top Minimal Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-slate-600">
-                  Click any row to highlight it, then click the{' '}
-                  <strong className="font-semibold text-slate-800">DND</strong> column to open the All-DND selector popup.
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAddDndSource((v) => !v);
-                      setNewDndSourceError(null);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
-                  >
-                    <Plus className="h-3 w-3" aria-hidden="true" />
-                    <span>Add Source</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleResetAllDefault}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <RotateCcw className="h-3 w-3 text-slate-500" aria-hidden="true" />
-                    <span>Reset All Default</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearAllLeads}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                  >
-                    Clear All
-                  </button>
-                </div>
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddDndSource((v) => !v);
+                    setNewDndSourceError(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>Add Source</span>
+                </button>
               </div>
 
               {/* Inline Add Source Form inside DND Mapping */}
@@ -2250,19 +1957,7 @@ function PathConfigDrawerInner({
         </div>
 
         {/* Sticky Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
-          <button
-            type="button"
-            onClick={async () => {
-              setDraftPaths({ ...DEFAULT_PATHS });
-              await onResetDefaults();
-            }}
-            disabled={isSaving}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reset Default Paths</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
 
           <div className="flex items-center gap-2">
             <button

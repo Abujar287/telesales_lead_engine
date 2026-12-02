@@ -154,9 +154,30 @@ function computePlus80Clm(rawStatus: string): string {
     return 'plus_80_sec_new_reg_lead';
   }
   if (s.replace(/\s+/g, '').includes('80+saqncreated=0')) {
-    return 'plus_80_sec_internal_lead';
+    return '80+ S AQN Created=0';
   }
-  return 'plus_80_sec_external_lead';
+  if (s.includes('dhk daraz') || s.includes('daraz')) {
+    return '80+ S AQN DHK Daraz';
+  }
+  if (s.includes('dhk pathao') || s.includes('pathao')) {
+    return '80+ S AQN DHK Pathao';
+  }
+  if (s.includes('h&c female') || s.includes('female')) {
+    return '80+ S AQN DHK H&C Female';
+  }
+  if (s.includes('h&c') || s.includes('h & c')) {
+    return '80+ S AQN DHK H&C';
+  }
+  if (s.includes('gp star') || s.includes('gpstar')) {
+    return '80+ S AQN DHK gp star';
+  }
+  if (s.includes('ctg') || s.includes('chittagong')) {
+    return '80+ S AQN CTG';
+  }
+  if (s.includes('dhk') || s.includes('dhaka')) {
+    return '80+ S AQN DHK';
+  }
+  return '80+ S AQN DHK';
 }
 
 function buildHeaderMapping(

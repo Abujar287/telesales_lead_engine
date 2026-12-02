@@ -201,7 +201,15 @@ export type ClmMappingId =
   | 'ib_call_lead'
   | 'plus_80_sec_new_reg_lead'
   | 'plus_80_sec_internal_lead'
-  | 'plus_80_sec_external_lead';
+  | 'plus_80_sec_external_lead'
+  | '80+ S AQN Created=0'
+  | '80+ S AQN DHK'
+  | '80+ S AQN CTG'
+  | '80+ S AQN DHK Pathao'
+  | '80+ S AQN DHK Daraz'
+  | '80+ S AQN DHK H&C'
+  | '80+ S AQN DHK H&C Female'
+  | '80+ S AQN DHK gp star';
 
 export type RetentionClmBucketId = ClmMappingId;
 
