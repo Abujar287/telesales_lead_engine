@@ -1791,19 +1791,19 @@ export function getAvailableDndOptionGroups(
 
   return {
     dndLists: [
-      'recent_ordered_customer',
-      'metabase_dnd',
-      'extra_dnd_list_lead',
       'kam',
+      'metabase_dnd',
       'manual_exclude_xlsx',
       'manual_exclude_gsheet',
-      'ordered_customer',
+      'recent_ordered_customer',
+      'extra_dnd_list_lead',
       'out_of_area',
+      'ordered_customer',
+      'never_ans_list',
       'acquisition_dial',
       'acquisition_ans',
       'retention_dial',
       'retention_ans',
-      'never_ans_list',
       ...customExcludePathIds,
     ],
     readyMsisdnLists: [
@@ -3445,6 +3445,18 @@ export function computeClientMsisdnLists(
     });
   }
 
+  const neverAnsList = cachedStaticMsisdnLists.never_ans_list ?? [];
+  nextLists.never_ans_list = neverAnsList;
+  dndLists.push({
+    id: 'never_ans_list',
+    group: 'dnd',
+    sourceLabel: 'Shift_Wise_Customer_Status_raw (Time_Period = Never_Answer)',
+    rowCount: neverAnsList.length,
+    isLoaded: Boolean(
+      cachedDatasets.Shift_Wise_Customer_Status_raw || cachedDatasets.call_mapping_data
+    ),
+  });
+
   const prevDs = cachedDatasets.previous_month;
   const acqDialSet = new Set<string>();
   const acqAnsSet = new Set<string>();
@@ -3514,18 +3526,6 @@ export function computeClientMsisdnLists(
       isLoaded: Boolean(prevDs),
     });
   }
-
-  const neverAnsList = cachedStaticMsisdnLists.never_ans_list ?? [];
-  nextLists.never_ans_list = neverAnsList;
-  dndLists.push({
-    id: 'never_ans_list',
-    group: 'dnd',
-    sourceLabel: 'Shift_Wise_Customer_Status_raw (Time_Period = Never_Answer)',
-    rowCount: neverAnsList.length,
-    isLoaded: Boolean(
-      cachedDatasets.Shift_Wise_Customer_Status_raw || cachedDatasets.call_mapping_data
-    ),
-  });
 
   const readyMsisdnLists: MsisdnListSummary[] = [];
   for (const spec of LEAD_SOURCE_SPECS) {

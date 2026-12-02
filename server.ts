@@ -1037,14 +1037,14 @@ const DND_EXCLUDE_SPECS: Array<{
   sourceKey: PathKey;
   sourceLabel: string;
 }> = [
-  { id: 'recent_ordered_customer', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
-  { id: 'metabase_dnd', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
-  { id: 'extra_dnd_list_lead', sourceKey: 'extra_dnd_list_lead', sourceLabel: 'extra_dnd_list_lead.xlsx' },
   { id: 'kam', sourceKey: 'kam', sourceLabel: 'KAM Tagged Customer List.xlsx' },
+  { id: 'metabase_dnd', sourceKey: 'metabase_DND', sourceLabel: 'metabase dnd list.xlsx' },
   { id: 'manual_exclude_xlsx', sourceKey: 'manual_exclude_xlsx', sourceLabel: 'Manual Exclude list.xlsx' },
   { id: 'manual_exclude_gsheet', sourceKey: 'manual_exclude', sourceLabel: 'Manual Exclude (Google Sheet)' },
-  { id: 'ordered_customer', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
+  { id: 'recent_ordered_customer', sourceKey: 'recent_ordered_customer', sourceLabel: 'recent_ordered_customer.xlsx' },
+  { id: 'extra_dnd_list_lead', sourceKey: 'extra_dnd_list_lead', sourceLabel: 'extra_dnd_list_lead.xlsx' },
   { id: 'out_of_area', sourceKey: 'out_of_area', sourceLabel: 'Out Of Area & S Manager Customer.xlsx' },
+  { id: 'ordered_customer', sourceKey: 'ordered_customer', sourceLabel: 'Partner Ordered Customer list.xlsx' },
 ];
 
 const LEAD_SOURCE_SPECS: Array<{
@@ -1139,6 +1139,17 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
   nextLists.acquisition_ans = Array.from(acqAnsSet);
   nextLists.retention_dial = Array.from(retDialSet);
   nextLists.retention_ans = Array.from(retAnsSet);
+
+  const neverAnsDs = cachedDatasets.Shift_Wise_Customer_Status_raw;
+  const neverAnsList = extractUniqueMsisdns(neverAnsDs);
+  nextLists.never_ans_list = neverAnsList;
+  dndLists.push({
+    id: 'never_ans_list',
+    group: 'dnd',
+    sourceLabel: 'Shift_Wise_Customer_Status_raw (Time_Period = Never_Answer)',
+    rowCount: neverAnsList.length,
+    isLoaded: Boolean(neverAnsDs),
+  });
 
   const callSpecs: Array<{ id: MsisdnListId; label: string }> = [
     { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.acquisition_dial.days}d)` },
@@ -1680,9 +1691,10 @@ async function startServer() {
 
       const auth = resolveGitHubToken(req);
       if (!auth.token) {
-        res.status(401).json({
-          needsAuth: true,
-          error: 'GitHub write access is not connected. Add GITHUB_TOKEN in AI Studio Secrets or connect via GitHub OAuth.',
+        res.json({
+          ok: false,
+          skipped: true,
+          message: 'Local configuration saved successfully. GitHub backup skipped (token not configured).',
         });
         return;
       }
