@@ -1969,6 +1969,10 @@ export default function App() {
               dndMappings={dndMappings}
               customPaths={customPaths}
               onChangeDndMapping={handleChangeLeadDnd}
+              onOpenDndMapping={() => {
+                setDrawerSection('dnd');
+                setIsDrawerOpen(true);
+              }}
             />
           </div>
         )}

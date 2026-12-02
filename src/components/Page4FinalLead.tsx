@@ -234,9 +234,6 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                 <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap">
                   List Name
                 </th>
-                <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap">
-                  Included sub_lead_mapping Breakdown
-                </th>
                 <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
                   after_exclude
                 </th>
@@ -266,29 +263,6 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                       <code className="font-mono text-xs font-semibold text-slate-900">
                         {s.listName}
                       </code>
-                    </td>
-                    <td className="border-r border-slate-200 px-4 py-2 align-middle">
-                      {activeSegs.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {activeSegs.map((seg) => (
-                            <span
-                              key={seg.clmId}
-                              className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50/70 px-2 py-0.5 font-mono text-[10px] text-blue-800"
-                            >
-                              <span>{seg.clmId}:</span>
-                              <strong className="tabular-nums">
-                                {seg.selectedCount.toLocaleString()}
-                              </strong>
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">
-                          {s.isLoaded
-                            ? 'No lead_limit set (0 selected)'
-                            : 'Dataset not imported yet'}
-                        </span>
-                      )}
                     </td>
                     <td className="border-r border-slate-200 px-4 py-2.5 align-middle text-right font-mono text-xs font-medium text-slate-700 tabular-nums whitespace-nowrap">
                       {s.totalAfterExclude.toLocaleString()}
@@ -363,9 +337,6 @@ export const Page4FinalLead = memo(function Page4FinalLead({
             <tfoot>
               <tr className="border-t-2 border-slate-200 bg-slate-50/90 text-xs font-bold text-slate-900">
                 <td className="border-r border-slate-200 py-2.5 px-4 font-mono">Grand Total</td>
-                <td className="border-r border-slate-200 py-2.5 px-4 text-[11px] font-medium text-slate-600">
-                  {totals.activeListCount} combined lead list(s) active
-                </td>
                 <td className="border-r border-slate-200 py-2.5 px-4 text-right font-mono tabular-nums">
                   {totals.afterExclude.toLocaleString()}
                 </td>

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Lock, MoreVertical, Search } from 'lucide-react';
+import { Eye, Lock, MoreVertical, Search, X } from 'lucide-react';
 import {
   canonicalizeDndId,
   DND_SOURCE_DEFINITIONS,
@@ -30,6 +30,7 @@ interface Page3ReadyLeadsProps {
   dndMappings: Partial<LeadDndMappingMap>;
   customPaths?: CustomPathDefinition[];
   onChangeDndMapping: (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => void;
+  onOpenDndMapping?: () => void;
 }
 
 interface MenuAnchor {
@@ -51,11 +52,14 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   dndMappings,
   customPaths = [],
   onChangeDndMapping,
+  onOpenDndMapping,
 }: Page3ReadyLeadsProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [activeClmModalLeadId, setActiveClmModalLeadId] = useState<ReadyLeadListId | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
   const [dropdownSearch, setDropdownSearch] = useState<string>('');
+  const [dndModalLeadId, setDndModalLeadId] = useState<ReadyLeadListId | null>(null);
+  const [modalDraftIds, setModalDraftIds] = useState<MsisdnListId[]>([]);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -473,15 +477,16 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                         <button
                           type="button"
                           data-dnd-trigger={item.id}
-                          onClick={(e) => openMenuForLead(item.id, e.currentTarget)}
-                          aria-label={`Select DND lists for ${item.id}`}
-                          aria-expanded={menuAnchor?.leadId === item.id}
-                          title="Map DND / Lead MSISDN exclusions"
-                          className={`shrink-0 rounded border p-1 transition-colors ${
-                            menuAnchor?.leadId === item.id
-                              ? 'border-blue-600 bg-blue-50 text-blue-700'
-                              : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800'
-                          }`}
+                          onClick={() => {
+                            const lead = leads.find((l) => l.id === item.id);
+                            if (lead) {
+                              setModalDraftIds([...lead.mappedDndIds]);
+                              setDndModalLeadId(item.id);
+                            }
+                          }}
+                          aria-label={`Open DND Mapping for ${item.id}`}
+                          title="Open DND Mapping"
+                          className="shrink-0 rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-50 hover:text-slate-800 transition-colors"
                         >
                           <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -705,6 +710,150 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
         target={previewTarget}
         onClose={() => setPreviewTarget(null)}
       />
+
+      {dndModalLeadId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
+              <h3 className="font-mono text-sm font-bold text-slate-900">{dndModalLeadId}</h3>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setModalDraftIds([...optionGroups.dndLists, ...optionGroups.readyMsisdnLists])}
+                  className="text-xs font-semibold text-blue-600 hover:underline"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalDraftIds([])}
+                  className="text-xs font-semibold text-slate-600 hover:underline"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDndModalLeadId(null)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Two Columns Body */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 max-h-[60vh] overflow-y-auto divide-x divide-slate-200">
+              {/* Left Column: DND Lists */}
+              <div className="p-4 space-y-2">
+                <div className="font-mono text-xs font-bold text-slate-700 pb-1 border-b border-slate-100">
+                  DND Lists
+                </div>
+                <div className="space-y-1">
+                  {optionGroups.dndLists.map((id) => {
+                    const checked = modalDraftIds.some(
+                      (x) => canonicalizeDndId(x).toLowerCase() === canonicalizeDndId(id).toLowerCase()
+                    );
+                    const meta = getDndDisplayMeta(id);
+                    return (
+                      <label
+                        key={id}
+                        className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 transition-colors ${
+                          checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const canonical = canonicalizeDndId(id);
+                            setModalDraftIds((prev) => {
+                              const exists = prev.some(
+                                (x) => canonicalizeDndId(x).toLowerCase() === canonical.toLowerCase()
+                              );
+                              return exists
+                                ? prev.filter(
+                                    (x) => canonicalizeDndId(x).toLowerCase() !== canonical.toLowerCase()
+                                  )
+                                : [...prev, canonical];
+                            });
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <span className="font-mono text-xs text-slate-800">{meta.displayKey}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Right Column: Lead MSISDN List */}
+              <div className="p-4 space-y-2">
+                <div className="font-mono text-xs font-bold text-slate-700 pb-1 border-b border-slate-100">
+                  Lead MSISDN List
+                </div>
+                <div className="space-y-1">
+                  {optionGroups.readyMsisdnLists.map((id) => {
+                    const checked = modalDraftIds.some(
+                      (x) => canonicalizeDndId(x).toLowerCase() === canonicalizeDndId(id).toLowerCase()
+                    );
+                    const meta = getDndDisplayMeta(id);
+                    return (
+                      <label
+                        key={id}
+                        className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 transition-colors ${
+                          checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const canonical = canonicalizeDndId(id);
+                            setModalDraftIds((prev) => {
+                              const exists = prev.some(
+                                (x) => canonicalizeDndId(x).toLowerCase() === canonical.toLowerCase()
+                              );
+                              return exists
+                                ? prev.filter(
+                                    (x) => canonicalizeDndId(x).toLowerCase() !== canonical.toLowerCase()
+                                  )
+                                : [...prev, canonical];
+                            });
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <span className="font-mono text-xs text-slate-800">{meta.displayKey}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setDndModalLeadId(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeDndMapping(dndModalLeadId, modalDraftIds);
+                  setDndModalLeadId(null);
+                }}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 shadow-xs"
+              >
+                Select
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });
