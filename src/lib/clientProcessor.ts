@@ -3045,7 +3045,10 @@ function appendAutoLeadMetaColumns(
   };
 }
 
-function resolveDatasetForTarget(target: DatasetPreviewTarget): {
+function resolveDatasetForTarget(
+  target: DatasetPreviewTarget,
+  options?: { skipMetaColumns?: boolean }
+): {
   columns: string[];
   rowTuples: string[][];
   indices: Int32Array | null;
@@ -3106,25 +3109,80 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
 
   if (target.kind === 'clm_mapping' && (target.applyStandardColumns || target.columnMapping)) {
     resolved = projectStandardColumnsForResult(resolved, target.columnMapping);
-    resolved = appendAutoLeadMetaColumns(
-      resolved,
-      target.listName,
-      target.columnMapping,
-      targetClmId
-    );
+    if (!options?.skipMetaColumns) {
+      resolved = appendAutoLeadMetaColumns(
+        resolved,
+        target.listName,
+        target.columnMapping,
+        targetClmId
+      );
+    }
   } else if (
     'visibleColumns' in target &&
     target.visibleColumns &&
     target.visibleColumns.length > 0
   ) {
     resolved = projectColumnsForResult(resolved, target.visibleColumns);
-    if (targetListName) {
+    if (targetListName && !options?.skipMetaColumns) {
       resolved = appendAutoLeadMetaColumns(resolved, targetListName, undefined, targetClmId);
     }
-  } else if (targetListName) {
+  } else if (targetListName && !options?.skipMetaColumns) {
     resolved = appendAutoLeadMetaColumns(resolved, targetListName, undefined, targetClmId);
   }
   return resolved;
+}
+
+const PLUS80_BUCKET_CODE_MAP = new Map<string, number>([
+  ['plus_80_sec_new_reg_lead', 111],
+  ['80+ S AQN Created=0', 112],
+  ['80+ S AQN DHK', 113],
+  ['80+ S AQN CTG', 114],
+  ['80+ S AQN DHK Pathao', 115],
+  ['80+ S AQN DHK Daraz', 116],
+  ['80+ S AQN DHK H&C', 117],
+  ['80+ S AQN DHK H&C Female', 118],
+  ['80+ S AQN DHK gp star', 119],
+]);
+
+const EXT_AQN_BUCKET_CODE_MAP = new Map<string, number>([
+  ['external_lead_DHK Daraz', 121],
+  ['external_lead_CTG', 122],
+  ['external_lead_DHK', 123],
+  ['external_lead_DHK Pathao', 124],
+  ['external_lead_DHK H&C', 125],
+  ['external_lead_DHK H&C Female', 126],
+  ['external_lead_DHK gp star', 127],
+]);
+
+function filterIndicesByBucketCode(
+  codes: Uint8Array,
+  targetCode: number,
+  filteredIndices: Int32Array | null
+): Int32Array {
+  let count = 0;
+  if (filteredIndices) {
+    const n = filteredIndices.length;
+    for (let i = 0; i < n; i++) {
+      if (codes[filteredIndices[i]] === targetCode) count++;
+    }
+    const out = new Int32Array(count);
+    let pos = 0;
+    for (let i = 0; i < n; i++) {
+      const rIdx = filteredIndices[i];
+      if (codes[rIdx] === targetCode) out[pos++] = rIdx;
+    }
+    return out;
+  }
+  const n = codes.length;
+  for (let i = 0; i < n; i++) {
+    if (codes[i] === targetCode) count++;
+  }
+  const out = new Int32Array(count);
+  let pos = 0;
+  for (let i = 0; i < n; i++) {
+    if (codes[i] === targetCode) out[pos++] = i;
+  }
+  return out;
 }
 
 function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
@@ -3156,22 +3214,10 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
         rowMsisdns: retentionLead.rowMsisdns,
       };
     }
-    const matched: number[] = [];
-    if (filtered.indices) {
-      const idxs = filtered.indices;
-      for (let i = 0; i < idxs.length; i++) {
-        const rIdx = idxs[i];
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    } else {
-      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    }
     return {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
-      indices: Int32Array.from(matched),
+      indices: filterIndicesByBucketCode(codes, targetCode, filtered.indices),
       rowMsisdns: retentionLead.rowMsisdns,
     };
   }
@@ -3191,22 +3237,10 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
         rowMsisdns: zeroLead.rowMsisdns,
       };
     }
-    const matched: number[] = [];
-    if (filtered.indices) {
-      const idxs = filtered.indices;
-      for (let i = 0; i < idxs.length; i++) {
-        const rIdx = idxs[i];
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    } else {
-      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    }
     return {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
-      indices: Int32Array.from(matched),
+      indices: filterIndicesByBucketCode(codes, targetCode, filtered.indices),
       rowMsisdns: zeroLead.rowMsisdns,
     };
   }
@@ -3227,22 +3261,10 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
         rowMsisdns: internalLead.rowMsisdns,
       };
     }
-    const matched: number[] = [];
-    if (filtered.indices) {
-      const idxs = filtered.indices;
-      for (let i = 0; i < idxs.length; i++) {
-        const rIdx = idxs[i];
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    } else {
-      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    }
     return {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
-      indices: Int32Array.from(matched),
+      indices: filterIndicesByBucketCode(codes, targetCode, filtered.indices),
       rowMsisdns: internalLead.rowMsisdns,
     };
   }
@@ -3251,19 +3273,7 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     if (!plusLead) return null;
     const filtered = getFilteredLeadDataset('plus_80_sec_lead', target.dndIds ?? [], target.filters);
     if (!filtered) return null;
-    const plus80Ids = [
-      'plus_80_sec_new_reg_lead',
-      '80+ S AQN Created=0',
-      '80+ S AQN DHK',
-      '80+ S AQN CTG',
-      '80+ S AQN DHK Pathao',
-      '80+ S AQN DHK Daraz',
-      '80+ S AQN DHK H&C',
-      '80+ S AQN DHK H&C Female',
-      '80+ S AQN DHK gp star',
-    ];
-    const idx = plus80Ids.indexOf(target.clmId);
-    const targetCode = idx >= 0 ? 111 + idx : 113;
+    const targetCode = PLUS80_BUCKET_CODE_MAP.get(target.clmId) ?? 113;
     const codes = plusLead.rowBucketCodes;
     if (!codes) {
       return {
@@ -3273,22 +3283,10 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
         rowMsisdns: plusLead.rowMsisdns,
       };
     }
-    const matched: number[] = [];
-    if (filtered.indices) {
-      const idxs = filtered.indices;
-      for (let i = 0; i < idxs.length; i++) {
-        const rIdx = idxs[i];
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    } else {
-      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    }
     return {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
-      indices: Int32Array.from(matched),
+      indices: filterIndicesByBucketCode(codes, targetCode, filtered.indices),
       rowMsisdns: plusLead.rowMsisdns,
     };
   }
@@ -3298,17 +3296,7 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     if (!extLead) return null;
     const filtered = getFilteredLeadDataset('external_aqn_lead', target.dndIds ?? [], target.filters);
     if (!filtered) return null;
-    const extIds = [
-      'external_lead_DHK Daraz',
-      'external_lead_CTG',
-      'external_lead_DHK',
-      'external_lead_DHK Pathao',
-      'external_lead_DHK H&C',
-      'external_lead_DHK H&C Female',
-      'external_lead_DHK gp star',
-    ];
-    const idx = extIds.indexOf(target.clmId);
-    const targetCode = idx >= 0 ? 121 + idx : 123;
+    const targetCode = EXT_AQN_BUCKET_CODE_MAP.get(target.clmId) ?? 123;
     const codes = extLead.rowBucketCodes;
     if (!codes) {
       return {
@@ -3318,22 +3306,10 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
         rowMsisdns: extLead.rowMsisdns,
       };
     }
-    const matched: number[] = [];
-    if (filtered.indices) {
-      const idxs = filtered.indices;
-      for (let i = 0; i < idxs.length; i++) {
-        const rIdx = idxs[i];
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    } else {
-      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
-        if (codes[rIdx] === targetCode) matched.push(rIdx);
-      }
-    }
     return {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
-      indices: Int32Array.from(matched),
+      indices: filterIndicesByBucketCode(codes, targetCode, filtered.indices),
       rowMsisdns: extLead.rowMsisdns,
     };
   }
@@ -3601,6 +3577,7 @@ function resolveTemplateValue(
   meta: { listName: ReadyLeadListId; mainLeadMapping: string; subLeadMapping: ClmMappingId }
 ): string {
   if (!rawTemplate) return '';
+  if (rawTemplate.indexOf('{') < 0) return rawTemplate;
   return rawTemplate
     .replace(/\{list_name\}/gi, meta.listName)
     .replace(/\{main_lead_mapping\}/gi, meta.mainLeadMapping)
@@ -3752,7 +3729,7 @@ export function buildFinalLeadCombinedRows(
   const totalSelected = segments.reduce((sum, seg) => sum + seg.selectedCount, 0);
   const activeSegments = segments.filter((seg) => seg.selectedCount > 0);
 
-  const unionCols = getSourceColumnsUnionForList(listName);
+  const unionCols = STANDARD_LEAD_COLUMNS.length > 0 ? [] : getSourceColumnsUnionForList(listName);
   const effectiveRules = resolveEffectiveProjectionRules(unionCols, columnRules);
   const outputColumns = effectiveRules.map((r) => r.outputName.trim());
 
@@ -3769,105 +3746,126 @@ export function buildFinalLeadCombinedRows(
   const capTotal =
     typeof maxRows === 'number' && Number.isFinite(maxRows) ? Math.max(0, Math.floor(maxRows)) : Infinity;
 
+  const schemaPlanCache = new Map<
+    string,
+    {
+      ruleColIndices: number[];
+      needsAutoCompute: boolean;
+      retYearIdx: number;
+      retServedIdx: number;
+    }
+  >();
+
   for (const seg of activeSegments) {
     if (rowTuples.length >= capTotal) break;
-    const ds = resolveDatasetForTarget({
-      kind: 'clm_mapping',
-      clmId: seg.clmId,
-      listName: seg.listName,
-      title: seg.clmId,
-      subtitle: '',
-      dndIds: dndMappings[seg.listName] ?? [],
-      filters,
-      limit: Math.min(seg.selectedCount, capTotal - rowTuples.length),
-    });
+    const ds = resolveDatasetForTarget(
+      {
+        kind: 'clm_mapping',
+        clmId: seg.clmId,
+        listName: seg.listName,
+        title: seg.clmId,
+        subtitle: '',
+        dndIds: dndMappings[seg.listName] ?? [],
+        filters,
+        limit: Math.min(seg.selectedCount, capTotal - rowTuples.length),
+      },
+      { skipMetaColumns: true }
+    );
     if (!ds) continue;
 
     const srcCount = ds.indices ? ds.indices.length : ds.rowTuples.length;
-    const exactIndexMap = new Map<string, number>();
-    const lowerIndexMap = new Map<string, number>();
-    const normIndexMap = new Map<string, number>();
-    for (let c = 0; c < ds.columns.length; c++) {
-      const colName = ds.columns[c].trim();
-      if (!exactIndexMap.has(colName)) exactIndexMap.set(colName, c);
-      const lower = colName.toLowerCase();
-      if (!lowerIndexMap.has(lower)) lowerIndexMap.set(lower, c);
-      const norm = lower.replace(/[\s_-]+/g, '');
-      if (norm && !normIndexMap.has(norm)) normIndexMap.set(norm, c);
-    }
+    const schemaKey = `${seg.listName}\u0001${ds.columns.join('\u0000')}`;
+    let plan = schemaPlanCache.get(schemaKey);
 
-    const listMap = listColumnMappings?.[seg.listName];
-    let phoneFallbackIdx: number | null = null;
-    const ruleColIndices = effectiveRules.map((rule) => {
-      const rawSrc = rule.sourceColumn.trim();
-      if (!rawSrc) return -1;
-      if (rawSrc === FINAL_LEAD_META_COLUMNS.LIST_NAME) return -2;
-      if (rawSrc === FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING) return -3;
-      if (rawSrc === FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING) return -4;
+    if (!plan) {
+      const exactIndexMap = new Map<string, number>();
+      const lowerIndexMap = new Map<string, number>();
+      const normIndexMap = new Map<string, number>();
+      for (let c = 0; c < ds.columns.length; c++) {
+        const colName = ds.columns[c].trim();
+        if (!exactIndexMap.has(colName)) exactIndexMap.set(colName, c);
+        const lower = colName.toLowerCase();
+        if (!lowerIndexMap.has(lower)) lowerIndexMap.set(lower, c);
+        const norm = lower.replace(/[\s_-]+/g, '');
+        if (norm && !normIndexMap.has(norm)) normIndexMap.set(norm, c);
+      }
 
-      const explicitOverride =
-        listMap?.[rule.outputName.trim()]?.trim() ?? listMap?.[rawSrc]?.trim();
-      if (explicitOverride === COLUMN_MAPPING_NONE_SENTINEL) {
+      const listMap = listColumnMappings?.[seg.listName];
+      let phoneFallbackIdx: number | null = null;
+      const ruleColIndices = effectiveRules.map((rule) => {
+        const rawSrc = rule.sourceColumn.trim();
+        if (!rawSrc) return -1;
+        if (rawSrc === FINAL_LEAD_META_COLUMNS.LIST_NAME) return -2;
+        if (rawSrc === FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING) return -3;
+        if (rawSrc === FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING) return -4;
+
+        const explicitOverride =
+          listMap?.[rule.outputName.trim()]?.trim() ?? listMap?.[rawSrc]?.trim();
+        if (explicitOverride === COLUMN_MAPPING_NONE_SENTINEL) {
+          return -1;
+        }
+
+        if (!explicitOverride) {
+          if (rawSrc === FINAL_LEAD_META_COLUMNS.TEAM) return -5;
+          if (rawSrc === FINAL_LEAD_META_COLUMNS.LOGIC) return -6;
+          if (rawSrc === FINAL_LEAD_META_COLUMNS.LEAD_STATUS) return -7;
+          if (
+            rawSrc === FINAL_LEAD_META_COLUMNS.CLM_MAPPING ||
+            (rawSrc.toLowerCase() === 'clm_mapping' &&
+              rule.outputName.trim().toLowerCase() === 'clm_mapping')
+          ) {
+            return -8;
+          }
+        }
+
+        const src = explicitOverride || rawSrc;
+        const exact = exactIndexMap.get(src);
+        if (exact !== undefined) return exact;
+        const lowerKey = src.toLowerCase();
+        const lower = lowerIndexMap.get(lowerKey);
+        if (lower !== undefined) return lower;
+        const normKey = lowerKey.replace(/[\s_-]+/g, '');
+        const norm = normIndexMap.get(normKey);
+        if (norm !== undefined) return norm;
+        if (!explicitOverride && normKey === 'clmmapping') {
+          const mapped = lowerIndexMap.get('lead_mapping') ?? normIndexMap.get('leadmapping');
+          if (mapped !== undefined) return mapped;
+        }
+        if (!explicitOverride && normKey === 'msisdn') {
+          if (phoneFallbackIdx === null) {
+            phoneFallbackIdx = detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
+          }
+          if (phoneFallbackIdx >= 0) return phoneFallbackIdx;
+        }
         return -1;
+      });
+
+      const needsAutoCompute = ruleColIndices.some((idx) => idx <= -5 && idx >= -7);
+      let retYearIdx = -1;
+      let retServedIdx = -1;
+      if (needsAutoCompute && seg.listName === 'retention_lead') {
+        const explicitYear = listMap?.Last_Served_Year?.trim();
+        retYearIdx =
+          explicitYear === COLUMN_MAPPING_NONE_SENTINEL
+            ? -1
+            : explicitYear
+            ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitYear, false)
+            : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Last_Served_Year', true);
+
+        const explicitServed = listMap?.Lifetime_Served?.trim();
+        retServedIdx =
+          explicitServed === COLUMN_MAPPING_NONE_SENTINEL
+            ? -1
+            : explicitServed
+            ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitServed, false)
+            : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Lifetime_Served', true);
       }
 
-      if (!explicitOverride) {
-        if (rawSrc === FINAL_LEAD_META_COLUMNS.TEAM) return -5;
-        if (rawSrc === FINAL_LEAD_META_COLUMNS.LOGIC) return -6;
-        if (rawSrc === FINAL_LEAD_META_COLUMNS.LEAD_STATUS) return -7;
-        if (
-          rawSrc === FINAL_LEAD_META_COLUMNS.CLM_MAPPING ||
-          (rawSrc.toLowerCase() === 'clm_mapping' &&
-            rule.outputName.trim().toLowerCase() === 'clm_mapping')
-        ) {
-          return -8;
-        }
-      } else if (rawSrc.startsWith('__meta_')) {
-        // Explicit source column chosen in column mapping overrides auto meta
-      }
-
-      const src = explicitOverride || rawSrc;
-      const exact = exactIndexMap.get(src);
-      if (exact !== undefined) return exact;
-      const lowerKey = src.toLowerCase();
-      const lower = lowerIndexMap.get(lowerKey);
-      if (lower !== undefined) return lower;
-      const normKey = lowerKey.replace(/[\s_-]+/g, '');
-      const norm = normIndexMap.get(normKey);
-      if (norm !== undefined) return norm;
-      if (!explicitOverride && normKey === 'clmmapping') {
-        const mapped = lowerIndexMap.get('lead_mapping') ?? normIndexMap.get('leadmapping');
-        if (mapped !== undefined) return mapped;
-      }
-      if (!explicitOverride && normKey === 'msisdn') {
-        if (phoneFallbackIdx === null) {
-          phoneFallbackIdx = detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
-        }
-        if (phoneFallbackIdx >= 0) return phoneFallbackIdx;
-      }
-      return -1;
-    });
-
-    const needsAutoCompute = ruleColIndices.some((idx) => idx <= -5 && idx >= -7);
-    let retYearIdx = -1;
-    let retServedIdx = -1;
-    if (needsAutoCompute && seg.listName === 'retention_lead') {
-      const explicitYear = listMap?.Last_Served_Year?.trim();
-      retYearIdx =
-        explicitYear === COLUMN_MAPPING_NONE_SENTINEL
-          ? -1
-          : explicitYear
-          ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitYear, false)
-          : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Last_Served_Year', true);
-
-      const explicitServed = listMap?.Lifetime_Served?.trim();
-      retServedIdx =
-        explicitServed === COLUMN_MAPPING_NONE_SENTINEL
-          ? -1
-          : explicitServed
-          ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitServed, false)
-          : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Lifetime_Served', true);
+      plan = { ruleColIndices, needsAutoCompute, retYearIdx, retServedIdx };
+      schemaPlanCache.set(schemaKey, plan);
     }
+
+    const { ruleColIndices, needsAutoCompute, retYearIdx, retServedIdx } = plan;
 
     const ruleDefaults = effectiveRules.map((rule) =>
       resolveTemplateValue(rule.defaultValue ?? '', {
@@ -3877,10 +3875,14 @@ export function buildFinalLeadCombinedRows(
       })
     );
 
+    const clmMappedVal = getClmMappingForSubLead(seg.clmId);
     const outColCount = effectiveRules.length;
+    const indices = ds.indices;
+    const tuples = ds.rowTuples;
+
     for (let i = 0; i < srcCount; i++) {
       if (rowTuples.length >= capTotal) break;
-      const srcTuple = ds.rowTuples[ds.indices ? ds.indices[i] : i];
+      const srcTuple = tuples[indices ? indices[i] : i];
       const outTuple = new Array<string>(outColCount);
 
       const autoComputed = needsAutoCompute
@@ -3893,7 +3895,12 @@ export function buildFinalLeadCombinedRows(
 
       for (let c = 0; c < outColCount; c++) {
         const srcIdx = ruleColIndices[c];
-        if (srcIdx === -2) {
+        if (srcIdx >= 0) {
+          const val = srcTuple[srcIdx] ?? '';
+          outTuple[c] = val !== '' ? val : ruleDefaults[c];
+        } else if (srcIdx === -1) {
+          outTuple[c] = ruleDefaults[c];
+        } else if (srcIdx === -2) {
           outTuple[c] = seg.listName;
         } else if (srcIdx === -3) {
           outTuple[c] = seg.mainLeadMapping;
@@ -3905,13 +3912,8 @@ export function buildFinalLeadCombinedRows(
           outTuple[c] = autoComputed ? autoComputed.Logic : ruleDefaults[c];
         } else if (srcIdx === -7) {
           outTuple[c] = autoComputed ? autoComputed.Lead_Status : ruleDefaults[c];
-        } else if (srcIdx === -8) {
-          outTuple[c] = getClmMappingForSubLead(seg.clmId);
-        } else if (srcIdx >= 0) {
-          const val = srcTuple[srcIdx] ?? '';
-          outTuple[c] = val !== '' ? val : ruleDefaults[c];
         } else {
-          outTuple[c] = ruleDefaults[c];
+          outTuple[c] = clmMappedVal;
         }
       }
       rowTuples.push(outTuple);
@@ -3937,19 +3939,36 @@ export function getFinalLeadSummaries(
   const effectiveSelectedMap = computeEffectiveSelectedLeadMap(clmSummaries, selectedLeadCounts);
 
   const orderedListNames: ReadyLeadListId[] = [];
-  const listSet = new Set<ReadyLeadListId>();
+  const byList = new Map<ReadyLeadListId, ClmMappingSummary[]>();
   for (const item of clmSummaries) {
-    if (!listSet.has(item.listName)) {
-      listSet.add(item.listName);
+    let bucket = byList.get(item.listName);
+    if (!bucket) {
+      bucket = [];
+      byList.set(item.listName, bucket);
       orderedListNames.push(item.listName);
     }
+    bucket.push(item);
   }
 
+  const sharedStandardOutputCols =
+    STANDARD_LEAD_COLUMNS.length > 0
+      ? resolveEffectiveProjectionRules([], columnRules).map((r) => r.outputName.trim())
+      : null;
+
   return orderedListNames.map((listName) => {
-    const items = clmSummaries.filter((s) => s.listName === listName);
+    const items = byList.get(listName) ?? [];
+    let totalAfterExclude = 0;
+    let totalLeadLimit = 0;
+    let totalSelected = 0;
+    let isLoaded = false;
+
     const segments: FinalLeadSegmentBreakdown[] = items.map((s) => {
       const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
       const selectedCount = effectiveSelectedMap.get(s.id) ?? 0;
+      totalAfterExclude += s.rowCount;
+      totalLeadLimit += rawLimit;
+      totalSelected += selectedCount;
+      if (s.isLoaded) isLoaded = true;
       return {
         clmId: s.id,
         listName: s.listName,
@@ -3961,19 +3980,52 @@ export function getFinalLeadSummaries(
         isLoaded: s.isLoaded,
       };
     });
-    const unionCols = getSourceColumnsUnionForList(listName);
-    const effectiveRules = resolveEffectiveProjectionRules(unionCols, columnRules);
+
+    const outputColumns =
+      sharedStandardOutputCols ??
+      resolveEffectiveProjectionRules(getSourceColumnsUnionForList(listName), columnRules).map(
+        (r) => r.outputName.trim()
+      );
 
     return {
       listName,
       segments,
-      totalAfterExclude: segments.reduce((sum, s) => sum + s.afterExclude, 0),
-      totalLeadLimit: segments.reduce((sum, s) => sum + s.leadLimit, 0),
-      totalSelected: segments.reduce((sum, s) => sum + s.selectedCount, 0),
-      isLoaded: segments.some((s) => s.isLoaded),
-      outputColumns: effectiveRules.map((r) => r.outputName.trim()),
+      totalAfterExclude,
+      totalLeadLimit,
+      totalSelected,
+      isLoaded,
+      outputColumns,
     };
   });
+}
+
+const MONTH_NAMES_FULL = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+export function formatTargetDateForFilename(dateIso?: string): string {
+  if (dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso.trim())) {
+    const [yStr, mStr, dStr] = dateIso.trim().split('-');
+    const year = Number(yStr);
+    const monthIdx = Number(mStr) - 1;
+    const day = Number(dStr);
+    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31 && year >= 1900) {
+      return `${String(day).padStart(2, '0')}-${MONTH_NAMES_FULL[monthIdx]}-${year}`;
+    }
+  }
+  const now = new Date();
+  return `${String(now.getDate()).padStart(2, '0')}-${MONTH_NAMES_FULL[now.getMonth()]}-${now.getFullYear()}`;
 }
 
 export function exportFinalLeadToXlsx(
@@ -3982,64 +4034,12 @@ export function exportFinalLeadToXlsx(
   filters: CallDetailsFilterConfig | undefined,
   selectedLeadCounts: SelectedLeadCountMap,
   columnRules: FinalLeadColumnRule[] = [],
-  listColumnMappings?: ListColumnMappingMap
+  listColumnMappings?: ListColumnMappingMap,
+  targetDateIso?: string
 ): void {
   const wb = XLSX.utils.book_new();
-  const today = new Date();
-  const dateTag = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
-    today.getDate()
-  ).padStart(2, '0')}`;
-
+  const formattedDate = formatTargetDateForFilename(targetDateIso);
   const clmSummaries = getClmMappingSummaries(dndMappings, filters);
-
-  if (listName === 'all') {
-    const summaries = getFinalLeadSummaries(
-      dndMappings,
-      filters,
-      selectedLeadCounts,
-      columnRules
-    );
-    const summaryRows = summaries.map((s) => ({
-      list_name: s.listName,
-      active_segments: s.segments.filter((seg) => seg.selectedCount > 0).length,
-      after_exclude: s.totalAfterExclude,
-      lead_limit: s.totalLeadLimit,
-      combined_selected_count: s.totalSelected,
-    }));
-    const wsSummary = XLSX.utils.json_to_sheet(summaryRows, {
-      header: [
-        'list_name',
-        'active_segments',
-        'after_exclude',
-        'lead_limit',
-        'combined_selected_count',
-      ],
-    });
-    wsSummary['!cols'] = [{ wch: 28 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 24 }];
-    XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
-
-    const activeLists = summaries.filter((s) => s.totalSelected > 0);
-    for (const s of activeLists) {
-      const combined = buildFinalLeadCombinedRows(
-        s.listName,
-        dndMappings,
-        filters,
-        selectedLeadCounts,
-        columnRules,
-        undefined,
-        clmSummaries,
-        listColumnMappings
-      );
-      if (combined.columns.length === 0) continue;
-      const aoa: string[][] = [combined.columns, ...combined.rowTuples];
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      const sheetName = s.listName.slice(0, 31);
-      XLSX.utils.book_append_sheet(wb, ws, sheetName);
-    }
-
-    XLSX.writeFile(wb, `final_lead_all_combined_${dateTag}.xlsx`);
-    return;
-  }
 
   const combined = buildFinalLeadCombinedRows(
     listName,
@@ -4051,11 +4051,19 @@ export function exportFinalLeadToXlsx(
     clmSummaries,
     listColumnMappings
   );
-  if (combined.columns.length === 0 || combined.rowTuples.length === 0) return;
-  const aoa: string[][] = [combined.columns, ...combined.rowTuples];
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  XLSX.utils.book_append_sheet(wb, ws, listName.slice(0, 31));
-  XLSX.writeFile(wb, `final_lead_${listName}_${dateTag}.xlsx`);
+
+  const mainCohortAoa: string[][] =
+    combined.columns.length > 0 ? [combined.columns, ...combined.rowTuples] : [[]];
+  const wsMainCohort = XLSX.utils.aoa_to_sheet(mainCohortAoa);
+  XLSX.utils.book_append_sheet(wb, wsMainCohort, 'main_cohort');
+
+  const wsSummary = XLSX.utils.aoa_to_sheet([]);
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+
+  const wsDnd = XLSX.utils.aoa_to_sheet([]);
+  XLSX.utils.book_append_sheet(wb, wsDnd, 'DND');
+
+  XLSX.writeFile(wb, `Main Cohort On (${formattedDate}).xlsx`);
 }
 
 function tupleToRecord(columns: string[], tuple: string[]): Record<string, string> {

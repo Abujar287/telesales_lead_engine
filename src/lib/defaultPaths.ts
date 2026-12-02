@@ -1,5 +1,6 @@
 import type {
   BuiltInPathFieldDefinition,
+  CallDetailsFilterConfig,
   ClmMappingDefinition,
   ClmMappingId,
   CustomPathDefinition,
@@ -221,10 +222,28 @@ export const AUTO_PATH_DEFINITIONS = PATH_DEFINITIONS.filter(
   (d) => d.fileType === 'GOOGLE SHEET - AUTO'
 );
 
-export const DEFAULT_PATHS: PathMap = PATH_DEFINITIONS.reduce((acc, def) => {
-  acc[def.key] = def.defaultPath;
-  return acc;
-}, {} as PathMap);
+// [PERSISTED_PATHS_START]
+export const DEFAULT_PATHS: PathMap = {
+  "main_cohort": "H:/My Drive/Python/Telesales_Lead/Main Cohort.xlsx",
+  "second_main_sbu": "H:/My Drive/Python/Telesales_Lead/2nd_Master_SBU.xlsx",
+  "new_reg": "H:/My Drive/Python/Telesales_Lead/new_reg.xlsx",
+  "internal_cold_raw": "H:/My Drive/Python/Telesales_Lead/Internal Cold Call Raw.xlsx",
+  "external_cold_main_raw": "H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\All City Cold.csv",
+  "plus_45": "H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\plus_45.csv",
+  "ib_call": "H:\\My Drive\\Python\\Telesales_Lead\\ib_called_non_ordered_lead.csv",
+  "info_call": "H:/My Drive/Python/Telesales_Lead/info_calls.xlsx",
+  "metabase_DND": "H:/My Drive/Python/Telesales_Lead/metabase dnd list.xlsx",
+  "kam": "H:/My Drive/Python/Telesales_Lead/KAM Tagged Customer List.xlsx",
+  "recent_ordered_customer": "H:/My Drive/Python/Telesales_Lead/recent_ordered_customer.xlsx",
+  "extra_dnd_list_lead": "H:/My Drive/Python/Telesales_Lead/extra_dnd_list_lead.xlsx",
+  "manual_exclude_xlsx": "H:/My Drive/Python/Telesales_Lead/Manual Exclude list.xlsx",
+  "manual_exclude": "https://docs.google.com/spreadsheets/d/1CHppcj1IU6oI2H35_P74GmJMag70e85lx3mYatAXpUE/export?format=csv",
+  "previous_month": "H:/My Drive/Python/Telesales_Lead/Extra_File/Call_Details_For_TS_Cohort.xlsx",
+  "ordered_customer": "H:/My Drive/Python/Telesales_Lead/Partner Ordered Customer list.xlsx",
+  "out_of_area": "H:/My Drive/Python/Telesales_Lead/Extra_File/Out Of Area & S Manager Customer.xlsx",
+  "Shift_Wise_Customer_Status_raw": "H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\Shift_Wise_Customer_Status_raw.csv"
+};
+// [PERSISTED_PATHS_END]
 
 export const ALL_PATH_KEYS: PathKey[] = PATH_DEFINITIONS.map((d) => d.key);
 
@@ -1060,6 +1079,10 @@ export const DEFAULT_FINAL_LEAD_COLUMNS: FinalLeadColumnRule[] = [];
 // [PERSISTED_LIST_COLUMN_MAPPINGS_START]
 export const DEFAULT_LIST_COLUMN_MAPPINGS: ListColumnMappingMap = {};
 // [PERSISTED_LIST_COLUMN_MAPPINGS_END]
+
+// [PERSISTED_CALL_FILTERS_START]
+export const DEFAULT_CALL_DETAILS_FILTERS: CallDetailsFilterConfig | null = null;
+// [PERSISTED_CALL_FILTERS_END]
 
 export function canonicalizeDndId(raw: string): MsisdnListId {
   const clean = raw.trim();

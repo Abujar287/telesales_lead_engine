@@ -124,15 +124,17 @@ export function LeadDatasetPreviewModal({ target, onClose }: LeadDatasetPreviewM
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={data.totalRows === 0}
-              onClick={handleDownloadCsv}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-              <span>Download CSV</span>
-            </button>
+            {target.kind !== 'final_lead' && (
+              <button
+                type="button"
+                disabled={data.totalRows === 0}
+                onClick={handleDownloadCsv}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <span>Download CSV</span>
+              </button>
+            )}
 
             <select
               value={pageSize}

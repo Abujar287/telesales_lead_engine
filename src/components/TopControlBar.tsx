@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
-  CloudDownload,
-  CloudUpload,
   Columns3,
   Download,
   FolderOpen,
-  ListChecks,
   Loader2,
   MoreVertical,
   Play,
@@ -15,22 +12,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AppPage, GitHubStatusResponse } from '../types';
+import type { AppPage } from '../types';
 
 interface TopControlBarProps {
   activePage: AppPage;
   onChangePage: (page: AppPage) => void;
   onOpenSettings: () => void;
   onOpenDndMapping?: () => void;
-  onOpenSelectedLead?: () => void;
-  onOpenColumnManagement?: () => void;
   onExportMappings?: () => void;
   onImportMappings?: (file: File) => void | Promise<void>;
-  onBackupToGitHub?: () => void | Promise<void>;
-  onRestoreFromGitHub?: () => void | Promise<void>;
-  githubStatus?: GitHubStatusResponse | null;
-  onConnectGitHub?: () => void | Promise<void>;
-  isGitHubSyncing?: boolean;
 }
 
 export function TopControlBar({
@@ -38,15 +28,8 @@ export function TopControlBar({
   onChangePage,
   onOpenSettings,
   onOpenDndMapping,
-  onOpenSelectedLead,
-  onOpenColumnManagement,
   onExportMappings,
   onImportMappings,
-  onBackupToGitHub,
-  onRestoreFromGitHub,
-  githubStatus,
-  onConnectGitHub,
-  isGitHubSyncing = false,
 }: TopControlBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -229,59 +212,6 @@ export function TopControlBar({
                     <span>Import Mappings (.xlsx)</span>
                   </button>
 
-                  {(onBackupToGitHub || onRestoreFromGitHub || (githubStatus?.oauthConfigured && !githubStatus?.connected && onConnectGitHub)) && (
-                    <>
-                      <div className="my-1 border-t border-slate-100" />
-
-                      {githubStatus?.oauthConfigured && !githubStatus?.connected && onConnectGitHub && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={isGitHubSyncing}
-                          onClick={() => {
-                            setMenuOpen(false);
-                            void onConnectGitHub();
-                          }}
-                          className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
-                        >
-                          <CloudUpload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                          <span>Connect GitHub</span>
-                        </button>
-                      )}
-
-                      {onBackupToGitHub && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={isGitHubSyncing}
-                          onClick={() => {
-                            setMenuOpen(false);
-                            void onBackupToGitHub();
-                          }}
-                          className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
-                        >
-                          <CloudUpload className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                          <span>Export to GitHub (.xlsx)</span>
-                        </button>
-                      )}
-
-                      {onRestoreFromGitHub && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={isGitHubSyncing}
-                          onClick={() => {
-                            setMenuOpen(false);
-                            void onRestoreFromGitHub();
-                          }}
-                          className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
-                        >
-                          <CloudDownload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                          <span>Import from GitHub (.xlsx)</span>
-                        </button>
-                      )}
-                    </>
-                  )}
                 </div>
               )}
             </div>

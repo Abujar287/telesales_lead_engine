@@ -158,7 +158,6 @@ export type AppPage =
   | 'loader'
   | 'dnd_lists'
   | 'ready_leads'
-  | 'clm_wise'
   | 'column_mapping'
   | 'limit_set'
   | 'final_lead';
@@ -353,59 +352,5 @@ export interface MsisdnPreviewResponse {
   filteredCount: number;
   totalPages: number;
   items: string[];
-}
-
-export interface GitHubSyncSettings {
-  repo: string;
-  branch: string;
-  filePath: string;
-  xlsxFilePath?: string;
-  autoSync: boolean;
-}
-
-export interface GitHubStatusResponse extends GitHubSyncSettings {
-  connected: boolean;
-  authMode: 'oauth' | 'token' | 'none';
-  oauthConfigured: boolean;
-  tokenConfigured: boolean;
-  userLogin?: string;
-  lastSyncedAt?: string;
-  lastCommitSha?: string;
-}
-
-export interface GitHubBackupResponse {
-  ok: boolean;
-  skipped?: boolean;
-  message?: string;
-  error?: string;
-  repo: string;
-  branch: string;
-  filePath: string;
-  xlsxFilePath?: string;
-  commitSha: string;
-  htmlUrl?: string;
-  syncedAt: string;
-}
-
-export interface GitHubRestoreResponse {
-  ok: boolean;
-  sourceType?: 'xlsx' | 'json';
-  repo: string;
-  branch: string;
-  filePath: string;
-  xlsxFilePath?: string;
-  sha: string;
-  htmlUrl?: string;
-  restoredAt: string;
-  config: {
-    paths: PathMap;
-    customPaths?: CustomPathDefinition[];
-    dndMappings?: Partial<LeadDndMappingMap>;
-    callDetailsFilters?: CallDetailsFilterConfig;
-    selectedLeadCounts?: SelectedLeadCountMap;
-    finalLeadColumns?: FinalLeadColumnRule[];
-    listColumnMappings?: ListColumnMappingMap;
-    githubSync?: GitHubSyncSettings;
-  };
 }
 

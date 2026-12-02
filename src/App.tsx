@@ -3,10 +3,9 @@ import { LeadDatasetPreviewModal } from './components/LeadDatasetPreviewModal';
 import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
-import { PageClmWise } from './components/PageClmWise';
 import { PageColumnMapping } from './components/PageColumnMapping';
 import { PageLimitSet } from './components/PageLimitSet';
-import { PathConfigDrawer, type DrawerImportMappingResult } from './components/PathConfigDrawer';
+import { PathConfigDrawer } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
 import { ImportDataToolbar, TopControlBar } from './components/TopControlBar';
@@ -17,13 +16,13 @@ import {
 import {
   CLM_MAPPING_DEFINITIONS,
   customPathsToFieldDefinitions,
+  DEFAULT_CALL_DETAILS_FILTERS,
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_FINAL_LEAD_COLUMNS,
   DEFAULT_LIST_COLUMN_MAPPINGS,
   DEFAULT_PATHS,
   DEFAULT_SELECTED_LEAD_COUNTS,
-  DND_SOURCE_DEFINITIONS,
   INITIAL_DEFAULT_DND_MAPPINGS,
   LOCAL_STORAGE_CALL_FILTERS_KEY,
   LOCAL_STORAGE_COLUMN_MAPPINGS_KEY,
@@ -38,6 +37,7 @@ import {
 } from './lib/defaultPaths';
 import {
   computeClientMsisdnLists,
+  getClmMappingSummaries,
   getReadyLeadSummaries,
   getTotalStepsForPathKey,
   getWorkerConcurrency,
@@ -54,10 +54,6 @@ import type {
   ClmMappingId,
   CustomPathDefinition,
   FinalLeadColumnRule,
-  GitHubBackupResponse,
-  GitHubRestoreResponse,
-  GitHubStatusResponse,
-  GitHubSyncSettings,
   LeadDndMappingMap,
   ListColumnMappingMap,
   MsisdnListId,
@@ -102,7 +98,14 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
 }
 
 function loadCallDetailsFilters(): CallDetailsFilterConfig {
-  const fallback = createDefaultCallFilters();
+  const persisted = DEFAULT_CALL_DETAILS_FILTERS;
+  const fallback =
+    persisted?.acquisition?.acquisition_dial?.startDate &&
+    persisted?.acquisition?.acquisition_ans?.startDate &&
+    persisted?.retention?.dial?.startDate &&
+    persisted?.retention?.answer?.startDate
+      ? persisted
+      : createDefaultCallFilters();
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_CALL_FILTERS_KEY);
     if (!raw) return fallback;
@@ -142,14 +145,6 @@ function clonePersistedDndMappings(): LeadDndMappingMap {
   const copy = {} as LeadDndMappingMap;
   for (const def of READY_LEAD_DEFINITIONS) {
     copy[def.id] = [...(DEFAULT_DND_MAPPINGS[def.id] ?? INITIAL_DEFAULT_DND_MAPPINGS[def.id])];
-  }
-  return copy;
-}
-
-function cloneInitialDndMappings(): LeadDndMappingMap {
-  const copy = {} as LeadDndMappingMap;
-  for (const def of READY_LEAD_DEFINITIONS) {
-    copy[def.id] = [...INITIAL_DEFAULT_DND_MAPPINGS[def.id]];
   }
   return copy;
 }
@@ -403,7 +398,6 @@ function persistConfigToServer(payload: {
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
   listColumnMappings?: ListColumnMappingMap;
-  githubSync?: GitHubSyncSettings;
 }): Promise<void> {
   const job = clientConfigSyncChain.then(async () => {
     try {
@@ -594,15 +588,10 @@ export default function App() {
   const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [drawerSection, setDrawerSection] = useState<
-    'paths' | 'dnd' | 'selected_lead' | 'column_management'
-  >('paths');
+  const [drawerSection, setDrawerSection] = useState<'paths' | 'dnd'>('paths');
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [mappingNotice, setMappingNotice] = useState<string | null>(null);
-  const [githubStatus, setGithubStatus] = useState<GitHubStatusResponse | null>(null);
-  const [isGitHubSyncing, setIsGitHubSyncing] = useState<boolean>(false);
-  const githubAutoTimerRef = useRef<number | null>(null);
   const latestMappingSnapshotRef = useRef<{
     paths: PathMap;
     customPaths: CustomPathDefinition[];
@@ -766,141 +755,26 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const refreshGitHubStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/github/status');
-      if (!res.ok) return;
-      const data = (await res.json()) as GitHubStatusResponse;
-      setGithubStatus(data);
-    } catch {
-      // Ignore if unavailable
-    }
+  const handleChangeSelectedLeadCount = useCallback((clmId: ClmMappingId, count: number) => {
+    setSelectedLeadCounts((prev) => {
+      const next: SelectedLeadCountMap = { ...prev };
+      if (count > 0) {
+        next[clmId] = Math.floor(count);
+      } else {
+        delete next[clmId];
+      }
+      saveSelectedLeadCounts(next);
+      void persistConfigToServer({ selectedLeadCounts: next });
+      return next;
+    });
   }, []);
 
-  useEffect(() => {
-    void refreshGitHubStatus();
-  }, [refreshGitHubStatus]);
-
-  useEffect(() => {
-    const handleOAuthMessage = (event: MessageEvent) => {
-      const origin = event.origin || '';
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
-        return;
-      }
-      if (event.data?.type === 'GITHUB_OAUTH_SUCCESS') {
-        void refreshGitHubStatus();
-        setMappingNotice(
-          event.data?.login
-            ? `Connected GitHub account @${String(event.data.login)}.`
-            : 'Connected GitHub account.'
-        );
-      }
-    };
-    window.addEventListener('message', handleOAuthMessage);
-    return () => window.removeEventListener('message', handleOAuthMessage);
-  }, [refreshGitHubStatus]);
-
-  const scheduleAutoGitHubBackup = useCallback(
-    (partial?: {
-      paths?: PathMap;
-      customPaths?: CustomPathDefinition[];
-      dndMappings?: Partial<LeadDndMappingMap>;
-      callDetailsFilters?: CallDetailsFilterConfig;
-      selectedLeadCounts?: SelectedLeadCountMap;
-      finalLeadColumns?: FinalLeadColumnRule[];
-      listColumnMappings?: ListColumnMappingMap;
-    }) => {
-      if (!githubStatus?.connected || !githubStatus?.autoSync) return;
-      if (githubAutoTimerRef.current !== null) {
-        window.clearTimeout(githubAutoTimerRef.current);
-      }
-      const snapshot = {
-        ...latestMappingSnapshotRef.current,
-        ...partial,
-      };
-      githubAutoTimerRef.current = window.setTimeout(async () => {
-        githubAutoTimerRef.current = null;
-        try {
-          const res = await fetch('/api/github/backup', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'XMLHttpRequest',
-            },
-            body: JSON.stringify({
-              ...snapshot,
-              commitMessage: 'Auto-save mapping update to GitHub',
-            }),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as GitHubBackupResponse;
-            if (data.ok && !data.skipped) {
-              setGithubStatus((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      lastSyncedAt: data.syncedAt,
-                      lastCommitSha: data.commitSha,
-                    }
-                  : prev
-              );
-            }
-          }
-        } catch {
-          // Non-fatal background auto-sync failure
-        }
-      }, 700);
-    },
-    [githubStatus?.connected, githubStatus?.autoSync]
-  );
-
-  const handleChangeSelectedLeadCount = useCallback(
-    (clmId: ClmMappingId, count: number) => {
-      setSelectedLeadCounts((prev) => {
-        const next: SelectedLeadCountMap = { ...prev };
-        if (count > 0) {
-          next[clmId] = Math.floor(count);
-        } else {
-          delete next[clmId];
-        }
-        saveSelectedLeadCounts(next);
-        void persistConfigToServer({ selectedLeadCounts: next });
-        scheduleAutoGitHubBackup({ selectedLeadCounts: next });
-        return next;
-      });
-    },
-    [scheduleAutoGitHubBackup]
-  );
-
-  const handleBulkChangeSelectedLeadCounts = useCallback(
-    (nextCounts: SelectedLeadCountMap) => {
-      const normalized = normalizeSelectedLeadCounts(nextCounts);
-      setSelectedLeadCounts(normalized);
-      saveSelectedLeadCounts(normalized);
-      void persistConfigToServer({ selectedLeadCounts: normalized });
-      scheduleAutoGitHubBackup({ selectedLeadCounts: normalized });
-    },
-    [scheduleAutoGitHubBackup]
-  );
-
-  const handleChangeFinalLeadColumns = useCallback(
-    (nextCols: FinalLeadColumnRule[]) => {
-      const normalized = normalizeFinalLeadColumns(nextCols);
-      setFinalLeadColumns(normalized);
-      saveFinalLeadColumns(normalized);
-      void persistConfigToServer({ finalLeadColumns: normalized });
-      scheduleAutoGitHubBackup({ finalLeadColumns: normalized });
-    },
-    [scheduleAutoGitHubBackup]
-  );
-
-  const handleResetFinalLeadColumns = useCallback(() => {
-    const empty: FinalLeadColumnRule[] = [...DEFAULT_FINAL_LEAD_COLUMNS];
-    setFinalLeadColumns(empty);
-    saveFinalLeadColumns(empty);
-    void persistConfigToServer({ finalLeadColumns: empty });
-    scheduleAutoGitHubBackup({ finalLeadColumns: empty });
-  }, [scheduleAutoGitHubBackup]);
+  const handleBulkChangeSelectedLeadCounts = useCallback((nextCounts: SelectedLeadCountMap) => {
+    const normalized = normalizeSelectedLeadCounts(nextCounts);
+    setSelectedLeadCounts(normalized);
+    saveSelectedLeadCounts(normalized);
+    void persistConfigToServer({ selectedLeadCounts: normalized });
+  }, []);
 
   const handleChangeListColumnMappingCell = useCallback(
     (listName: ReadyLeadListId, targetCol: string, sourceCol: string) => {
@@ -919,55 +793,35 @@ export default function App() {
         }
         saveListColumnMappings(next);
         void persistConfigToServer({ listColumnMappings: next });
-        scheduleAutoGitHubBackup({ listColumnMappings: next });
         return next;
       });
     },
-    [scheduleAutoGitHubBackup]
+    []
   );
 
-  const handleBulkReplaceListColumnMappings = useCallback(
-    (nextMappings: ListColumnMappingMap) => {
-      const normalized = normalizeListColumnMappings(nextMappings);
-      setListColumnMappings(normalized);
-      saveListColumnMappings(normalized);
-      void persistConfigToServer({ listColumnMappings: normalized });
-      scheduleAutoGitHubBackup({ listColumnMappings: normalized });
-    },
-    [scheduleAutoGitHubBackup]
-  );
+  const handleBulkReplaceListColumnMappings = useCallback((nextMappings: ListColumnMappingMap) => {
+    const normalized = normalizeListColumnMappings(nextMappings);
+    setListColumnMappings(normalized);
+    saveListColumnMappings(normalized);
+    void persistConfigToServer({ listColumnMappings: normalized });
+  }, []);
 
-  const handleChangeLeadDnd = useCallback(
-    (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
-      setDndMappings((prev) => {
-        const next: Partial<LeadDndMappingMap> = {
-          ...prev,
-          [leadId]: Array.from(new Set(nextIds)),
-        };
-        saveDndMappings(next);
-        void persistConfigToServer({ dndMappings: next });
-        scheduleAutoGitHubBackup({ dndMappings: next });
-        return next;
-      });
-    },
-    [scheduleAutoGitHubBackup]
-  );
-
-  const handleResetAllDndMappings = useCallback(() => {
-    const defaults = cloneInitialDndMappings();
-    setDndMappings(defaults);
-    saveDndMappings(defaults);
-    void persistConfigToServer({ dndMappings: defaults });
-    scheduleAutoGitHubBackup({ dndMappings: defaults });
-  }, [scheduleAutoGitHubBackup]);
+  const handleChangeLeadDnd = useCallback((leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
+    setDndMappings((prev) => {
+      const next: Partial<LeadDndMappingMap> = {
+        ...prev,
+        [leadId]: Array.from(new Set(nextIds)),
+      };
+      saveDndMappings(next);
+      void persistConfigToServer({ dndMappings: next });
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
-      }
-      if (githubAutoTimerRef.current !== null) {
-        window.clearTimeout(githubAutoTimerRef.current);
       }
       if (queueFlushRafRef.current !== null) {
         window.cancelAnimationFrame(queueFlushRafRef.current);
@@ -1196,11 +1050,6 @@ export default function App() {
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
       });
-      scheduleAutoGitHubBackup({
-        paths: nextPaths,
-        customPaths: nextCustomPaths,
-        dndMappings: nextDndMappings,
-      });
 
       if (lastScannedFiles.length > 0) {
         applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
@@ -1230,23 +1079,6 @@ export default function App() {
       setApiError(err instanceof Error ? err.message : 'Failed to save configuration');
     } finally {
       setIsSavingPaths(false);
-    }
-  };
-
-  const handleResetDefaults = async () => {
-    const defaults = { ...DEFAULT_PATHS };
-    setPaths(defaults);
-    saveLocalPaths(defaults);
-    await persistConfigToServer({ paths: defaults, customPaths });
-    scheduleAutoGitHubBackup({ paths: defaults, customPaths });
-    if (lastScannedFiles.length > 0) {
-      applyFolderEntriesAgainstPaths(lastScannedFiles, defaults, customPaths);
-    } else {
-      setQueueItems(buildQueueFromMatches(defaults, customPaths, stagedMatchesRef.current));
-      setIsCompletedForSelection(false);
-      setIsCancelled(false);
-      setElapsedMs(0);
-      setQueueResetVersion((v) => v + 1);
     }
   };
 
@@ -1284,7 +1116,7 @@ export default function App() {
   );
 
   const handleImportMappingsXlsx = useCallback(
-    async (file: File): Promise<DrawerImportMappingResult> => {
+    async (file: File): Promise<void> => {
       setApiError(null);
       const parsed = await parseMappingsFromXlsxFile(file, paths, callDetailsFilters);
 
@@ -1344,15 +1176,6 @@ export default function App() {
         finalLeadColumns: nextFinalLeadColumns,
         listColumnMappings: nextListColumnMappings,
       });
-      scheduleAutoGitHubBackup({
-        paths: nextPaths,
-        customPaths: nextCustomPaths,
-        dndMappings: nextDndMappings,
-        callDetailsFilters: nextCallFilters,
-        selectedLeadCounts: nextSelectedLeadCounts,
-        finalLeadColumns: nextFinalLeadColumns,
-        listColumnMappings: nextListColumnMappings,
-      });
 
       if (lastScannedFiles.length > 0) {
         applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
@@ -1402,14 +1225,6 @@ export default function App() {
           ? `Imported ${parts.join(', ')} from ${file.name}`
           : `Imported mappings from ${file.name}`;
       showMappingNotice(summaryText);
-
-      return {
-        paths: nextPaths,
-        customPaths: nextCustomPaths,
-        dndMappings: nextDndMappings,
-        finalLeadColumns: nextFinalLeadColumns,
-        summaryText,
-      };
     },
     [
       paths,
@@ -1421,217 +1236,9 @@ export default function App() {
       listColumnMappings,
       lastScannedFiles,
       applyFolderEntriesAgainstPaths,
-      scheduleAutoGitHubBackup,
       showMappingNotice,
     ]
   );
-
-  const handleConnectGitHub = useCallback(async () => {
-    setApiError(null);
-    const res = await fetch('/api/auth/github/url');
-    const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
-    if (!res.ok || !data.url) {
-      throw new Error(data.error || 'Unable to start GitHub OAuth sign-in');
-    }
-    const popup = window.open(data.url, 'github_oauth_popup', 'width=600,height=700');
-    if (!popup) {
-      throw new Error('Popup was blocked. Allow popups to connect GitHub.');
-    }
-  }, []);
-
-  const handleDisconnectGitHub = useCallback(async () => {
-    setApiError(null);
-    await fetch('/api/auth/github/logout', {
-      method: 'POST',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' },
-    });
-    await refreshGitHubStatus();
-    showMappingNotice('Disconnected GitHub OAuth session.');
-  }, [refreshGitHubStatus, showMappingNotice]);
-
-  const handleSaveGitHubSettings = useCallback(
-    async (settings: GitHubSyncSettings) => {
-      setApiError(null);
-      const res = await fetch('/api/github/settings', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify(settings),
-      });
-      const data = (await res.json().catch(() => ({}))) as GitHubSyncSettings & { error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to save GitHub settings');
-      }
-      await refreshGitHubStatus();
-      showMappingNotice(`GitHub target saved (${data.repo} · ${data.branch} · ${data.filePath}).`);
-    },
-    [refreshGitHubStatus, showMappingNotice]
-  );
-
-  const handleBackupToGitHub = useCallback(
-    async (overridePaths?: PathMap, overrideCustomPaths?: CustomPathDefinition[]) => {
-      setApiError(null);
-      setIsGitHubSyncing(true);
-      try {
-        const nextPaths = overridePaths ?? paths;
-        const nextCustomPaths = overrideCustomPaths ?? customPaths;
-        const res = await fetch('/api/github/backup', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-          },
-            body: JSON.stringify({
-              paths: nextPaths,
-              customPaths: nextCustomPaths,
-              dndMappings,
-              callDetailsFilters,
-              selectedLeadCounts,
-              finalLeadColumns,
-              listColumnMappings,
-              commitMessage: 'Manual mapping JSON backup from Telesales Lead Engine',
-            }),
-          });
-          const data = (await res.json().catch(() => ({}))) as GitHubBackupResponse & {
-            error?: string;
-            message?: string;
-          };
-          if (!res.ok || data.skipped || !data.ok) {
-            throw new Error(data.error || data.message || 'GitHub backup failed');
-          }
-          const shortSha = (data.commitSha || '').slice(0, 7) || 'committed';
-          setGithubStatus((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  lastSyncedAt: data.syncedAt,
-                  lastCommitSha: data.commitSha,
-                }
-              : prev
-          );
-          showMappingNotice(
-            `Exported ${data.xlsxFilePath || 'telesales_mappings.xlsx'} to GitHub ${data.repo} (${shortSha}).`
-          );
-          return data;
-        } finally {
-          setIsGitHubSyncing(false);
-        }
-      },
-      [
-        paths,
-        customPaths,
-        dndMappings,
-        callDetailsFilters,
-        selectedLeadCounts,
-        finalLeadColumns,
-        listColumnMappings,
-        showMappingNotice,
-      ]
-    );
-
-  const handleRestoreFromGitHub = useCallback(async (): Promise<DrawerImportMappingResult> => {
-    setApiError(null);
-    setIsGitHubSyncing(true);
-    try {
-      const res = await fetch('/api/github/restore', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({}),
-      });
-      const data = (await res.json().catch(() => ({}))) as GitHubRestoreResponse & {
-        error?: string;
-      };
-      if (!res.ok || !data.config) {
-        throw new Error(data.error || 'GitHub restore failed');
-      }
-
-      const nextPaths = { ...DEFAULT_PATHS, ...data.config.paths };
-      const normalizedCustom = normalizeCustomConfigEntries(data.config.customPaths ?? []);
-      const nextCustomPaths = normalizedCustom.customPaths;
-      const nextDndMappings = data.config.dndMappings
-        ? { ...clonePersistedDndMappings(), ...normalizeDndMappings(data.config.dndMappings) }
-        : dndMappings;
-
-      setPaths(nextPaths);
-      saveLocalPaths(nextPaths);
-      setCustomPaths(nextCustomPaths);
-      saveCustomPaths(nextCustomPaths);
-      setDndMappings(nextDndMappings);
-      saveDndMappings(nextDndMappings);
-      if (data.config.callDetailsFilters) {
-        setCallDetailsFilters(data.config.callDetailsFilters);
-        saveCallDetailsFilters(data.config.callDetailsFilters);
-      }
-      if (data.config.selectedLeadCounts) {
-        const nextSel = normalizeSelectedLeadCounts(data.config.selectedLeadCounts);
-        setSelectedLeadCounts(nextSel);
-        saveSelectedLeadCounts(nextSel);
-      }
-      let nextFinalCols = finalLeadColumns;
-      if (Array.isArray(data.config.finalLeadColumns)) {
-        nextFinalCols = normalizeFinalLeadColumns(data.config.finalLeadColumns);
-        setFinalLeadColumns(nextFinalCols);
-        saveFinalLeadColumns(nextFinalCols);
-      }
-      if (data.config.listColumnMappings) {
-        const nextListCols = normalizeListColumnMappings(data.config.listColumnMappings);
-        setListColumnMappings(nextListCols);
-        saveListColumnMappings(nextListCols);
-      }
-
-      if (lastScannedFiles.length > 0) {
-        applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
-      } else {
-        const validKeys = new Set(getAllDefinitions(nextCustomPaths).map((d) => d.key));
-        const currentMatches: Partial<Record<string, StagedMatchInfo>> = {};
-        for (const [k, info] of Object.entries({
-          ...stagedMatchesRef.current,
-          ...manualMatchesRef.current,
-        })) {
-          if (info && validKeys.has(k)) {
-            currentMatches[k] = info;
-          }
-        }
-        stagedMatchesRef.current = currentMatches;
-        setStagedMatches(currentMatches);
-        setQueueItems(buildQueueFromMatches(nextPaths, nextCustomPaths, currentMatches));
-        setIsCompletedForSelection(false);
-        setIsCancelled(false);
-        setElapsedMs(0);
-        setQueueResetVersion((v) => v + 1);
-      }
-
-      await refreshGitHubStatus();
-      const importedTarget =
-        data.sourceType === 'xlsx'
-          ? data.xlsxFilePath || 'telesales_mappings.xlsx'
-          : data.filePath;
-      const summaryText = `Imported mappings from GitHub (${data.repo}/${importedTarget})`;
-      showMappingNotice(summaryText);
-
-      return {
-        paths: nextPaths,
-        customPaths: nextCustomPaths,
-        dndMappings: nextDndMappings,
-        finalLeadColumns: nextFinalCols,
-        summaryText,
-      };
-    } finally {
-      setIsGitHubSyncing(false);
-    }
-  }, [
-    dndMappings,
-    finalLeadColumns,
-    lastScannedFiles,
-    applyFolderEntriesAgainstPaths,
-    refreshGitHubStatus,
-    showMappingNotice,
-  ]);
 
   const flushQueuePatches = useCallback(() => {
     queueFlushRafRef.current = null;
@@ -1945,6 +1552,7 @@ export default function App() {
 
       window.setTimeout(() => {
         getReadyLeadSummaries(dndMappings, callDetailsFilters, customPaths);
+        getClmMappingSummaries(dndMappings, callDetailsFilters, customPaths);
       }, 0);
     } catch (err) {
       if (isAbortError(err) || abortController.signal.aborted) {
@@ -1989,15 +1597,6 @@ export default function App() {
     [localPathDefinitions, stagedMatches]
   );
 
-  const totalDndRulesCount = useMemo(
-    () =>
-      READY_LEAD_DEFINITIONS.reduce(
-        (sum, lead) => sum + (dndMappings[lead.id]?.length ?? 0),
-        0
-      ),
-    [dndMappings]
-  );
-
   return (
     <div className="min-h-screen w-full bg-slate-50 text-slate-900">
       <TopControlBar
@@ -2011,14 +1610,6 @@ export default function App() {
           setDrawerSection('dnd');
           setIsDrawerOpen(true);
         }}
-        onOpenSelectedLead={() => {
-          setDrawerSection('selected_lead');
-          setIsDrawerOpen(true);
-        }}
-        onOpenColumnManagement={() => {
-          setDrawerSection('column_management');
-          setIsDrawerOpen(true);
-        }}
         onExportMappings={() => handleExportMappingsXlsx()}
         onImportMappings={async (file) => {
           try {
@@ -2029,29 +1620,6 @@ export default function App() {
             );
           }
         }}
-        onBackupToGitHub={async () => {
-          try {
-            await handleBackupToGitHub();
-          } catch (err) {
-            setApiError(err instanceof Error ? err.message : 'GitHub backup failed');
-          }
-        }}
-        onRestoreFromGitHub={async () => {
-          try {
-            await handleRestoreFromGitHub();
-          } catch (err) {
-            setApiError(err instanceof Error ? err.message : 'GitHub restore failed');
-          }
-        }}
-        githubStatus={githubStatus}
-        onConnectGitHub={async () => {
-          try {
-            await handleConnectGitHub();
-          } catch (err) {
-            setApiError(err instanceof Error ? err.message : 'GitHub connect failed');
-          }
-        }}
-        isGitHubSyncing={isGitHubSyncing}
       />
 
       <main className="w-full px-4 sm:px-6 py-5 space-y-5">
@@ -2165,9 +1733,9 @@ export default function App() {
                 setCallDetailsFilters(nextFilters);
                 saveCallDetailsFilters(nextFilters);
                 void persistConfigToServer({ callDetailsFilters: nextFilters });
-                scheduleAutoGitHubBackup({ callDetailsFilters: nextFilters });
                 window.setTimeout(() => {
                   getReadyLeadSummaries(dndMappings, nextFilters, customPaths);
+                  getClmMappingSummaries(dndMappings, nextFilters, customPaths);
                 }, 0);
               }}
               dataVersion={dataVersion}
@@ -2191,18 +1759,6 @@ export default function App() {
                 setDrawerSection('dnd');
                 setIsDrawerOpen(true);
               }}
-            />
-          </div>
-        )}
-
-        {visitedPages.has('clm_wise') && (
-          <div className={activePage === 'clm_wise' ? '' : 'hidden'}>
-            <PageClmWise
-              dataVersion={dataVersion}
-              isProcessing={isProcessing}
-              filters={callDetailsFilters}
-              dndMappings={dndMappings}
-              customPaths={customPaths}
             />
           </div>
         )}
@@ -2247,7 +1803,6 @@ export default function App() {
               selectedLeadCounts={selectedLeadCounts}
               finalLeadColumns={finalLeadColumns}
               listColumnMappings={listColumnMappings}
-              onOpenColumnManagement={() => handleChangePage('column_mapping')}
             />
           </div>
         )}
@@ -2271,44 +1826,19 @@ export default function App() {
         onStageManualFile={handleStageManualFile}
       />
 
-      {/* Full Path Settings Drawer (with DND Mapping, Selected Lead & Column Management Sections) */}
+      {/* Full Path Settings & DND Mapping Drawer */}
       <PathConfigDrawer
         isOpen={isDrawerOpen}
         initialSection={drawerSection}
         paths={paths}
         customPaths={customPaths}
         dndMappings={dndMappings}
-        selectedLeadCounts={selectedLeadCounts}
-        finalLeadColumns={finalLeadColumns}
-        filters={callDetailsFilters}
-        dataVersion={dataVersion}
         stagedMatches={stagedMatches}
         isSaving={isSavingPaths}
         onClose={() => setIsDrawerOpen(false)}
         onSavePaths={handleSavePaths}
         onStageManualFile={handleStageManualFile}
-        onResetDefaults={handleResetDefaults}
         onChangeDndMapping={handleChangeLeadDnd}
-        onResetAllDndMappings={handleResetAllDndMappings}
-        onChangeSelectedLeadCount={handleChangeSelectedLeadCount}
-        onBulkChangeSelectedLeadCounts={handleBulkChangeSelectedLeadCounts}
-        onChangeFinalLeadColumns={handleChangeFinalLeadColumns}
-        onResetFinalLeadColumns={handleResetFinalLeadColumns}
-        onExportMappings={handleExportMappingsXlsx}
-        onImportMappings={handleImportMappingsXlsx}
-        githubStatus={githubStatus}
-        isGitHubSyncing={isGitHubSyncing}
-        onConnectGitHub={async () => {
-          try {
-            await handleConnectGitHub();
-          } catch (err) {
-            setApiError(err instanceof Error ? err.message : 'GitHub connect failed');
-          }
-        }}
-        onDisconnectGitHub={handleDisconnectGitHub}
-        onSaveGitHubSettings={handleSaveGitHubSettings}
-        onBackupToGitHub={handleBackupToGitHub}
-        onRestoreFromGitHub={handleRestoreFromGitHub}
       />
     </div>
   );
