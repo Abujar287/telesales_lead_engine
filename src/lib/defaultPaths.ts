@@ -272,6 +272,58 @@ export const AUTO_EXTRA_LEAD_COLUMNS: readonly string[] = [
   'Lead_Status',
 ];
 
+export const SUB_LEAD_TO_CLM_MAPPING: Record<string, string> = {
+  ac_17_to_21: 'ac_17_to_21',
+  appliance_17_to_21: 'appliance_17_to_21',
+  beauty_17_to_21: 'beauty_17_to_21',
+  cleaning_17_to_21: 'cleaning_17_to_21',
+  shifting_renovation_vehicle_healthcare_17_to_21: 'shifting_renovation_vehicle_healthcare_17_to_21',
+  other_sbu_lead_17_to_21: 'other_sbu_lead_17_to_21',
+  ac_22_to_27: 'ac_22_to_27',
+  appliance_22_to_27: 'appliance_22_to_27',
+  beauty_22_to_27: 'beauty_22_to_27',
+  cleaning_22_to_27: 'cleaning_22_to_27',
+  shifting_renovation_vehicle_healthcare_22_to_27: 'shifting_renovation_vehicle_healthcare_22_to_27',
+  other_sbu_lead_22_to_27: 'other_sbu_lead_22_to_27',
+  zero_served_lead_17_to_21: 'zero_served_lead_17_to_21',
+  zero_served_lead_22_to_27: 'zero_served_lead_22_to_27',
+  reg_this_month: 'reg_this_month',
+  info_call_lead: 'info_call_lead',
+  internal_aqn_lead_17: 'internal_aqn_lead_17_to_21',
+  internal_aqn_lead_18: 'internal_aqn_lead_17_to_21',
+  internal_aqn_lead_19: 'internal_aqn_lead_17_to_21',
+  internal_aqn_lead_20: 'internal_aqn_lead_17_to_21',
+  internal_aqn_lead_21: 'internal_aqn_lead_17_to_21',
+  internal_aqn_lead_22: 'internal_aqn_lead_22_to_27',
+  internal_aqn_lead_23: 'internal_aqn_lead_22_to_27',
+  internal_aqn_lead_24: 'internal_aqn_lead_22_to_27',
+  internal_aqn_lead_25: 'internal_aqn_lead_22_to_27',
+  internal_aqn_lead_26: 'internal_aqn_lead_22_to_27',
+  internal_aqn_lead_27: 'internal_aqn_lead_22_to_27',
+  'external_lead_DHK Daraz': 'external_aqn_lead',
+  external_lead_CTG: 'external_aqn_lead',
+  external_lead_DHK: 'external_aqn_lead',
+  'external_lead_DHK Pathao': 'external_aqn_lead',
+  'external_lead_DHK H&C': 'external_aqn_lead',
+  'external_lead_DHK H&C Female': 'external_aqn_lead',
+  'external_lead_DHK gp star': 'external_aqn_lead',
+  unlvr_lead: '>30k order amount fahim bhai',
+  ib_call_lead: 'ib_call_lead',
+  plus_80_sec_new_reg_lead: 'plus_80_sec_new_reg_lead',
+  '80+ S AQN Created=0': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK': 'plus_80_sec_internal_lead',
+  '80+ S AQN CTG': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK Pathao': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK Daraz': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK H&C': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK H&C Female': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK gp star': 'plus_80_sec_internal_lead',
+};
+
+export function getClmMappingForSubLead(subLeadId: string): string {
+  return SUB_LEAD_TO_CLM_MAPPING[subLeadId] ?? subLeadId;
+}
+
 export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
   const trimmed = (rawPath || '').trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
   if (/^https?:\/\//.test(trimmed)) return 'GOOGLE SHEET - AUTO';

@@ -28,6 +28,7 @@ import type {
 import {
   AUTO_EXTRA_LEAD_COLUMNS,
   CLM_MAPPING_DEFINITIONS,
+  getClmMappingForSubLead,
   READY_LEAD_DEFINITIONS,
   RETENTION_CLM_DEFINITIONS,
   STANDARD_LEAD_COLUMNS,
@@ -645,7 +646,7 @@ function applyPostProcessingRules(
         clmVal = '80+ S AQN DHK';
         code = 113;
       }
-      tuple[clmIdx] = clmVal;
+      tuple[clmIdx] = getClmMappingForSubLead(clmVal);
       bucketCodes[i] = code;
     }
 
@@ -697,7 +698,7 @@ function applyPostProcessingRules(
       const usedNorm = usedVal.toLowerCase().replace(/\s+/g, '_');
 
       if (leadSourceUpper === 'UNLVR' && lower === 'dhk') {
-        tuple[clmIdx] = 'unlvr_lead';
+        tuple[clmIdx] = getClmMappingForSubLead('unlvr_lead');
         unlvrTuples.push(tuple);
         unlvrMsisdns.push(allMsisdns[i] || '');
         continue;
@@ -733,7 +734,7 @@ function applyPostProcessingRules(
           code = 123;
         }
 
-        tuple[clmIdx] = clmVal;
+        tuple[clmIdx] = getClmMappingForSubLead(clmVal);
         extTuples.push(tuple);
         extMsisdns.push(allMsisdns[i] || '');
         extCodes.push(code);
@@ -801,7 +802,7 @@ function applyPostProcessingRules(
         const yrSuffix = yr % 100; // 17..27
         bucketCodes[i] = yrSuffix;
         tuple[mainLeadColIdx] = yr <= 2021 ? '17_to_21' : '22_to_27';
-        tuple[clmIdx] = `internal_aqn_lead_${yrSuffix}`;
+        tuple[clmIdx] = getClmMappingForSubLead(`internal_aqn_lead_${yrSuffix}`);
       } else {
         bucketCodes[i] = 0;
         tuple[mainLeadColIdx] = '';
@@ -2853,6 +2854,10 @@ function projectStandardColumnsForResult(
     if (explicit) {
       return resolveColumnIndexByName(res.columns, res.rowTuples, explicit, false);
     }
+    if (stdCol === 'CLM_Mapping') {
+      const leadMapIdx = resolveColumnIndexByName(res.columns, res.rowTuples, 'lead_mapping', false);
+      if (leadMapIdx >= 0) return leadMapIdx;
+    }
     return resolveColumnIndexByName(res.columns, res.rowTuples, stdCol, true);
   });
 
@@ -2944,7 +2949,8 @@ export function computeAutoLeadColumnsForRow(
 function appendAutoLeadMetaColumns(
   res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
   listName: ReadyLeadListId,
-  columnMapping?: Record<string, string>
+  columnMapping?: Record<string, string>,
+  clmId?: string
 ): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
   if (res.columns.length === 0) return res;
 
@@ -2970,6 +2976,11 @@ function appendAutoLeadMetaColumns(
   const teamOutIdx = ensureCol('Team');
   const logicOutIdx = ensureCol('Logic');
   const statusOutIdx = ensureCol('Lead_Status');
+
+  const clmMappingOutIdx = lowerIdxMap.get('clm_mapping') ?? -1;
+  const leadMappingSrcIdx = lowerIdxMap.get('lead_mapping') ?? -1;
+  const skipClmMapping = Boolean(columnMapping?.CLM_Mapping?.trim());
+  const fixedClmMappingVal = clmId ? getClmMappingForSubLead(clmId) : null;
 
   let yearColIdx = -1;
   let servedColIdx = -1;
@@ -3008,6 +3019,14 @@ function appendAutoLeadMetaColumns(
     }
     for (let c = baseColCount; c < outColCount; c++) {
       outTuple[c] = '';
+    }
+
+    if (!skipClmMapping && clmMappingOutIdx >= 0) {
+      if (fixedClmMappingVal !== null) {
+        outTuple[clmMappingOutIdx] = fixedClmMappingVal;
+      } else if (leadMappingSrcIdx >= 0) {
+        outTuple[clmMappingOutIdx] = srcTuple[leadMappingSrcIdx] ?? '';
+      }
     }
 
     const yearVal = yearColIdx >= 0 ? srcTuple[yearColIdx] ?? '' : '';
@@ -3080,9 +3099,19 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
       ? target.listName
       : null;
 
+  const targetClmId: string | undefined =
+    target.kind === 'clm_mapping' || target.kind === 'retention_clm'
+      ? target.clmId
+      : undefined;
+
   if (target.kind === 'clm_mapping' && (target.applyStandardColumns || target.columnMapping)) {
     resolved = projectStandardColumnsForResult(resolved, target.columnMapping);
-    resolved = appendAutoLeadMetaColumns(resolved, target.listName, target.columnMapping);
+    resolved = appendAutoLeadMetaColumns(
+      resolved,
+      target.listName,
+      target.columnMapping,
+      targetClmId
+    );
   } else if (
     'visibleColumns' in target &&
     target.visibleColumns &&
@@ -3090,10 +3119,10 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
   ) {
     resolved = projectColumnsForResult(resolved, target.visibleColumns);
     if (targetListName) {
-      resolved = appendAutoLeadMetaColumns(resolved, targetListName);
+      resolved = appendAutoLeadMetaColumns(resolved, targetListName, undefined, targetClmId);
     }
   } else if (targetListName) {
-    resolved = appendAutoLeadMetaColumns(resolved, targetListName);
+    resolved = appendAutoLeadMetaColumns(resolved, targetListName, undefined, targetClmId);
   }
   return resolved;
 }
@@ -3356,6 +3385,7 @@ export const FINAL_LEAD_META_COLUMNS = {
   LIST_NAME: '__meta_list_name__',
   MAIN_LEAD_MAPPING: '__meta_main_lead_mapping__',
   SUB_LEAD_MAPPING: '__meta_sub_lead_mapping__',
+  CLM_MAPPING: '__meta_clm_mapping__',
   TEAM: '__meta_team__',
   LOGIC: '__meta_logic__',
   LEAD_STATUS: '__meta_lead_status__',
@@ -3577,6 +3607,116 @@ function resolveTemplateValue(
     .replace(/\{sub_lead_mapping\}/gi, meta.subLeadMapping);
 }
 
+export const RETENTION_22_TO_27_TARGET = 3550;
+export const RETENTION_TOTAL_LIMIT = 5000;
+
+function allocateGroupProportional(eligibles: number[], target: number): number[] {
+  const result = new Array<number>(eligibles.length).fill(0);
+  if (target <= 0 || eligibles.length === 0) return result;
+
+  const totalEligible = eligibles.reduce((sum, val) => sum + val, 0);
+  if (totalEligible <= 0) return result;
+  if (totalEligible <= target) {
+    return eligibles.slice();
+  }
+
+  const remainders: Array<{ idx: number; frac: number }> = [];
+  let allocatedSum = 0;
+
+  for (let i = 0; i < eligibles.length; i++) {
+    const cap = eligibles[i];
+    if (cap <= 0) {
+      result[i] = 0;
+      continue;
+    }
+    const exact = (cap * target) / totalEligible;
+    const base = Math.min(cap, Math.floor(exact));
+    result[i] = base;
+    allocatedSum += base;
+    if (base < cap) {
+      remainders.push({ idx: i, frac: exact - base });
+    }
+  }
+
+  let remaining = target - allocatedSum;
+  if (remaining > 0 && remainders.length > 0) {
+    remainders.sort((a, b) => (b.frac !== a.frac ? b.frac - a.frac : a.idx - b.idx));
+    for (let k = 0; k < remainders.length && remaining > 0; k++) {
+      const idx = remainders[k].idx;
+      if (result[idx] < eligibles[idx]) {
+        result[idx]++;
+        remaining--;
+      }
+    }
+  }
+
+  return result;
+}
+
+export function computeEffectiveSelectedLeadMap(
+  summaries: ClmMappingSummary[],
+  selectedLeadCounts: SelectedLeadCountMap
+): Map<string, number> {
+  const effectiveMap = new Map<string, number>();
+
+  const retention22to27: ClmMappingSummary[] = [];
+  const retention17to21: ClmMappingSummary[] = [];
+  const retentionOther: ClmMappingSummary[] = [];
+
+  for (const s of summaries) {
+    const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
+    const eligible = s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+
+    if (s.listName === 'retention_lead') {
+      if (s.mainLeadMapping === '22_to_27') {
+        retention22to27.push(s);
+      } else if (s.mainLeadMapping === '17_to_21') {
+        retention17to21.push(s);
+      } else {
+        retentionOther.push(s);
+      }
+    } else {
+      effectiveMap.set(s.id, eligible);
+    }
+  }
+
+  const getEligible = (s: ClmMappingSummary): number => {
+    const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
+    return s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+  };
+
+  const eligibles22 = retention22to27.map(getEligible);
+  const eligibles17 = retention17to21.map(getEligible);
+  const eligiblesOther = retentionOther.map(getEligible);
+
+  const total22 = eligibles22.reduce((sum, v) => sum + v, 0);
+  const total17 = eligibles17.reduce((sum, v) => sum + v, 0);
+  const totalOther = eligiblesOther.reduce((sum, v) => sum + v, 0);
+
+  // 22_to_27 takes up to 3550; if < 3550 after limit check, 17_to_21 takes the remainder up to 5000 total
+  const taken22 = Math.min(total22, RETENTION_22_TO_27_TARGET);
+  const remainingAfter22 = Math.max(0, RETENTION_TOTAL_LIMIT - taken22);
+  const taken17 = Math.min(total17, remainingAfter22);
+  const remainingAfter17 = Math.max(0, remainingAfter22 - taken17);
+  const takenOther = Math.min(totalOther, remainingAfter17);
+
+  const alloc22 = allocateGroupProportional(eligibles22, taken22);
+  const alloc17 = allocateGroupProportional(eligibles17, taken17);
+  const allocOther = allocateGroupProportional(eligiblesOther, takenOther);
+
+  for (let i = 0; i < retention22to27.length; i++) {
+    effectiveMap.set(retention22to27[i].id, alloc22[i]);
+  }
+  for (let i = 0; i < retention17to21.length; i++) {
+    effectiveMap.set(retention17to21[i].id, alloc17[i]);
+  }
+  for (let i = 0; i < retentionOther.length; i++) {
+    effectiveMap.set(retentionOther[i].id, allocOther[i]);
+  }
+
+  return effectiveMap;
+}
+
 export function buildFinalLeadCombinedRows(
   listName: ReadyLeadListId | 'all',
   dndMappings: Partial<LeadDndMappingMap>,
@@ -3588,6 +3728,7 @@ export function buildFinalLeadCombinedRows(
   listColumnMappings?: ListColumnMappingMap
 ): FinalLeadCombinedResult {
   const summaries = precomputedSummaries ?? getClmMappingSummaries(dndMappings, filters);
+  const effectiveSelectedMap = computeEffectiveSelectedLeadMap(summaries, selectedLeadCounts);
   const targetDefs =
     listName === 'all'
       ? summaries
@@ -3595,7 +3736,7 @@ export function buildFinalLeadCombinedRows(
 
   const segments: FinalLeadSegmentBreakdown[] = targetDefs.map((s) => {
     const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
-    const selectedCount = s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+    const selectedCount = effectiveSelectedMap.get(s.id) ?? 0;
     return {
       clmId: s.id,
       listName: s.listName,
@@ -3674,6 +3815,13 @@ export function buildFinalLeadCombinedRows(
         if (rawSrc === FINAL_LEAD_META_COLUMNS.TEAM) return -5;
         if (rawSrc === FINAL_LEAD_META_COLUMNS.LOGIC) return -6;
         if (rawSrc === FINAL_LEAD_META_COLUMNS.LEAD_STATUS) return -7;
+        if (
+          rawSrc === FINAL_LEAD_META_COLUMNS.CLM_MAPPING ||
+          (rawSrc.toLowerCase() === 'clm_mapping' &&
+            rule.outputName.trim().toLowerCase() === 'clm_mapping')
+        ) {
+          return -8;
+        }
       } else if (rawSrc.startsWith('__meta_')) {
         // Explicit source column chosen in column mapping overrides auto meta
       }
@@ -3757,6 +3905,8 @@ export function buildFinalLeadCombinedRows(
           outTuple[c] = autoComputed ? autoComputed.Logic : ruleDefaults[c];
         } else if (srcIdx === -7) {
           outTuple[c] = autoComputed ? autoComputed.Lead_Status : ruleDefaults[c];
+        } else if (srcIdx === -8) {
+          outTuple[c] = getClmMappingForSubLead(seg.clmId);
         } else if (srcIdx >= 0) {
           const val = srcTuple[srcIdx] ?? '';
           outTuple[c] = val !== '' ? val : ruleDefaults[c];
@@ -3784,6 +3934,7 @@ export function getFinalLeadSummaries(
   customPaths: CustomPathDefinition[] = []
 ): FinalLeadListSummary[] {
   const clmSummaries = getClmMappingSummaries(dndMappings, filters, customPaths);
+  const effectiveSelectedMap = computeEffectiveSelectedLeadMap(clmSummaries, selectedLeadCounts);
 
   const orderedListNames: ReadyLeadListId[] = [];
   const listSet = new Set<ReadyLeadListId>();
@@ -3798,7 +3949,7 @@ export function getFinalLeadSummaries(
     const items = clmSummaries.filter((s) => s.listName === listName);
     const segments: FinalLeadSegmentBreakdown[] = items.map((s) => {
       const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
-      const selectedCount = s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+      const selectedCount = effectiveSelectedMap.get(s.id) ?? 0;
       return {
         clmId: s.id,
         listName: s.listName,

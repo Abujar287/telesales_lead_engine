@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { Check, Eye, Lock } from 'lucide-react';
 import {
+  computeEffectiveSelectedLeadMap,
   getClmMappingSummaries,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
@@ -45,6 +46,11 @@ export const PageLimitSet = memo(function PageLimitSet({
     return getClmMappingSummaries(dndMappings, filters, customPaths);
   }, [dataVersion, dndMappings, filters, customPaths]);
 
+  const effectiveSelectedMap = useMemo(
+    () => computeEffectiveSelectedLeadMap(clmRows, selectedLeadCounts),
+    [clmRows, selectedLeadCounts]
+  );
+
   // Compute grouped hierarchy:
   // 1. List Name level (listSpan, listLimitTotal, listGrandTotal)
   // 2. main_lead_mapping level (mainSpan, mainLimitSubTotal, mainSelectedSubTotal)
@@ -55,7 +61,7 @@ export const PageLimitSet = memo(function PageLimitSet({
       const next = idx < clmRows.length - 1 ? clmRows[idx + 1] : null;
 
       const limit = selectedLeadCounts[item.id] ?? 0;
-      const selectedLead = item.isLoaded ? Math.min(limit, item.rowCount) : 0;
+      const selectedLead = effectiveSelectedMap.get(item.id) ?? 0;
 
       // Group 1: listName grouping (spans listSpan rows)
       const isListStart = !prev || prev.listName !== item.listName;
@@ -73,7 +79,7 @@ export const PageLimitSet = memo(function PageLimitSet({
           listSpan++;
           listAfterExcludeTotal += rowItem.rowCount;
           listLimitTotal += rowLimit;
-          listGrandTotal += rowItem.isLoaded ? Math.min(rowLimit, rowItem.rowCount) : 0;
+          listGrandTotal += effectiveSelectedMap.get(rowItem.id) ?? 0;
           j++;
         }
       }
@@ -103,7 +109,7 @@ export const PageLimitSet = memo(function PageLimitSet({
           const rowLimit = selectedLeadCounts[rowItem.id] ?? 0;
           mainSpan++;
           mainLimitSubTotal += rowLimit;
-          mainSelectedSubTotal += rowItem.isLoaded ? Math.min(rowLimit, rowItem.rowCount) : 0;
+          mainSelectedSubTotal += effectiveSelectedMap.get(rowItem.id) ?? 0;
           j++;
         }
         mainGroupEndsAtListEnd =
@@ -128,7 +134,7 @@ export const PageLimitSet = memo(function PageLimitSet({
         mainGroupEndsAtListEnd,
       };
     });
-  }, [clmRows, selectedLeadCounts]);
+  }, [clmRows, selectedLeadCounts, effectiveSelectedMap]);
 
   // Overall totals
   const overallTotals = useMemo(() => {
@@ -140,7 +146,7 @@ export const PageLimitSet = memo(function PageLimitSet({
       const lim = selectedLeadCounts[r.id] ?? 0;
       afterExclude += r.rowCount;
       limitTotal += lim;
-      grandTotal += r.isLoaded ? Math.min(lim, r.rowCount) : 0;
+      grandTotal += effectiveSelectedMap.get(r.id) ?? 0;
     }
 
     return {
@@ -149,7 +155,7 @@ export const PageLimitSet = memo(function PageLimitSet({
       limitTotal,
       grandTotal,
     };
-  }, [clmRows, selectedLeadCounts]);
+  }, [clmRows, selectedLeadCounts, effectiveSelectedMap]);
 
   const handleInputChange = (clmId: ClmMappingId, rawValue: string) => {
     const cleaned = rawValue.replace(/[^0-9]/g, '');
@@ -270,6 +276,11 @@ export const PageLimitSet = memo(function PageLimitSet({
                           <code className="font-mono text-xs font-semibold text-slate-900">
                             {item.listName}
                           </code>
+                          {item.listName === 'retention_lead' && (
+                            <div className="mt-1 font-mono text-[10px] text-slate-500">
+                              Max 5,000 · 22_to_27 ≤ 3,550
+                            </div>
+                          )}
                         </td>
                       )}
 

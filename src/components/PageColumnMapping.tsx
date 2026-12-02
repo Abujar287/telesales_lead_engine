@@ -35,7 +35,11 @@ export const PageColumnMapping = memo(function PageColumnMapping({
   }, [dataVersion]);
 
   const autoExtraSet = useMemo(
-    () => new Set(AUTO_EXTRA_LEAD_COLUMNS.map((c) => c.toLowerCase())),
+    () =>
+      new Set([
+        ...AUTO_EXTRA_LEAD_COLUMNS.map((c) => c.toLowerCase()),
+        'clm_mapping',
+      ]),
     []
   );
 
