@@ -4,7 +4,7 @@ import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
 import { PageClmWise } from './components/PageClmWise';
-import { PageSelectedLead } from './components/PageSelectedLead';
+import { PageLimitSet } from './components/PageLimitSet';
 import { PathConfigDrawer, type DrawerImportMappingResult } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
@@ -2004,12 +2004,11 @@ export default function App() {
           </div>
         )}
 
-        {visitedPages.has('selected_lead') && (
-          <div className={activePage === 'selected_lead' ? '' : 'hidden'}>
-            <PageSelectedLead
+        {visitedPages.has('limit_set') && (
+          <div className={activePage === 'limit_set' ? '' : 'hidden'}>
+            <PageLimitSet
               dataVersion={dataVersion}
               isProcessing={isProcessing}
-              isActivePage={activePage === 'selected_lead'}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
               customPaths={customPaths}
@@ -2019,6 +2018,8 @@ export default function App() {
             />
           </div>
         )}
+
+
 
         {visitedPages.has('final_lead') && (
           <div className={activePage === 'final_lead' ? '' : 'hidden'}>

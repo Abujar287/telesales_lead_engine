@@ -71,7 +71,7 @@ export function TopControlBar({
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
     { id: 'ready_leads', label: 'After Exclude' },
     { id: 'clm_wise', label: 'CLM Wise' },
-    { id: 'selected_lead', label: 'lead_limit' },
+    { id: 'limit_set', label: 'limit_set' },
     { id: 'final_lead', label: 'Final Lead' },
   ];
 
@@ -167,16 +167,12 @@ export function TopControlBar({
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      if (onOpenSelectedLead) {
-                        onOpenSelectedLead();
-                      } else {
-                        onChangePage('selected_lead');
-                      }
+                      onChangePage('limit_set');
                     }}
                     className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
                   >
-                    <ListChecks className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                    <span>Selected Lead</span>
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                    <span className="font-mono text-[11px] font-semibold text-slate-900">limit_set</span>
                   </button>
 
                   <button

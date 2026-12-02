@@ -159,7 +159,7 @@ export type AppPage =
   | 'dnd_lists'
   | 'ready_leads'
   | 'clm_wise'
-  | 'selected_lead'
+  | 'limit_set'
   | 'final_lead';
 
 export type ClmMappingId =
