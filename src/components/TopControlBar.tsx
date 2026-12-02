@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  CloudDownload,
+  CloudUpload,
   Download,
   FolderOpen,
   Loader2,
@@ -20,6 +22,9 @@ interface TopControlBarProps {
   onOpenDndMapping?: () => void;
   onExportMappings?: () => void;
   onImportMappings?: (file: File) => void | Promise<void>;
+  onBackupToGitHub?: () => void | Promise<void>;
+  onRestoreFromGitHub?: () => void | Promise<void>;
+  isGitHubSyncing?: boolean;
 }
 
 export function TopControlBar({
@@ -29,6 +34,9 @@ export function TopControlBar({
   onOpenDndMapping,
   onExportMappings,
   onImportMappings,
+  onBackupToGitHub,
+  onRestoreFromGitHub,
+  isGitHubSyncing = false,
 }: TopControlBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -174,6 +182,44 @@ export function TopControlBar({
                     <Upload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
                     <span>Import Mappings (.xlsx)</span>
                   </button>
+
+                  {(onBackupToGitHub || onRestoreFromGitHub) && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+
+                      {onBackupToGitHub && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={isGitHubSyncing}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            void onBackupToGitHub();
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                        >
+                          <CloudUpload className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                          <span>Backup JSON to GitHub</span>
+                        </button>
+                      )}
+
+                      {onRestoreFromGitHub && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={isGitHubSyncing}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            void onRestoreFromGitHub();
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                        >
+                          <CloudDownload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                          <span>Restore JSON from GitHub</span>
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>

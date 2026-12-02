@@ -48,10 +48,12 @@ export const PageClmWise = memo(function PageClmWise({
       const isListStart = !prev || prev.listName !== item.listName;
       const isListEnd = !next || next.listName !== item.listName;
       let listSpan = 0;
+      let listGrandTotal = 0;
       if (isListStart) {
         let j = idx;
         while (j < clmRows.length && clmRows[j].listName === item.listName) {
           listSpan++;
+          listGrandTotal += clmRows[j].rowCount;
           j++;
         }
       }
@@ -65,6 +67,8 @@ export const PageClmWise = memo(function PageClmWise({
         next.listName !== item.listName ||
         next.mainLeadMapping !== item.mainLeadMapping;
       let mainSpan = 0;
+      let mainSubTotal = 0;
+      let mainGroupEndsAtListEnd = false;
       if (isMainStart) {
         let j = idx;
         while (
@@ -73,8 +77,10 @@ export const PageClmWise = memo(function PageClmWise({
           clmRows[j].mainLeadMapping === item.mainLeadMapping
         ) {
           mainSpan++;
+          mainSubTotal += clmRows[j].rowCount;
           j++;
         }
+        mainGroupEndsAtListEnd = j >= clmRows.length || clmRows[j].listName !== item.listName;
       }
 
       return {
@@ -82,9 +88,12 @@ export const PageClmWise = memo(function PageClmWise({
         isListStart,
         isListEnd,
         listSpan,
+        listGrandTotal,
         isMainStart,
         isMainEnd,
         mainSpan,
+        mainSubTotal,
+        mainGroupEndsAtListEnd,
       };
     });
   }, [clmRows]);
@@ -129,22 +138,40 @@ export const PageClmWise = memo(function PageClmWise({
                 <th className="border-r border-slate-200 py-2.5 px-3 font-semibold whitespace-nowrap">
                   sub_lead_mapping
                 </th>
-                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">File Source</th>
-                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-32">Lead Count</th>
-                <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-28">
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold whitespace-nowrap">
+                  File Source
+                </th>
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold whitespace-nowrap w-28">
+                  Lead Count
+                </th>
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold whitespace-nowrap w-28">
+                  sub_total
+                </th>
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-center whitespace-nowrap w-28">
                   Preview
+                </th>
+                <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-32">
+                  Grand Total
                 </th>
               </tr>
             </thead>
             <tbody>
               {groupedRows.map(
-                ({ item, isListStart, isListEnd, listSpan, isMainStart, isMainEnd, mainSpan }) => {
+                ({
+                  item,
+                  isListStart,
+                  isListEnd,
+                  listSpan,
+                  listGrandTotal,
+                  isMainStart,
+                  mainSpan,
+                  mainSubTotal,
+                  mainGroupEndsAtListEnd,
+                }) => {
                   const locked = isProcessing || item.rowCount === 0;
                   const cleanSource = formatCleanSourceName(item.sourceLabel);
                   const rowBorderClass = isListEnd
                     ? 'border-b border-slate-300'
-                    : isMainEnd
-                    ? 'border-b border-slate-200'
                     : 'border-b border-slate-100';
 
                   return (
@@ -165,8 +192,8 @@ export const PageClmWise = memo(function PageClmWise({
                       {isMainStart && (
                         <td
                           rowSpan={mainSpan}
-                          className={`border-r border-slate-200 ${
-                            isListEnd || isMainEnd ? 'border-b border-slate-300' : ''
+                          className={`border-r border-b ${
+                            mainGroupEndsAtListEnd ? 'border-b-slate-300 border-r-slate-200' : 'border-slate-200'
                           } bg-white py-2.5 px-3 align-middle whitespace-nowrap`}
                         >
                           <code className="font-mono text-xs font-semibold text-slate-800">
@@ -187,7 +214,7 @@ export const PageClmWise = memo(function PageClmWise({
 
                       {/* 4. File Source */}
                       <td
-                        className="py-2.5 px-3 align-middle whitespace-nowrap text-xs text-slate-600"
+                        className="border-r border-slate-100 py-2.5 px-3 align-middle whitespace-nowrap text-xs text-slate-600"
                         title={
                           item.ruleNote
                             ? `${item.sourceLabel} · ${item.ruleNote}`
@@ -198,12 +225,24 @@ export const PageClmWise = memo(function PageClmWise({
                       </td>
 
                       {/* 5. Lead Count */}
-                      <td className="py-2.5 px-3 align-middle font-mono text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                      <td className="border-r border-slate-100 py-2.5 px-3 align-middle font-mono text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
                         {item.rowCount.toLocaleString()}
                       </td>
 
-                      {/* 6. Preview */}
-                      <td className="py-2.5 pl-3 pr-5 align-middle text-right whitespace-nowrap">
+                      {/* 6. sub_total (grouped by main_lead_mapping) */}
+                      {isMainStart && (
+                        <td
+                          rowSpan={mainSpan}
+                          className={`border-r border-b ${
+                            mainGroupEndsAtListEnd ? 'border-b-slate-300 border-r-slate-200' : 'border-slate-200'
+                          } bg-slate-50/40 py-2.5 px-3 align-middle font-mono text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap`}
+                        >
+                          {mainSubTotal.toLocaleString()}
+                        </td>
+                      )}
+
+                      {/* 7. Preview */}
+                      <td className="border-r border-slate-200 py-2.5 px-3 align-middle text-center whitespace-nowrap">
                         <button
                           type="button"
                           disabled={locked}
@@ -235,6 +274,16 @@ export const PageClmWise = memo(function PageClmWise({
                           <span>Preview</span>
                         </button>
                       </td>
+
+                      {/* 8. Grand Total (grouped by List Name) */}
+                      {isListStart && (
+                        <td
+                          rowSpan={listSpan}
+                          className="border-b border-slate-300 bg-emerald-50/35 py-2.5 pl-3 pr-5 align-middle text-right font-mono text-xs font-bold text-emerald-800 tabular-nums whitespace-nowrap"
+                        >
+                          {listGrandTotal.toLocaleString()}
+                        </td>
+                      )}
                     </tr>
                   );
                 }

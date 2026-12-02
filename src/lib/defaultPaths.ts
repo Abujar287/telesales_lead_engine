@@ -354,14 +354,14 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
     listName: 'zero_served_lead',
     mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: '0 Served cold · Last_Served_Year 2017–2021',
+    ruleNote: '0 Served cold · Max_Placed_Date year 2017–2021',
   },
   {
     id: 'zero_served_lead_22_to_27',
     listName: 'zero_served_lead',
     mainLeadMapping: '22_to_27',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: '0 Served cold · Last_Served_Year 2022–2027',
+    ruleNote: '0 Served cold · Max_Placed_Date year 2022–2027',
   },
 
   // new_reg_lead & info_call_lead

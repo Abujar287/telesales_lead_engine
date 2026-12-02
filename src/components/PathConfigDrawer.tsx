@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  CloudDownload,
+  CloudUpload,
   Download,
   FolderOpen,
+  GitBranch,
+  Loader2,
   Plus,
   RotateCcw,
   Save,
@@ -22,6 +26,8 @@ import {
 import type {
   CustomDndSource,
   CustomPathDefinition,
+  GitHubStatusResponse,
+  GitHubSyncSettings,
   LeadDndMappingMap,
   MsisdnListId,
   PathKey,
@@ -70,6 +76,16 @@ interface PathConfigDrawerProps {
   onRemoveCustomDndSource?: (id: string) => void;
   onExportMappings?: (draftPaths?: PathMap, draftCustomPaths?: CustomPathDefinition[]) => void;
   onImportMappings?: (file: File) => Promise<DrawerImportMappingResult | void>;
+  githubStatus?: GitHubStatusResponse | null;
+  isGitHubSyncing?: boolean;
+  onConnectGitHub?: () => void | Promise<void>;
+  onDisconnectGitHub?: () => void | Promise<void>;
+  onSaveGitHubSettings?: (settings: GitHubSyncSettings) => Promise<void>;
+  onBackupToGitHub?: (
+    draftPaths?: PathMap,
+    draftCustomPaths?: CustomPathDefinition[]
+  ) => Promise<{ commitSha?: string; syncedAt?: string } | void>;
+  onRestoreFromGitHub?: () => Promise<DrawerImportMappingResult | void>;
 }
 
 const SOURCE_PATH_GROUPS: Array<{
@@ -197,6 +213,13 @@ function PathConfigDrawerInner({
   onResetAllDndMappings,
   onExportMappings,
   onImportMappings,
+  githubStatus = null,
+  isGitHubSyncing = false,
+  onConnectGitHub,
+  onDisconnectGitHub,
+  onSaveGitHubSettings,
+  onBackupToGitHub,
+  onRestoreFromGitHub,
 }: PathConfigDrawerProps) {
   const [draftPaths, setDraftPaths] = useState<PathMap>(paths);
   const [draftCustomPaths, setDraftCustomPaths] = useState<CustomPathDefinition[]>(customPaths);
@@ -225,6 +248,11 @@ function PathConfigDrawerInner({
   const [newDndSourceError, setNewDndSourceError] = useState<string | null>(null);
   const [justSavedNote, setJustSavedNote] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [showGitHubSettings, setShowGitHubSettings] = useState(false);
+  const [ghRepo, setGhRepo] = useState(githubStatus?.repo || 'Abujar287/telesales_lead_engine');
+  const [ghBranch, setGhBranch] = useState(githubStatus?.branch || 'main');
+  const [ghFilePath, setGhFilePath] = useState(githubStatus?.filePath || 'config.json');
+  const [ghAutoSync, setGhAutoSync] = useState(githubStatus?.autoSync ?? true);
   const rowFileInputRef = useRef<HTMLInputElement | null>(null);
   const rowFileTargetKeyRef = useRef<{ key: string; kind: 'builtin' | 'custom' } | null>(null);
   const newPathFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -248,6 +276,15 @@ function PathConfigDrawerInner({
     // Sync when drawer opens or source path definitions update externally
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, paths, customPaths, initialSection]);
+
+  useEffect(() => {
+    if (githubStatus) {
+      setGhRepo(githubStatus.repo);
+      setGhBranch(githubStatus.branch);
+      setGhFilePath(githubStatus.filePath);
+      setGhAutoSync(githubStatus.autoSync);
+    }
+  }, [githubStatus]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -718,8 +755,202 @@ function PathConfigDrawerInner({
                   <span>Import XLSX</span>
                 </button>
               )}
+
+              {onBackupToGitHub && (
+                <button
+                  type="button"
+                  disabled={isSaving || isGitHubSyncing}
+                  onClick={async () => {
+                    setImportError(null);
+                    try {
+                      const res = await onBackupToGitHub(draftPaths, draftCustomPaths);
+                      if (res) {
+                        flashSaved(`Backed up JSON to GitHub`);
+                      }
+                    } catch (err) {
+                      setImportError(err instanceof Error ? err.message : 'GitHub backup failed');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  {isGitHubSyncing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CloudUpload className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  )}
+                  <span>Backup GitHub</span>
+                </button>
+              )}
+
+              {onRestoreFromGitHub && (
+                <button
+                  type="button"
+                  disabled={isSaving || isGitHubSyncing}
+                  onClick={async () => {
+                    setImportError(null);
+                    try {
+                      const res = await onRestoreFromGitHub();
+                      if (res) {
+                        if (res.paths) setDraftPaths(res.paths);
+                        if (res.customPaths) setDraftCustomPaths(res.customPaths);
+                        if (res.dndMappings) {
+                          setDraftDndTexts(
+                            buildDndTextMap(
+                              res.dndMappings,
+                              res.customPaths ?? draftCustomPaths,
+                              res.customDndSources ?? customDndSources
+                            )
+                          );
+                        }
+                        flashSaved(res.summaryText || 'Restored mappings from GitHub');
+                      }
+                    } catch (err) {
+                      setImportError(err instanceof Error ? err.message : 'GitHub restore failed');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                >
+                  <CloudDownload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                  <span>Restore GitHub</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {githubStatus && (
+            <div className="rounded-md border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-slate-600">
+                  <GitBranch className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  <span className="font-mono font-semibold text-slate-800">
+                    {githubStatus.repo}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="font-mono text-slate-700">{githubStatus.branch}</span>
+                  <span className="text-slate-400">·</span>
+                  <span className="font-mono text-slate-700">{githubStatus.filePath}</span>
+                  <span
+                    className={`rounded border px-1.5 py-0 font-mono text-[10px] font-semibold ${
+                      githubStatus.connected
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-amber-200 bg-amber-50 text-amber-700'
+                    }`}
+                  >
+                    {githubStatus.connected
+                      ? githubStatus.authMode === 'oauth' && githubStatus.userLogin
+                        ? `Connected (@${githubStatus.userLogin})`
+                        : 'Server Token Ready'
+                      : 'Read-only (Set GITHUB_TOKEN or OAuth)'}
+                  </span>
+                  {githubStatus.autoSync && githubStatus.connected && (
+                    <span className="text-[10px] font-medium text-emerald-700">
+                      Auto-save ON
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {githubStatus.oauthConfigured && !githubStatus.connected && onConnectGitHub && (
+                    <button
+                      type="button"
+                      onClick={() => void onConnectGitHub()}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Connect GitHub
+                    </button>
+                  )}
+                  {githubStatus.authMode === 'oauth' && onDisconnectGitHub && (
+                    <button
+                      type="button"
+                      onClick={() => void onDisconnectGitHub()}
+                      className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowGitHubSettings((v) => !v)}
+                    className="font-medium text-blue-600 hover:underline"
+                  >
+                    {showGitHubSettings ? 'Hide Repo Settings' : 'Repo Settings'}
+                  </button>
+                </div>
+              </div>
+
+              {showGitHubSettings && onSaveGitHubSettings && (
+                <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-4 gap-2 border-t border-slate-200 pt-2.5">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      Repository (owner/repo)
+                    </label>
+                    <input
+                      type="text"
+                      value={ghRepo}
+                      onChange={(e) => setGhRepo(e.target.value)}
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      Branch
+                    </label>
+                    <input
+                      type="text"
+                      value={ghBranch}
+                      onChange={(e) => setGhBranch(e.target.value)}
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                      JSON File Path
+                    </label>
+                    <input
+                      type="text"
+                      value={ghFilePath}
+                      onChange={(e) => setGhFilePath(e.target.value)}
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-end justify-between gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 py-1 text-[11px] text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={ghAutoSync}
+                        onChange={(e) => setGhAutoSync(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                      />
+                      <span>Auto-save</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setImportError(null);
+                        try {
+                          await onSaveGitHubSettings({
+                            repo: ghRepo.trim(),
+                            branch: ghBranch.trim(),
+                            filePath: ghFilePath.trim(),
+                            autoSync: ghAutoSync,
+                          });
+                          setShowGitHubSettings(false);
+                          flashSaved('GitHub repo settings saved');
+                        } catch (err) {
+                          setImportError(
+                            err instanceof Error ? err.message : 'Failed to save GitHub settings'
+                          );
+                        }
+                      }}
+                      className="rounded bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {importError && (
             <div

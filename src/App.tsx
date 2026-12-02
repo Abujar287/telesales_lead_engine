@@ -46,6 +46,10 @@ import type {
   CallDetailsFilterConfig,
   CustomDndSource,
   CustomPathDefinition,
+  GitHubBackupResponse,
+  GitHubRestoreResponse,
+  GitHubStatusResponse,
+  GitHubSyncSettings,
   LeadDndMappingMap,
   MsisdnListId,
   PathFieldDefinition,
@@ -262,11 +266,16 @@ async function persistConfigToServer(payload: {
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
+  callDetailsFilters?: CallDetailsFilterConfig;
+  githubSync?: GitHubSyncSettings;
 }): Promise<void> {
   try {
     await fetch('/api/config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify(payload),
     });
   } catch {
@@ -442,6 +451,32 @@ export default function App() {
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [mappingNotice, setMappingNotice] = useState<string | null>(null);
+  const [githubStatus, setGithubStatus] = useState<GitHubStatusResponse | null>(null);
+  const [isGitHubSyncing, setIsGitHubSyncing] = useState<boolean>(false);
+  const githubAutoTimerRef = useRef<number | null>(null);
+  const latestMappingSnapshotRef = useRef<{
+    paths: PathMap;
+    customPaths: CustomPathDefinition[];
+    dndMappings: Partial<LeadDndMappingMap>;
+    customDndSources: CustomDndSource[];
+    callDetailsFilters: CallDetailsFilterConfig;
+  }>({
+    paths,
+    customPaths,
+    dndMappings,
+    customDndSources,
+    callDetailsFilters,
+  });
+
+  useEffect(() => {
+    latestMappingSnapshotRef.current = {
+      paths,
+      customPaths,
+      dndMappings,
+      customDndSources,
+      callDetailsFilters,
+    };
+  }, [paths, customPaths, dndMappings, customDndSources, callDetailsFilters]);
 
   // Sync config.json on initial mount
   useEffect(() => {
@@ -516,6 +551,90 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const refreshGitHubStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/github/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as GitHubStatusResponse;
+      setGithubStatus(data);
+    } catch {
+      // Ignore if unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGitHubStatus();
+  }, [refreshGitHubStatus]);
+
+  useEffect(() => {
+    const handleOAuthMessage = (event: MessageEvent) => {
+      const origin = event.origin || '';
+      if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
+        return;
+      }
+      if (event.data?.type === 'GITHUB_OAUTH_SUCCESS') {
+        void refreshGitHubStatus();
+        setMappingNotice(
+          event.data?.login
+            ? `Connected GitHub account @${String(event.data.login)}.`
+            : 'Connected GitHub account.'
+        );
+      }
+    };
+    window.addEventListener('message', handleOAuthMessage);
+    return () => window.removeEventListener('message', handleOAuthMessage);
+  }, [refreshGitHubStatus]);
+
+  const scheduleAutoGitHubBackup = useCallback(
+    (partial?: {
+      paths?: PathMap;
+      customPaths?: CustomPathDefinition[];
+      dndMappings?: Partial<LeadDndMappingMap>;
+      customDndSources?: CustomDndSource[];
+      callDetailsFilters?: CallDetailsFilterConfig;
+    }) => {
+      if (!githubStatus?.connected || !githubStatus?.autoSync) return;
+      if (githubAutoTimerRef.current !== null) {
+        window.clearTimeout(githubAutoTimerRef.current);
+      }
+      const snapshot = {
+        ...latestMappingSnapshotRef.current,
+        ...partial,
+      };
+      githubAutoTimerRef.current = window.setTimeout(async () => {
+        githubAutoTimerRef.current = null;
+        try {
+          const res = await fetch('/api/github/backup', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+              ...snapshot,
+              commitMessage: 'Auto-save mapping update to GitHub',
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as GitHubBackupResponse;
+            setGithubStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    lastSyncedAt: data.syncedAt,
+                    lastCommitSha: data.commitSha,
+                  }
+                : prev
+            );
+          }
+        } catch {
+          // Non-fatal background auto-sync failure
+        }
+      }, 700);
+    },
+    [githubStatus?.connected, githubStatus?.autoSync]
+  );
+
   const handleChangeLeadDnd = useCallback(
     (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
       setDndMappings((prev) => {
@@ -525,10 +644,11 @@ export default function App() {
         };
         saveDndMappings(next);
         void persistConfigToServer({ dndMappings: next });
+        scheduleAutoGitHubBackup({ dndMappings: next });
         return next;
       });
     },
-    []
+    [scheduleAutoGitHubBackup]
   );
 
   const handleResetAllDndMappings = useCallback(() => {
@@ -536,42 +656,59 @@ export default function App() {
     setDndMappings(defaults);
     saveDndMappings(defaults);
     void persistConfigToServer({ dndMappings: defaults });
-  }, []);
+    scheduleAutoGitHubBackup({ dndMappings: defaults });
+  }, [scheduleAutoGitHubBackup]);
 
-  const handleAddCustomDndSource = useCallback((source: CustomDndSource) => {
-    setCustomDndSources((prev) => {
-      const next = [...prev.filter((s) => s.id !== source.id), source];
-      saveCustomDndSources(next);
-      void persistConfigToServer({ customDndSources: next });
-      return next;
-    });
-  }, []);
+  const handleAddCustomDndSource = useCallback(
+    (source: CustomDndSource) => {
+      setCustomDndSources((prev) => {
+        const next = [...prev.filter((s) => s.id !== source.id), source];
+        saveCustomDndSources(next);
+        void persistConfigToServer({ customDndSources: next });
+        scheduleAutoGitHubBackup({ customDndSources: next });
+        return next;
+      });
+    },
+    [scheduleAutoGitHubBackup]
+  );
 
-  const handleRemoveCustomDndSource = useCallback((id: string) => {
-    setCustomDndSources((prev) => {
-      const next = prev.filter((s) => s.id !== id);
-      saveCustomDndSources(next);
-      void persistConfigToServer({ customDndSources: next });
-      return next;
-    });
-    setDndMappings((prev) => {
-      const next: Partial<LeadDndMappingMap> = { ...prev };
-      for (const def of READY_LEAD_DEFINITIONS) {
-        const arr = next[def.id];
-        if (arr && arr.includes(id)) {
-          next[def.id] = arr.filter((item) => item !== id);
+  const handleRemoveCustomDndSource = useCallback(
+    (id: string) => {
+      let nextSourcesSnapshot: CustomDndSource[] = [];
+      setCustomDndSources((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        nextSourcesSnapshot = next;
+        saveCustomDndSources(next);
+        void persistConfigToServer({ customDndSources: next });
+        return next;
+      });
+      setDndMappings((prev) => {
+        const next: Partial<LeadDndMappingMap> = { ...prev };
+        for (const def of READY_LEAD_DEFINITIONS) {
+          const arr = next[def.id];
+          if (arr && arr.includes(id)) {
+            next[def.id] = arr.filter((item) => item !== id);
+          }
         }
-      }
-      saveDndMappings(next);
-      void persistConfigToServer({ dndMappings: next });
-      return next;
-    });
-  }, []);
+        saveDndMappings(next);
+        void persistConfigToServer({ dndMappings: next });
+        scheduleAutoGitHubBackup({
+          dndMappings: next,
+          customDndSources: nextSourcesSnapshot,
+        });
+        return next;
+      });
+    },
+    [scheduleAutoGitHubBackup]
+  );
 
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
+      }
+      if (githubAutoTimerRef.current !== null) {
+        window.clearTimeout(githubAutoTimerRef.current);
       }
       if (queueFlushRafRef.current !== null) {
         window.cancelAnimationFrame(queueFlushRafRef.current);
@@ -806,6 +943,12 @@ export default function App() {
         dndMappings: nextDndMappings,
         customDndSources: nextCustomDndSources,
       });
+      scheduleAutoGitHubBackup({
+        paths: nextPaths,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
+        customDndSources: nextCustomDndSources,
+      });
 
       if (lastScannedFiles.length > 0) {
         applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
@@ -843,6 +986,7 @@ export default function App() {
     setPaths(defaults);
     saveLocalPaths(defaults);
     await persistConfigToServer({ paths: defaults, customPaths });
+    scheduleAutoGitHubBackup({ paths: defaults, customPaths });
     if (lastScannedFiles.length > 0) {
       applyFolderEntriesAgainstPaths(lastScannedFiles, defaults, customPaths);
     } else {
@@ -917,6 +1061,14 @@ export default function App() {
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
         customDndSources: nextCustomDnd,
+        callDetailsFilters: nextCallFilters,
+      });
+      scheduleAutoGitHubBackup({
+        paths: nextPaths,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
+        customDndSources: nextCustomDnd,
+        callDetailsFilters: nextCallFilters,
       });
 
       if (lastScannedFiles.length > 0) {
@@ -978,9 +1130,182 @@ export default function App() {
       callDetailsFilters,
       lastScannedFiles,
       applyFolderEntriesAgainstPaths,
+      scheduleAutoGitHubBackup,
       showMappingNotice,
     ]
   );
+
+  const handleConnectGitHub = useCallback(async () => {
+    setApiError(null);
+    const res = await fetch('/api/auth/github/url');
+    const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!res.ok || !data.url) {
+      throw new Error(data.error || 'Unable to start GitHub OAuth sign-in');
+    }
+    const popup = window.open(data.url, 'github_oauth_popup', 'width=600,height=700');
+    if (!popup) {
+      throw new Error('Popup was blocked. Allow popups to connect GitHub.');
+    }
+  }, []);
+
+  const handleDisconnectGitHub = useCallback(async () => {
+    setApiError(null);
+    await fetch('/api/auth/github/logout', {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    await refreshGitHubStatus();
+    showMappingNotice('Disconnected GitHub OAuth session.');
+  }, [refreshGitHubStatus, showMappingNotice]);
+
+  const handleSaveGitHubSettings = useCallback(
+    async (settings: GitHubSyncSettings) => {
+      setApiError(null);
+      const res = await fetch('/api/github/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify(settings),
+      });
+      const data = (await res.json().catch(() => ({}))) as GitHubSyncSettings & { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to save GitHub settings');
+      }
+      await refreshGitHubStatus();
+      showMappingNotice(`GitHub target saved (${data.repo} · ${data.branch} · ${data.filePath}).`);
+    },
+    [refreshGitHubStatus, showMappingNotice]
+  );
+
+  const handleBackupToGitHub = useCallback(
+    async (overridePaths?: PathMap, overrideCustomPaths?: CustomPathDefinition[]) => {
+      setApiError(null);
+      setIsGitHubSyncing(true);
+      try {
+        const nextPaths = overridePaths ?? paths;
+        const nextCustomPaths = overrideCustomPaths ?? customPaths;
+        const res = await fetch('/api/github/backup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({
+            paths: nextPaths,
+            customPaths: nextCustomPaths,
+            dndMappings,
+            customDndSources,
+            callDetailsFilters,
+            commitMessage: 'Manual mapping JSON backup from Telesales Lead Engine',
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as GitHubBackupResponse & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || 'GitHub backup failed');
+        }
+        setGithubStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                lastSyncedAt: data.syncedAt,
+                lastCommitSha: data.commitSha,
+              }
+            : prev
+        );
+        showMappingNotice(
+          `Backed up JSON to ${data.repo}/${data.filePath} (${data.commitSha.slice(0, 7) || 'committed'}).`
+        );
+        return data;
+      } finally {
+        setIsGitHubSyncing(false);
+      }
+    },
+    [paths, customPaths, dndMappings, customDndSources, callDetailsFilters, showMappingNotice]
+  );
+
+  const handleRestoreFromGitHub = useCallback(async (): Promise<DrawerImportMappingResult> => {
+    setApiError(null);
+    setIsGitHubSyncing(true);
+    try {
+      const res = await fetch('/api/github/restore', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => ({}))) as GitHubRestoreResponse & {
+        error?: string;
+      };
+      if (!res.ok || !data.config) {
+        throw new Error(data.error || 'GitHub restore failed');
+      }
+
+      const nextPaths = { ...DEFAULT_PATHS, ...data.config.paths };
+      const normalizedCustom = normalizeCustomConfigEntries(
+        data.config.customPaths ?? [],
+        data.config.customDndSources ?? []
+      );
+      const nextCustomPaths = normalizedCustom.customPaths;
+      const nextCustomDnd = normalizedCustom.customDndSources;
+      const nextDndMappings = data.config.dndMappings
+        ? { ...clonePersistedDndMappings(), ...normalizeDndMappings(data.config.dndMappings) }
+        : dndMappings;
+
+      setPaths(nextPaths);
+      saveLocalPaths(nextPaths);
+      setCustomPaths(nextCustomPaths);
+      saveCustomPaths(nextCustomPaths);
+      setCustomDndSources(nextCustomDnd);
+      saveCustomDndSources(nextCustomDnd);
+      setDndMappings(nextDndMappings);
+      saveDndMappings(nextDndMappings);
+      if (data.config.callDetailsFilters) {
+        setCallDetailsFilters(data.config.callDetailsFilters);
+      }
+
+      if (lastScannedFiles.length > 0) {
+        applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
+      } else {
+        const validKeys = new Set(getAllDefinitions(nextCustomPaths).map((d) => d.key));
+        const currentMatches: Partial<Record<string, StagedMatchInfo>> = {};
+        for (const [k, info] of Object.entries({
+          ...stagedMatchesRef.current,
+          ...manualMatchesRef.current,
+        })) {
+          if (info && validKeys.has(k)) {
+            currentMatches[k] = info;
+          }
+        }
+        stagedMatchesRef.current = currentMatches;
+        setStagedMatches(currentMatches);
+        setQueueItems(buildQueueFromMatches(nextPaths, nextCustomPaths, currentMatches));
+        setIsCompletedForSelection(false);
+        setIsCancelled(false);
+        setElapsedMs(0);
+        setQueueResetVersion((v) => v + 1);
+      }
+
+      await refreshGitHubStatus();
+      const summaryText = `Restored mappings from GitHub (${data.repo}/${data.filePath})`;
+      showMappingNotice(summaryText);
+
+      return {
+        paths: nextPaths,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
+        customDndSources: nextCustomDnd,
+        summaryText,
+      };
+    } finally {
+      setIsGitHubSyncing(false);
+    }
+  }, [dndMappings, lastScannedFiles, applyFolderEntriesAgainstPaths, refreshGitHubStatus, showMappingNotice]);
 
   const flushQueuePatches = useCallback(() => {
     queueFlushRafRef.current = null;
@@ -1391,6 +1716,21 @@ export default function App() {
             );
           }
         }}
+        onBackupToGitHub={async () => {
+          try {
+            await handleBackupToGitHub();
+          } catch (err) {
+            setApiError(err instanceof Error ? err.message : 'GitHub backup failed');
+          }
+        }}
+        onRestoreFromGitHub={async () => {
+          try {
+            await handleRestoreFromGitHub();
+          } catch (err) {
+            setApiError(err instanceof Error ? err.message : 'GitHub restore failed');
+          }
+        }}
+        isGitHubSyncing={isGitHubSyncing}
       />
 
       <main className="w-full px-4 sm:px-6 py-5 space-y-5">
@@ -1521,6 +1861,8 @@ export default function App() {
               filters={callDetailsFilters}
               onChangeFilters={(nextFilters) => {
                 setCallDetailsFilters(nextFilters);
+                void persistConfigToServer({ callDetailsFilters: nextFilters });
+                scheduleAutoGitHubBackup({ callDetailsFilters: nextFilters });
                 window.setTimeout(() => {
                   getReadyLeadSummaries(dndMappings, nextFilters, customDndSources, customPaths);
                 }, 0);
@@ -1613,6 +1955,19 @@ export default function App() {
         onRemoveCustomDndSource={handleRemoveCustomDndSource}
         onExportMappings={handleExportMappingsXlsx}
         onImportMappings={handleImportMappingsXlsx}
+        githubStatus={githubStatus}
+        isGitHubSyncing={isGitHubSyncing}
+        onConnectGitHub={async () => {
+          try {
+            await handleConnectGitHub();
+          } catch (err) {
+            setApiError(err instanceof Error ? err.message : 'GitHub connect failed');
+          }
+        }}
+        onDisconnectGitHub={handleDisconnectGitHub}
+        onSaveGitHubSettings={handleSaveGitHubSettings}
+        onBackupToGitHub={handleBackupToGitHub}
+        onRestoreFromGitHub={handleRestoreFromGitHub}
       />
     </div>
   );

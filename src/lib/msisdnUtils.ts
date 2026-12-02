@@ -399,6 +399,22 @@ export function parseLastServedYear(rawVal: string): number | null {
   return null;
 }
 
+export function extractYearFromDateOrYear(rawVal: string): number | null {
+  const trimmed = (rawVal || '').trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (Number.isFinite(num)) {
+    const whole = Math.floor(num);
+    if (whole >= 1900 && whole <= 2100) return whole;
+  }
+  const iso = parseCellDateToIso(trimmed);
+  if (iso) {
+    const yr = Number(iso.slice(0, 4));
+    if (Number.isFinite(yr) && yr >= 1900 && yr <= 2100) return yr;
+  }
+  return parseLastServedYear(trimmed);
+}
+
 /**
  * Returns 1..12 matching RETENTION_CLM_LIST_IDS[idx - 1], or 255 if Last_Served_Year is outside 2017..2027.
  */

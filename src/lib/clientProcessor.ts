@@ -53,6 +53,7 @@ import {
   RETENTION_CLM_LIST_IDS,
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
+  extractYearFromDateOrYear,
   getRetentionClmBucketIndex,
   normalizeMsisdn11,
   parseCellDateToIso,
@@ -473,6 +474,9 @@ function applyPostProcessingRules(
       const yearColIdx = columns.findIndex(
         (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
       );
+      const maxPlacedColIdx = columns.findIndex(
+        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'maxplaceddate'
+      );
       let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
       if (clmColIdx < 0) {
         clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
@@ -494,8 +498,8 @@ function applyPostProcessingRules(
         const statusVal =
           statusColIdx >= 0 ? (tuple[statusColIdx] || '').trim().toLowerCase() : '';
         if (statusVal === '0 served cold') {
-          const yearVal = yearColIdx >= 0 ? tuple[yearColIdx] || '' : '';
-          const yr = parseLastServedYear(yearVal);
+          const maxPlacedVal = maxPlacedColIdx >= 0 ? tuple[maxPlacedColIdx] || '' : '';
+          const yr = extractYearFromDateOrYear(maxPlacedVal);
           if (yr !== null && yr >= 2017 && yr <= 2021) {
             bucketCodes[i] = 101;
             tuple[clmColIdx] = 'zero_served_lead_17_to_21';

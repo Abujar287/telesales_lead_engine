@@ -319,3 +319,49 @@ export interface MsisdnPreviewResponse {
   totalPages: number;
   items: string[];
 }
+
+export interface GitHubSyncSettings {
+  repo: string;
+  branch: string;
+  filePath: string;
+  autoSync: boolean;
+}
+
+export interface GitHubStatusResponse extends GitHubSyncSettings {
+  connected: boolean;
+  authMode: 'oauth' | 'token' | 'none';
+  oauthConfigured: boolean;
+  tokenConfigured: boolean;
+  userLogin?: string;
+  lastSyncedAt?: string;
+  lastCommitSha?: string;
+}
+
+export interface GitHubBackupResponse {
+  ok: boolean;
+  repo: string;
+  branch: string;
+  filePath: string;
+  commitSha: string;
+  htmlUrl?: string;
+  syncedAt: string;
+}
+
+export interface GitHubRestoreResponse {
+  ok: boolean;
+  repo: string;
+  branch: string;
+  filePath: string;
+  sha: string;
+  htmlUrl?: string;
+  restoredAt: string;
+  config: {
+    paths: PathMap;
+    customPaths?: CustomPathDefinition[];
+    dndMappings?: Partial<LeadDndMappingMap>;
+    customDndSources?: CustomDndSource[];
+    callDetailsFilters?: CallDetailsFilterConfig;
+    githubSync?: GitHubSyncSettings;
+  };
+}
+

@@ -5,9 +5,9 @@ import {
   createDateParserWithCache,
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
+  extractYearFromDateOrYear,
   getRetentionClmBucketIndex,
   normalizeMsisdn11,
-  parseLastServedYear,
 } from './msisdnUtils';
 
 export interface WorkerPrecomputedCallRecord {
@@ -715,6 +715,9 @@ function buildPrecomputedOutputsFromTuples(
     const yearColIdx = columns.findIndex(
       (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
     );
+    const maxPlacedColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'maxplaceddate'
+    );
     let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
     if (clmColIdx < 0) {
       clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
@@ -734,8 +737,8 @@ function buildPrecomputedOutputsFromTuples(
       const statusRaw = statusColIdx >= 0 ? tuple[statusColIdx] : '';
       if (statusRaw && statusRaw.trim().toLowerCase() === '0 served cold') {
         mask[i] = 1;
-        const yearVal = yearColIdx >= 0 ? tuple[yearColIdx] || '' : '';
-        const yr = parseLastServedYear(yearVal);
+        const maxPlacedVal = maxPlacedColIdx >= 0 ? tuple[maxPlacedColIdx] || '' : '';
+        const yr = extractYearFromDateOrYear(maxPlacedVal);
         if (yr !== null && yr >= 2017 && yr <= 2021) {
           bucketCodes[i] = 101;
           tuple[clmColIdx] = 'zero_served_lead_17_to_21';
