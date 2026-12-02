@@ -26,6 +26,7 @@ import type {
   SelectedLeadCountMap,
 } from '../types';
 import {
+  AUTO_EXTRA_LEAD_COLUMNS,
   CLM_MAPPING_DEFINITIONS,
   READY_LEAD_DEFINITIONS,
   RETENTION_CLM_DEFINITIONS,
@@ -102,6 +103,13 @@ interface FilteredLeadEntry {
   excludedCount: number;
 }
 
+interface LeftJoinLookupIndex {
+  datasetRef: CachedSourceDataset;
+  columns: string[];
+  colIndices: number[];
+  msisdnToRowIdx: Map<string, number>;
+}
+
 let cachedDatasets: Record<string, CachedSourceDataset | undefined> = {};
 let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
 let cachedMsisdnSets: Partial<Record<MsisdnListId, Set<string>>> = {};
@@ -111,6 +119,10 @@ let cachedCallRecords: PreParsedCallRecord[] | null = null;
 let cachedCallHasDateCol = false;
 let cachedFilterCache: { key: string; response: MsisdnListsResponse } | null = null;
 let cachedLeadDatasets: Partial<Record<ReadyLeadListId, CachedLeadDataset>> = {};
+let cachedLeftJoinIndexes: {
+  second_main_sbu?: LeftJoinLookupIndex;
+  shift_wise?: LeftJoinLookupIndex;
+} = {};
 let cachedLeadCountsCache = new Map<
   string,
   { rawCount: number; rowCount: number; excludedCount: number }
@@ -128,6 +140,7 @@ export function resetClientDatasets(): void {
   cachedCallHasDateCol = false;
   cachedFilterCache = null;
   cachedLeadDatasets = {};
+  cachedLeftJoinIndexes = {};
   cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
   cachedRetentionClmCountsCache.clear();
@@ -425,6 +438,15 @@ function applyPostProcessingRules(
       : rawDataset;
 
   cachedDatasets[def.key] = dataset;
+  const keyLower = def.key.toLowerCase();
+  if (keyLower === 'second_main_sbu') {
+    delete cachedLeftJoinIndexes.second_main_sbu;
+  } else if (
+    keyLower === 'shift_wise_customer_status_raw' ||
+    keyLower === 'call_mapping_data'
+  ) {
+    delete cachedLeftJoinIndexes.shift_wise;
+  }
   cachedFilterCache = null;
   cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
@@ -2408,6 +2430,185 @@ export const COLUMN_MAPPING_NONE_SENTINEL = '__NONE__';
 
 export const RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS: readonly string[] = STANDARD_LEAD_COLUMNS;
 
+function findCachedDatasetByKeys(candidateKeys: string[]): CachedSourceDataset | undefined {
+  for (const k of candidateKeys) {
+    const exact = cachedDatasets[k];
+    if (exact) return exact;
+  }
+  const lowerSet = new Set(candidateKeys.map((k) => k.toLowerCase()));
+  for (const [k, ds] of Object.entries(cachedDatasets)) {
+    if (ds && lowerSet.has(k.toLowerCase())) {
+      return ds;
+    }
+  }
+  return undefined;
+}
+
+function getLeftJoinLookupIndex(
+  kind: 'second_main_sbu' | 'shift_wise'
+): LeftJoinLookupIndex | null {
+  const ds =
+    kind === 'second_main_sbu'
+      ? findCachedDatasetByKeys(['second_main_sbu'])
+      : findCachedDatasetByKeys(['Shift_Wise_Customer_Status_raw', 'call_mapping_data']);
+  if (!ds || ds.columns.length === 0 || ds.rowTuples.length === 0) {
+    return null;
+  }
+
+  const existing = cachedLeftJoinIndexes[kind];
+  if (existing && existing.datasetRef === ds) {
+    return existing;
+  }
+
+  const phoneColIdx = detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
+  if (phoneColIdx < 0) return null;
+
+  const columns: string[] = [];
+  const colIndices: number[] = [];
+  const seenLower = new Set<string>();
+  for (let c = 0; c < ds.columns.length; c++) {
+    const col = ds.columns[c].trim();
+    const lower = col.toLowerCase();
+    if (!col || c === phoneColIdx || lower === 'msisdn' || seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    columns.push(col);
+    colIndices.push(c);
+  }
+
+  const msisdnToRowIdx = new Map<string, number>();
+  for (let i = 0; i < ds.rowTuples.length; i++) {
+    const m = normalizeMsisdn11(ds.rowTuples[i]?.[phoneColIdx] || '');
+    if (m && !msisdnToRowIdx.has(m)) {
+      msisdnToRowIdx.set(m, i);
+    }
+  }
+
+  const built: LeftJoinLookupIndex = {
+    datasetRef: ds,
+    columns,
+    colIndices,
+    msisdnToRowIdx,
+  };
+  cachedLeftJoinIndexes[kind] = built;
+  return built;
+}
+
+function applyLeftJoinsIfLoaded(res: {
+  columns: string[];
+  rowTuples: string[][];
+  indices: Int32Array | null;
+  rowMsisdns?: string[];
+}): {
+  columns: string[];
+  rowTuples: string[][];
+  indices: Int32Array | null;
+} {
+  if (!res.rowMsisdns) {
+    return {
+      columns: res.columns,
+      rowTuples: res.rowTuples,
+      indices: res.indices,
+    };
+  }
+
+  const sbuIdx = getLeftJoinLookupIndex('second_main_sbu');
+  const shiftIdx = getLeftJoinLookupIndex('shift_wise');
+  if (!sbuIdx && !shiftIdx) {
+    return {
+      columns: res.columns,
+      rowTuples: res.rowTuples,
+      indices: res.indices,
+    };
+  }
+
+  const existingLower = new Set(res.columns.map((c) => c.trim().toLowerCase()));
+  const sbuAddCols: string[] = [];
+  const sbuAddSrcIndices: number[] = [];
+  if (sbuIdx) {
+    for (let i = 0; i < sbuIdx.columns.length; i++) {
+      const colName = sbuIdx.columns[i];
+      const lower = colName.toLowerCase();
+      if (existingLower.has(lower)) continue;
+      existingLower.add(lower);
+      sbuAddCols.push(colName);
+      sbuAddSrcIndices.push(sbuIdx.colIndices[i]);
+    }
+  }
+
+  const shiftAddCols: string[] = [];
+  const shiftAddSrcIndices: number[] = [];
+  if (shiftIdx) {
+    for (let i = 0; i < shiftIdx.columns.length; i++) {
+      const colName = shiftIdx.columns[i];
+      const lower = colName.toLowerCase();
+      if (existingLower.has(lower)) continue;
+      existingLower.add(lower);
+      shiftAddCols.push(colName);
+      shiftAddSrcIndices.push(shiftIdx.colIndices[i]);
+    }
+  }
+
+  if (sbuAddCols.length === 0 && shiftAddCols.length === 0) {
+    return {
+      columns: res.columns,
+      rowTuples: res.rowTuples,
+      indices: res.indices,
+    };
+  }
+
+  const baseColCount = res.columns.length;
+  const sbuAddCount = sbuAddCols.length;
+  const shiftAddCount = shiftAddCols.length;
+  const outColumns = [...res.columns, ...sbuAddCols, ...shiftAddCols];
+  const outColCount = outColumns.length;
+
+  const activeCount = res.indices ? res.indices.length : res.rowTuples.length;
+  const outTuples = new Array<string[]>(activeCount);
+  const rowMsisdns = res.rowMsisdns;
+  const sbuTuples = sbuIdx?.datasetRef.rowTuples;
+  const sbuMap = sbuIdx?.msisdnToRowIdx;
+  const shiftTuples = shiftIdx?.datasetRef.rowTuples;
+  const shiftMap = shiftIdx?.msisdnToRowIdx;
+
+  for (let i = 0; i < activeCount; i++) {
+    const rIdx = res.indices ? res.indices[i] : i;
+    const srcTuple = res.rowTuples[rIdx];
+    const msisdn = rowMsisdns[rIdx] || '';
+    const outTuple = new Array<string>(outColCount);
+
+    for (let c = 0; c < baseColCount; c++) {
+      outTuple[c] = srcTuple[c] ?? '';
+    }
+
+    let offset = baseColCount;
+    if (sbuAddCount > 0) {
+      const matchedSbuIdx = msisdn && sbuMap ? sbuMap.get(msisdn) : undefined;
+      const sbuRow = matchedSbuIdx !== undefined && sbuTuples ? sbuTuples[matchedSbuIdx] : undefined;
+      for (let k = 0; k < sbuAddCount; k++) {
+        outTuple[offset + k] = sbuRow ? sbuRow[sbuAddSrcIndices[k]] ?? '' : '';
+      }
+      offset += sbuAddCount;
+    }
+
+    if (shiftAddCount > 0) {
+      const matchedShiftIdx = msisdn && shiftMap ? shiftMap.get(msisdn) : undefined;
+      const shiftRow =
+        matchedShiftIdx !== undefined && shiftTuples ? shiftTuples[matchedShiftIdx] : undefined;
+      for (let k = 0; k < shiftAddCount; k++) {
+        outTuple[offset + k] = shiftRow ? shiftRow[shiftAddSrcIndices[k]] ?? '' : '';
+      }
+    }
+
+    outTuples[i] = outTuple;
+  }
+
+  return {
+    columns: outColumns,
+    rowTuples: outTuples,
+    indices: null,
+  };
+}
+
 export function getColumnsForReadyLeadList(listName: ReadyLeadListId): string[] {
   const leadDs = cachedLeadDatasets[listName];
   const def = READY_LEAD_DEFINITIONS.find((d) => d.id === listName);
@@ -2417,14 +2618,33 @@ export function getColumnsForReadyLeadList(listName: ReadyLeadListId): string[] 
       : def
       ? cachedDatasets[def.sourceKey]?.columns ?? []
       : [];
+  if (rawCols.length === 0) return [];
+
   const seen = new Set<string>();
+  const seenLower = new Set<string>();
   const out: string[] = [];
-  for (const col of rawCols) {
+  const pushCol = (col: string) => {
     const clean = col.trim();
-    if (!clean || seen.has(clean)) continue;
+    const lower = clean.toLowerCase();
+    if (!clean || seen.has(clean) || seenLower.has(lower)) return;
     seen.add(clean);
+    seenLower.add(lower);
     out.push(clean);
+  };
+
+  for (const col of rawCols) {
+    pushCol(col);
   }
+
+  const sbuIdx = getLeftJoinLookupIndex('second_main_sbu');
+  if (sbuIdx) {
+    for (const col of sbuIdx.columns) pushCol(col);
+  }
+  const shiftIdx = getLeftJoinLookupIndex('shift_wise');
+  if (shiftIdx) {
+    for (const col of shiftIdx.columns) pushCol(col);
+  }
+
   return out;
 }
 
@@ -2657,13 +2877,169 @@ function projectStandardColumnsForResult(
   };
 }
 
+function parseNumericCount(rawVal: string): number | null {
+  const trimmed = (rawVal || '').trim().replace(/,/g, '');
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return null;
+  return num;
+}
+
+export function computeAutoLeadColumnsForRow(
+  listName: ReadyLeadListId,
+  lastServedYearRaw: string,
+  lifetimeServedRaw: string
+): { Team: string; Logic: string; Lead_Status: string } {
+  if (listName !== 'retention_lead') {
+    return {
+      Team: 'Acquisition',
+      Logic: '0 Served, Created=0, all_city_cold',
+      Lead_Status: 'Full Acquisition',
+    };
+  }
+
+  const year = extractYearFromDateOrYear(lastServedYearRaw);
+  const served = parseNumericCount(lifetimeServedRaw);
+
+  let logic = '';
+  let leadStatus = '';
+
+  if (year !== null && served !== null) {
+    const isOne = served === 1;
+    const isMoreThanOne = served > 1;
+
+    if (year >= 2022 && year <= 2027) {
+      if (isOne) {
+        logic = 'Cohort of Customers with 1 Order Served from 2022 to 2027';
+      } else if (isMoreThanOne) {
+        logic = 'Cohort of Customers with 1+ Order Served from 2022 to 2027';
+      }
+    } else if (year >= 2017 && year <= 2021) {
+      if (isOne) {
+        logic = 'Cohort of Customers with 1 Order Served from 2017 to 2021';
+      } else if (isMoreThanOne) {
+        logic = 'Cohort of Customers with 1+ Order Served from 2017 to 2021';
+      }
+    }
+
+    if (year >= 2025 && year <= 2027) {
+      if (isMoreThanOne) leadStatus = 'Excellent_lead';
+      else if (isOne) leadStatus = 'better_lead';
+    } else if (year >= 2020 && year <= 2024) {
+      if (isMoreThanOne) leadStatus = 'Good_lead';
+      else if (isOne) leadStatus = 'above_avg_lead';
+    } else if (year >= 2017 && year <= 2019) {
+      if (isMoreThanOne) leadStatus = 'potential_lead';
+      else if (isOne) leadStatus = 'avg_lead';
+    }
+  }
+
+  return {
+    Team: 'Retention',
+    Logic: logic,
+    Lead_Status: leadStatus,
+  };
+}
+
+function appendAutoLeadMetaColumns(
+  res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
+  listName: ReadyLeadListId,
+  columnMapping?: Record<string, string>
+): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
+  if (res.columns.length === 0) return res;
+
+  const outColumns = [...res.columns];
+  const lowerIdxMap = new Map<string, number>();
+  for (let c = 0; c < outColumns.length; c++) {
+    const low = outColumns[c].trim().toLowerCase();
+    if (low && !lowerIdxMap.has(low)) lowerIdxMap.set(low, c);
+  }
+
+  const ensureCol = (name: string): number => {
+    const existing = lowerIdxMap.get(name.toLowerCase());
+    if (existing !== undefined) {
+      outColumns[existing] = name;
+      return existing;
+    }
+    const idx = outColumns.length;
+    outColumns.push(name);
+    lowerIdxMap.set(name.toLowerCase(), idx);
+    return idx;
+  };
+
+  const teamOutIdx = ensureCol('Team');
+  const logicOutIdx = ensureCol('Logic');
+  const statusOutIdx = ensureCol('Lead_Status');
+
+  let yearColIdx = -1;
+  let servedColIdx = -1;
+  if (listName === 'retention_lead') {
+    const explicitYear = columnMapping?.Last_Served_Year?.trim();
+    yearColIdx =
+      explicitYear === COLUMN_MAPPING_NONE_SENTINEL
+        ? -1
+        : explicitYear
+        ? resolveColumnIndexByName(res.columns, res.rowTuples, explicitYear, false)
+        : resolveColumnIndexByName(res.columns, res.rowTuples, 'Last_Served_Year', true);
+
+    const explicitServed = columnMapping?.Lifetime_Served?.trim();
+    servedColIdx =
+      explicitServed === COLUMN_MAPPING_NONE_SENTINEL
+        ? -1
+        : explicitServed
+        ? resolveColumnIndexByName(res.columns, res.rowTuples, explicitServed, false)
+        : resolveColumnIndexByName(res.columns, res.rowTuples, 'Lifetime_Served', true);
+  }
+
+  const skipTeam = Boolean(columnMapping?.Team?.trim());
+  const skipLogic = Boolean(columnMapping?.Logic?.trim());
+  const skipStatus = Boolean(columnMapping?.Lead_Status?.trim());
+
+  const baseColCount = res.columns.length;
+  const outColCount = outColumns.length;
+  const activeCount = res.indices ? res.indices.length : res.rowTuples.length;
+  const outTuples = new Array<string[]>(activeCount);
+
+  for (let i = 0; i < activeCount; i++) {
+    const srcTuple = res.rowTuples[res.indices ? res.indices[i] : i];
+    const outTuple = new Array<string>(outColCount);
+    for (let c = 0; c < baseColCount; c++) {
+      outTuple[c] = srcTuple[c] ?? '';
+    }
+    for (let c = baseColCount; c < outColCount; c++) {
+      outTuple[c] = '';
+    }
+
+    const yearVal = yearColIdx >= 0 ? srcTuple[yearColIdx] ?? '' : '';
+    const servedVal = servedColIdx >= 0 ? srcTuple[servedColIdx] ?? '' : '';
+    const computed = computeAutoLeadColumnsForRow(listName, yearVal, servedVal);
+    if (!skipTeam) outTuple[teamOutIdx] = computed.Team;
+    if (!skipLogic) outTuple[logicOutIdx] = computed.Logic;
+    if (!skipStatus) outTuple[statusOutIdx] = computed.Lead_Status;
+    outTuples[i] = outTuple;
+  }
+
+  return {
+    columns: outColumns,
+    rowTuples: outTuples,
+    indices: null,
+  };
+}
+
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
   columns: string[];
   rowTuples: string[][];
   indices: Int32Array | null;
 } | null {
-  let res = resolveDatasetForTargetCore(target);
-  if (!res) return null;
+  const core = resolveDatasetForTargetCore(target);
+  if (!core) return null;
+  let res: {
+    columns: string[];
+    rowTuples: string[][];
+    indices: Int32Array | null;
+    rowMsisdns?: string[];
+  } = core;
+
   if ('limit' in target && typeof target.limit === 'number' && Number.isFinite(target.limit)) {
     const cap = Math.max(0, Math.floor(target.limit));
     if (res.indices) {
@@ -2672,6 +3048,7 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
           columns: res.columns,
           rowTuples: res.rowTuples,
           indices: res.indices.slice(0, cap),
+          rowMsisdns: res.rowMsisdns,
         };
       }
     } else if (cap < res.rowTuples.length) {
@@ -2681,25 +3058,51 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
         columns: res.columns,
         rowTuples: res.rowTuples,
         indices: sliced,
+        rowMsisdns: res.rowMsisdns,
       };
     }
   }
+
+  let resolved = res.rowMsisdns
+    ? applyLeftJoinsIfLoaded(res)
+    : {
+        columns: res.columns,
+        rowTuples: res.rowTuples,
+        indices: res.indices,
+      };
+
+  const targetListName: ReadyLeadListId | null =
+    target.kind === 'lead'
+      ? target.id
+      : target.kind === 'retention_clm'
+      ? 'retention_lead'
+      : target.kind === 'clm_mapping'
+      ? target.listName
+      : null;
+
   if (target.kind === 'clm_mapping' && (target.applyStandardColumns || target.columnMapping)) {
-    res = projectStandardColumnsForResult(res, target.columnMapping);
+    resolved = projectStandardColumnsForResult(resolved, target.columnMapping);
+    resolved = appendAutoLeadMetaColumns(resolved, target.listName, target.columnMapping);
   } else if (
     'visibleColumns' in target &&
     target.visibleColumns &&
     target.visibleColumns.length > 0
   ) {
-    res = projectColumnsForResult(res, target.visibleColumns);
+    resolved = projectColumnsForResult(resolved, target.visibleColumns);
+    if (targetListName) {
+      resolved = appendAutoLeadMetaColumns(resolved, targetListName);
+    }
+  } else if (targetListName) {
+    resolved = appendAutoLeadMetaColumns(resolved, targetListName);
   }
-  return res;
+  return resolved;
 }
 
 function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
   columns: string[];
   rowTuples: string[][];
   indices: Int32Array | null;
+  rowMsisdns?: string[];
 } | null {
   if (target.kind === 'source') {
     const ds = cachedDatasets[target.key];
@@ -2717,7 +3120,12 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     const targetCode = RETENTION_CLM_LIST_IDS.indexOf(target.clmId as any) + 1;
     const codes = retentionLead.rowBucketCodes;
     if (targetCode < 1 || !codes) {
-      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+      return {
+        columns: filtered.columns,
+        rowTuples: filtered.rowTuples,
+        indices: new Int32Array(0),
+        rowMsisdns: retentionLead.rowMsisdns,
+      };
     }
     const matched: number[] = [];
     if (filtered.indices) {
@@ -2735,6 +3143,7 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
       indices: Int32Array.from(matched),
+      rowMsisdns: retentionLead.rowMsisdns,
     };
   }
 
@@ -2746,7 +3155,12 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     const targetCode = target.clmId === 'zero_served_lead_17_to_21' ? 101 : 102;
     const codes = zeroLead.rowBucketCodes;
     if (!codes) {
-      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+      return {
+        columns: filtered.columns,
+        rowTuples: filtered.rowTuples,
+        indices: new Int32Array(0),
+        rowMsisdns: zeroLead.rowMsisdns,
+      };
     }
     const matched: number[] = [];
     if (filtered.indices) {
@@ -2764,6 +3178,7 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
       indices: Int32Array.from(matched),
+      rowMsisdns: zeroLead.rowMsisdns,
     };
   }
 
@@ -2776,7 +3191,12 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     const targetCode = yrMatch ? parseInt(yrMatch[1], 10) : -1;
     const codes = internalLead.rowBucketCodes;
     if (!codes || targetCode < 0) {
-      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+      return {
+        columns: filtered.columns,
+        rowTuples: filtered.rowTuples,
+        indices: new Int32Array(0),
+        rowMsisdns: internalLead.rowMsisdns,
+      };
     }
     const matched: number[] = [];
     if (filtered.indices) {
@@ -2794,6 +3214,7 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
       indices: Int32Array.from(matched),
+      rowMsisdns: internalLead.rowMsisdns,
     };
   }
   if (target.kind === 'clm_mapping' && target.listName === 'plus_80_sec_lead') {
@@ -2816,7 +3237,12 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     const targetCode = idx >= 0 ? 111 + idx : 113;
     const codes = plusLead.rowBucketCodes;
     if (!codes) {
-      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+      return {
+        columns: filtered.columns,
+        rowTuples: filtered.rowTuples,
+        indices: new Int32Array(0),
+        rowMsisdns: plusLead.rowMsisdns,
+      };
     }
     const matched: number[] = [];
     if (filtered.indices) {
@@ -2834,6 +3260,7 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
       indices: Int32Array.from(matched),
+      rowMsisdns: plusLead.rowMsisdns,
     };
   }
 
@@ -2855,7 +3282,12 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
     const targetCode = idx >= 0 ? 121 + idx : 123;
     const codes = extLead.rowBucketCodes;
     if (!codes) {
-      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+      return {
+        columns: filtered.columns,
+        rowTuples: filtered.rowTuples,
+        indices: new Int32Array(0),
+        rowMsisdns: extLead.rowMsisdns,
+      };
     }
     const matched: number[] = [];
     if (filtered.indices) {
@@ -2873,16 +3305,19 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       columns: filtered.columns,
       rowTuples: filtered.rowTuples,
       indices: Int32Array.from(matched),
+      rowMsisdns: extLead.rowMsisdns,
     };
   }
 
   if (target.kind === 'clm_mapping') {
     const filtered = getFilteredLeadDataset(target.listName, target.dndIds ?? [], target.filters);
+    const leadDs = cachedLeadDatasets[target.listName];
     return filtered
       ? {
           columns: filtered.columns,
           rowTuples: filtered.rowTuples,
           indices: filtered.indices,
+          rowMsisdns: leadDs?.rowMsisdns,
         }
       : null;
   }
@@ -2906,11 +3341,13 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
   }
 
   const filtered = getFilteredLeadDataset(target.id, target.dndIds ?? [], target.filters);
+  const leadDs = cachedLeadDatasets[target.id];
   return filtered
     ? {
         columns: filtered.columns,
         rowTuples: filtered.rowTuples,
         indices: filtered.indices,
+        rowMsisdns: leadDs?.rowMsisdns,
       }
     : null;
 }
@@ -2919,6 +3356,9 @@ export const FINAL_LEAD_META_COLUMNS = {
   LIST_NAME: '__meta_list_name__',
   MAIN_LEAD_MAPPING: '__meta_main_lead_mapping__',
   SUB_LEAD_MAPPING: '__meta_sub_lead_mapping__',
+  TEAM: '__meta_team__',
+  LOGIC: '__meta_logic__',
+  LEAD_STATUS: '__meta_lead_status__',
 } as const;
 
 export interface FinalLeadSegmentBreakdown {
@@ -2952,15 +3392,16 @@ export interface FinalLeadCombinedResult {
 function getLeadLimitColumnsForList(listName: ReadyLeadListId): string[] {
   const ds = cachedLeadDatasets[listName];
   if (!ds) return [];
+  const joinedCols = getColumnsForReadyLeadList(listName);
   if (listName === 'retention_lead' || listName === 'zero_served_lead') {
     const { outColumns } = matchVisibleColumnIndices(
-      ds.columns,
+      joinedCols,
       ds.rowTuples,
       RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS
     );
-    return outColumns.length > 0 ? outColumns : ds.columns;
+    return outColumns.length > 0 ? outColumns : joinedCols;
   }
-  return ds.columns;
+  return joinedCols;
 }
 
 export function getAvailableLeadSourceColumns(): string[] {
@@ -3023,6 +3464,73 @@ function getSourceColumnsUnionForList(listName: ReadyLeadListId | 'all'): string
   return out;
 }
 
+function createAutoExtraRules(): FinalLeadColumnRule[] {
+  const sourceByCol: Record<string, string> = {
+    Team: FINAL_LEAD_META_COLUMNS.TEAM,
+    Logic: FINAL_LEAD_META_COLUMNS.LOGIC,
+    Lead_Status: FINAL_LEAD_META_COLUMNS.LEAD_STATUS,
+  };
+  return AUTO_EXTRA_LEAD_COLUMNS.map((col, idx) => ({
+    id: `auto_extra_${idx}_${col}`,
+    outputName: col,
+    sourceColumn: sourceByCol[col] ?? col,
+    defaultValue: '',
+    enabled: true,
+    isCustom: true,
+  }));
+}
+
+function appendMissingAutoExtraRules(rules: FinalLeadColumnRule[]): FinalLeadColumnRule[] {
+  const existingNames = new Set(
+    rules.map((r) => r.outputName.trim().toLowerCase()).filter(Boolean)
+  );
+  const extras = createAutoExtraRules().filter(
+    (r) => !existingNames.has(r.outputName.trim().toLowerCase())
+  );
+  return extras.length > 0 ? [...rules, ...extras] : rules;
+}
+
+function createStandardRule(col: string, idx: number): FinalLeadColumnRule {
+  if (col === 'Team') {
+    return {
+      id: `auto_${idx}_${col}`,
+      outputName: col,
+      sourceColumn: FINAL_LEAD_META_COLUMNS.TEAM,
+      defaultValue: '',
+      enabled: true,
+      isCustom: true,
+    };
+  }
+  if (col === 'Logic') {
+    return {
+      id: `auto_${idx}_${col}`,
+      outputName: col,
+      sourceColumn: FINAL_LEAD_META_COLUMNS.LOGIC,
+      defaultValue: '',
+      enabled: true,
+      isCustom: true,
+    };
+  }
+  if (col === 'Lead_Status') {
+    return {
+      id: `auto_${idx}_${col}`,
+      outputName: col,
+      sourceColumn: FINAL_LEAD_META_COLUMNS.LEAD_STATUS,
+      defaultValue: '',
+      enabled: true,
+      isCustom: true,
+    };
+  }
+  return {
+    id: `auto_${idx}_${col}`,
+    outputName: col,
+    sourceColumn: col,
+    defaultValue: '',
+    enabled: true,
+    isCustom: false,
+  };
+}
+
 function resolveEffectiveProjectionRules(
   sourceUnionCols: string[],
   columnRules: FinalLeadColumnRule[]
@@ -3031,14 +3539,8 @@ function resolveEffectiveProjectionRules(
     STANDARD_LEAD_COLUMNS.length > 0 ? [...STANDARD_LEAD_COLUMNS] : sourceUnionCols;
 
   if (!columnRules || columnRules.length === 0) {
-    return baseStandardCols.map((col, idx) => ({
-      id: `auto_${idx}_${col}`,
-      outputName: col,
-      sourceColumn: col,
-      defaultValue: '',
-      enabled: true,
-      isCustom: false,
-    }));
+    const base = baseStandardCols.map((col, idx) => createStandardRule(col, idx));
+    return appendMissingAutoExtraRules(base);
   }
 
   const hasNonCustomRules = columnRules.some((r) => !r.isCustom);
@@ -3046,18 +3548,22 @@ function resolveEffectiveProjectionRules(
     const customEnabled = columnRules.filter(
       (r) => r.enabled && r.outputName.trim().length > 0
     );
-    const base: FinalLeadColumnRule[] = baseStandardCols.map((col, idx) => ({
-      id: `auto_${idx}_${col}`,
-      outputName: col,
-      sourceColumn: col,
-      defaultValue: '',
-      enabled: true,
-      isCustom: false,
-    }));
-    return [...base, ...customEnabled];
+    const base: FinalLeadColumnRule[] = baseStandardCols.map((col, idx) =>
+      createStandardRule(col, idx)
+    );
+    return appendMissingAutoExtraRules([...base, ...customEnabled]);
   }
 
-  return columnRules.filter((r) => r.enabled && r.outputName.trim().length > 0);
+  const configuredNamesLower = new Set(
+    columnRules.map((r) => r.outputName.trim().toLowerCase()).filter(Boolean)
+  );
+  const activeConfigured = columnRules.filter(
+    (r) => r.enabled && r.outputName.trim().length > 0
+  );
+  const missingAuto = createAutoExtraRules().filter(
+    (r) => !configuredNamesLower.has(r.outputName.trim().toLowerCase())
+  );
+  return [...activeConfigured, ...missingAuto];
 }
 
 function resolveTemplateValue(
@@ -3164,6 +3670,14 @@ export function buildFinalLeadCombinedRows(
         return -1;
       }
 
+      if (!explicitOverride) {
+        if (rawSrc === FINAL_LEAD_META_COLUMNS.TEAM) return -5;
+        if (rawSrc === FINAL_LEAD_META_COLUMNS.LOGIC) return -6;
+        if (rawSrc === FINAL_LEAD_META_COLUMNS.LEAD_STATUS) return -7;
+      } else if (rawSrc.startsWith('__meta_')) {
+        // Explicit source column chosen in column mapping overrides auto meta
+      }
+
       const src = explicitOverride || rawSrc;
       const exact = exactIndexMap.get(src);
       if (exact !== undefined) return exact;
@@ -3186,6 +3700,27 @@ export function buildFinalLeadCombinedRows(
       return -1;
     });
 
+    const needsAutoCompute = ruleColIndices.some((idx) => idx <= -5 && idx >= -7);
+    let retYearIdx = -1;
+    let retServedIdx = -1;
+    if (needsAutoCompute && seg.listName === 'retention_lead') {
+      const explicitYear = listMap?.Last_Served_Year?.trim();
+      retYearIdx =
+        explicitYear === COLUMN_MAPPING_NONE_SENTINEL
+          ? -1
+          : explicitYear
+          ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitYear, false)
+          : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Last_Served_Year', true);
+
+      const explicitServed = listMap?.Lifetime_Served?.trim();
+      retServedIdx =
+        explicitServed === COLUMN_MAPPING_NONE_SENTINEL
+          ? -1
+          : explicitServed
+          ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitServed, false)
+          : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Lifetime_Served', true);
+    }
+
     const ruleDefaults = effectiveRules.map((rule) =>
       resolveTemplateValue(rule.defaultValue ?? '', {
         listName: seg.listName,
@@ -3200,6 +3735,14 @@ export function buildFinalLeadCombinedRows(
       const srcTuple = ds.rowTuples[ds.indices ? ds.indices[i] : i];
       const outTuple = new Array<string>(outColCount);
 
+      const autoComputed = needsAutoCompute
+        ? computeAutoLeadColumnsForRow(
+            seg.listName,
+            retYearIdx >= 0 ? srcTuple[retYearIdx] ?? '' : '',
+            retServedIdx >= 0 ? srcTuple[retServedIdx] ?? '' : ''
+          )
+        : null;
+
       for (let c = 0; c < outColCount; c++) {
         const srcIdx = ruleColIndices[c];
         if (srcIdx === -2) {
@@ -3208,6 +3751,12 @@ export function buildFinalLeadCombinedRows(
           outTuple[c] = seg.mainLeadMapping;
         } else if (srcIdx === -4) {
           outTuple[c] = seg.clmId;
+        } else if (srcIdx === -5) {
+          outTuple[c] = autoComputed ? autoComputed.Team : ruleDefaults[c];
+        } else if (srcIdx === -6) {
+          outTuple[c] = autoComputed ? autoComputed.Logic : ruleDefaults[c];
+        } else if (srcIdx === -7) {
+          outTuple[c] = autoComputed ? autoComputed.Lead_Status : ruleDefaults[c];
         } else if (srcIdx >= 0) {
           const val = srcTuple[srcIdx] ?? '';
           outTuple[c] = val !== '' ? val : ruleDefaults[c];

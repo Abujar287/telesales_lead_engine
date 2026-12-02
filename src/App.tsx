@@ -25,6 +25,7 @@ import {
   DEFAULT_SELECTED_LEAD_COUNTS,
   DND_SOURCE_DEFINITIONS,
   INITIAL_DEFAULT_DND_MAPPINGS,
+  LOCAL_STORAGE_CALL_FILTERS_KEY,
   LOCAL_STORAGE_COLUMN_MAPPINGS_KEY,
   LOCAL_STORAGE_CUSTOM_PATHS_KEY,
   LOCAL_STORAGE_DND_MAPPINGS_KEY,
@@ -98,6 +99,43 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
       answer: { days: 45, startDate: subtractDaysIso(today, 45), endDate: today },
     },
   };
+}
+
+function loadCallDetailsFilters(): CallDetailsFilterConfig {
+  const fallback = createDefaultCallFilters();
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_CALL_FILTERS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<CallDetailsFilterConfig>;
+    if (
+      parsed?.acquisition?.acquisition_dial?.startDate &&
+      parsed?.acquisition?.acquisition_ans?.startDate &&
+      parsed?.retention?.dial?.startDate &&
+      parsed?.retention?.answer?.startDate
+    ) {
+      return {
+        acquisition: {
+          acquisition_dial: parsed.acquisition.acquisition_dial,
+          acquisition_ans: parsed.acquisition.acquisition_ans,
+        },
+        retention: {
+          dial: parsed.retention.dial,
+          answer: parsed.retention.answer,
+        },
+      };
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveCallDetailsFilters(filters: CallDetailsFilterConfig): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_CALL_FILTERS_KEY, JSON.stringify(filters));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function clonePersistedDndMappings(): LeadDndMappingMap {
@@ -355,7 +393,9 @@ function saveListColumnMappings(mappings: ListColumnMappingMap): void {
   }
 }
 
-async function persistConfigToServer(payload: {
+let clientConfigSyncChain: Promise<void> = Promise.resolve();
+
+function persistConfigToServer(payload: {
   paths?: PathMap;
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
@@ -365,18 +405,23 @@ async function persistConfigToServer(payload: {
   listColumnMappings?: ListColumnMappingMap;
   githubSync?: GitHubSyncSettings;
 }): Promise<void> {
-  try {
-    await fetch('/api/config', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Keep localStorage functional even if backend persistence fails
-  }
+  const job = clientConfigSyncChain.then(async () => {
+    try {
+      await fetch('/api/config', {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Keep localStorage functional even if backend persistence fails
+    }
+  });
+  clientConfigSyncChain = job.catch(() => undefined);
+  return job;
 }
 
 function stripWrappingQuotes(p: string): string {
@@ -531,7 +576,7 @@ export default function App() {
   const [activePage, setActivePage] = useState<AppPage>('loader');
   const [visitedPages, setVisitedPages] = useState<Set<AppPage>>(() => new Set(['loader']));
   const [callDetailsFilters, setCallDetailsFilters] = useState<CallDetailsFilterConfig>(() =>
-    createDefaultCallFilters()
+    loadCallDetailsFilters()
   );
   const [dndMappings, setDndMappings] = useState<Partial<LeadDndMappingMap>>(() =>
     loadDndMappings()
@@ -596,7 +641,7 @@ export default function App() {
     listColumnMappings,
   ]);
 
-  // Sync config.json on initial mount
+  // Bidirectional sync with config.json on initial mount so 3-dot mappings never get lost
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -607,6 +652,7 @@ export default function App() {
           paths?: PathMap;
           customPaths?: CustomPathDefinition[];
           dndMappings?: Partial<LeadDndMappingMap>;
+          callDetailsFilters?: CallDetailsFilterConfig;
           selectedLeadCounts?: SelectedLeadCountMap;
           finalLeadColumns?: FinalLeadColumnRule[];
           listColumnMappings?: ListColumnMappingMap;
@@ -616,6 +662,7 @@ export default function App() {
         let loadedPaths = paths;
         let loadedCustomPaths = customPaths;
         let pathsChanged = false;
+        let serverNeedsSync = false;
 
         const hasLocalPaths = Boolean(window.localStorage.getItem(LOCAL_STORAGE_PATHS_KEY));
         if (!hasLocalPaths && data.paths) {
@@ -624,12 +671,12 @@ export default function App() {
           pathsChanged = true;
           setPaths(mergedPaths);
           saveLocalPaths(mergedPaths);
+        } else if (hasLocalPaths) {
+          serverNeedsSync = true;
         }
 
-        const hasLocalCustomPaths = Boolean(
-          window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY)
-        );
-        if (!hasLocalCustomPaths && Array.isArray(data.customPaths)) {
+        const localCustomNonEmpty = customPaths.length > 0;
+        if (!localCustomNonEmpty && Array.isArray(data.customPaths) && data.customPaths.length > 0) {
           const normalized = normalizeCustomConfigEntries(data.customPaths);
           if (normalized.customPaths.length > 0) {
             loadedCustomPaths = normalized.customPaths;
@@ -637,6 +684,8 @@ export default function App() {
             setCustomPaths(normalized.customPaths);
             saveCustomPaths(normalized.customPaths);
           }
+        } else if (localCustomNonEmpty && (!data.customPaths || data.customPaths.length === 0)) {
+          serverNeedsSync = true;
         }
 
         if (pathsChanged) {
@@ -648,33 +697,64 @@ export default function App() {
           const normalizedDnd = normalizeDndMappings(data.dndMappings);
           setDndMappings(normalizedDnd);
           saveDndMappings(normalizedDnd);
+        } else if (hasLocalDnd) {
+          serverNeedsSync = true;
         }
 
-        const hasLocalSelected = Boolean(
-          window.localStorage.getItem(LOCAL_STORAGE_SELECTED_LEAD_KEY)
-        );
-        if (data.selectedLeadCounts && !hasLocalSelected) {
+        const hasLocalFilters = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CALL_FILTERS_KEY));
+        if (data.callDetailsFilters && !hasLocalFilters) {
+          setCallDetailsFilters(data.callDetailsFilters);
+          saveCallDetailsFilters(data.callDetailsFilters);
+        } else if (hasLocalFilters && !data.callDetailsFilters) {
+          serverNeedsSync = true;
+        }
+
+        const localSelectedCount = Object.keys(selectedLeadCounts).length;
+        const serverSelectedCount = data.selectedLeadCounts
+          ? Object.keys(data.selectedLeadCounts).length
+          : 0;
+        if (localSelectedCount === 0 && serverSelectedCount > 0 && data.selectedLeadCounts) {
           const normalizedSel = normalizeSelectedLeadCounts(data.selectedLeadCounts);
           setSelectedLeadCounts(normalizedSel);
           saveSelectedLeadCounts(normalizedSel);
+        } else if (localSelectedCount > 0 && serverSelectedCount === 0) {
+          serverNeedsSync = true;
         }
 
-        const hasLocalFinalCols = Boolean(
-          window.localStorage.getItem(LOCAL_STORAGE_COLUMN_MAPPINGS_KEY)
-        );
-        if (Array.isArray(data.finalLeadColumns) && !hasLocalFinalCols) {
+        const localFinalColsCount = finalLeadColumns.length;
+        const serverFinalColsCount = Array.isArray(data.finalLeadColumns)
+          ? data.finalLeadColumns.length
+          : 0;
+        if (localFinalColsCount === 0 && serverFinalColsCount > 0 && data.finalLeadColumns) {
           const normalizedCols = normalizeFinalLeadColumns(data.finalLeadColumns);
           setFinalLeadColumns(normalizedCols);
           saveFinalLeadColumns(normalizedCols);
+        } else if (localFinalColsCount > 0 && serverFinalColsCount === 0) {
+          serverNeedsSync = true;
         }
 
-        const hasLocalListColMappings = Boolean(
-          window.localStorage.getItem(LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY)
-        );
-        if (data.listColumnMappings && !hasLocalListColMappings) {
+        const localListColsCount = Object.keys(listColumnMappings).length;
+        const serverListColsCount = data.listColumnMappings
+          ? Object.keys(data.listColumnMappings).length
+          : 0;
+        if (localListColsCount === 0 && serverListColsCount > 0 && data.listColumnMappings) {
           const normalizedListCols = normalizeListColumnMappings(data.listColumnMappings);
           setListColumnMappings(normalizedListCols);
           saveListColumnMappings(normalizedListCols);
+        } else if (localListColsCount > 0 && serverListColsCount === 0) {
+          serverNeedsSync = true;
+        }
+
+        if (serverNeedsSync) {
+          void persistConfigToServer({
+            paths: loadedPaths,
+            customPaths: loadedCustomPaths,
+            dndMappings,
+            callDetailsFilters,
+            selectedLeadCounts,
+            finalLeadColumns,
+            listColumnMappings,
+          });
         }
       } catch {
         // Ignore if server config endpoint is unavailable
@@ -754,15 +834,17 @@ export default function App() {
           });
           if (res.ok) {
             const data = (await res.json()) as GitHubBackupResponse;
-            setGithubStatus((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    lastSyncedAt: data.syncedAt,
-                    lastCommitSha: data.commitSha,
-                  }
-                : prev
-            );
+            if (data.ok && !data.skipped) {
+              setGithubStatus((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      lastSyncedAt: data.syncedAt,
+                      lastCommitSha: data.commitSha,
+                    }
+                  : prev
+              );
+            }
           }
         } catch {
           // Non-fatal background auto-sync failure
@@ -1238,6 +1320,7 @@ export default function App() {
       }
       if (parsed.callDetailsFilters) {
         setCallDetailsFilters(nextCallFilters);
+        saveCallDetailsFilters(nextCallFilters);
       }
       if (parsed.selectedLeadCounts) {
         setSelectedLeadCounts(nextSelectedLeadCounts);
@@ -1413,10 +1496,12 @@ export default function App() {
           });
           const data = (await res.json().catch(() => ({}))) as GitHubBackupResponse & {
             error?: string;
+            message?: string;
           };
-          if (!res.ok) {
-            throw new Error(data.error || 'GitHub backup failed');
+          if (!res.ok || data.skipped || !data.ok) {
+            throw new Error(data.error || data.message || 'GitHub backup failed');
           }
+          const shortSha = (data.commitSha || '').slice(0, 7) || 'committed';
           setGithubStatus((prev) =>
             prev
               ? {
@@ -1427,7 +1512,7 @@ export default function App() {
               : prev
           );
           showMappingNotice(
-            `Backed up JSON to ${data.repo}/${data.filePath} (${data.commitSha.slice(0, 7) || 'committed'}).`
+            `Exported ${data.xlsxFilePath || 'telesales_mappings.xlsx'} to GitHub ${data.repo} (${shortSha}).`
           );
           return data;
         } finally {
@@ -1480,6 +1565,7 @@ export default function App() {
       saveDndMappings(nextDndMappings);
       if (data.config.callDetailsFilters) {
         setCallDetailsFilters(data.config.callDetailsFilters);
+        saveCallDetailsFilters(data.config.callDetailsFilters);
       }
       if (data.config.selectedLeadCounts) {
         const nextSel = normalizeSelectedLeadCounts(data.config.selectedLeadCounts);
@@ -1521,7 +1607,11 @@ export default function App() {
       }
 
       await refreshGitHubStatus();
-      const summaryText = `Restored mappings from GitHub (${data.repo}/${data.filePath})`;
+      const importedTarget =
+        data.sourceType === 'xlsx'
+          ? data.xlsxFilePath || 'telesales_mappings.xlsx'
+          : data.filePath;
+      const summaryText = `Imported mappings from GitHub (${data.repo}/${importedTarget})`;
       showMappingNotice(summaryText);
 
       return {
@@ -1953,6 +2043,14 @@ export default function App() {
             setApiError(err instanceof Error ? err.message : 'GitHub restore failed');
           }
         }}
+        githubStatus={githubStatus}
+        onConnectGitHub={async () => {
+          try {
+            await handleConnectGitHub();
+          } catch (err) {
+            setApiError(err instanceof Error ? err.message : 'GitHub connect failed');
+          }
+        }}
         isGitHubSyncing={isGitHubSyncing}
       />
 
@@ -2065,6 +2163,7 @@ export default function App() {
               filters={callDetailsFilters}
               onChangeFilters={(nextFilters) => {
                 setCallDetailsFilters(nextFilters);
+                saveCallDetailsFilters(nextFilters);
                 void persistConfigToServer({ callDetailsFilters: nextFilters });
                 scheduleAutoGitHubBackup({ callDetailsFilters: nextFilters });
                 window.setTimeout(() => {

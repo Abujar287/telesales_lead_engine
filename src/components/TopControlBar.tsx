@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AppPage } from '../types';
+import type { AppPage, GitHubStatusResponse } from '../types';
 
 interface TopControlBarProps {
   activePage: AppPage;
@@ -28,6 +28,8 @@ interface TopControlBarProps {
   onImportMappings?: (file: File) => void | Promise<void>;
   onBackupToGitHub?: () => void | Promise<void>;
   onRestoreFromGitHub?: () => void | Promise<void>;
+  githubStatus?: GitHubStatusResponse | null;
+  onConnectGitHub?: () => void | Promise<void>;
   isGitHubSyncing?: boolean;
 }
 
@@ -42,6 +44,8 @@ export function TopControlBar({
   onImportMappings,
   onBackupToGitHub,
   onRestoreFromGitHub,
+  githubStatus,
+  onConnectGitHub,
   isGitHubSyncing = false,
 }: TopControlBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -225,9 +229,25 @@ export function TopControlBar({
                     <span>Import Mappings (.xlsx)</span>
                   </button>
 
-                  {(onBackupToGitHub || onRestoreFromGitHub) && (
+                  {(onBackupToGitHub || onRestoreFromGitHub || (githubStatus?.oauthConfigured && !githubStatus?.connected && onConnectGitHub)) && (
                     <>
                       <div className="my-1 border-t border-slate-100" />
+
+                      {githubStatus?.oauthConfigured && !githubStatus?.connected && onConnectGitHub && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={isGitHubSyncing}
+                          onClick={() => {
+                            setMenuOpen(false);
+                            void onConnectGitHub();
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          <CloudUpload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                          <span>Connect GitHub</span>
+                        </button>
+                      )}
 
                       {onBackupToGitHub && (
                         <button
@@ -241,7 +261,7 @@ export function TopControlBar({
                           className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
                         >
                           <CloudUpload className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                          <span>Backup JSON to GitHub</span>
+                          <span>Export to GitHub (.xlsx)</span>
                         </button>
                       )}
 
@@ -257,7 +277,7 @@ export function TopControlBar({
                           className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
                         >
                           <CloudDownload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                          <span>Restore JSON from GitHub</span>
+                          <span>Import from GitHub (.xlsx)</span>
                         </button>
                       )}
                     </>

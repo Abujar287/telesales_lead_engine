@@ -359,6 +359,7 @@ export interface GitHubSyncSettings {
   repo: string;
   branch: string;
   filePath: string;
+  xlsxFilePath?: string;
   autoSync: boolean;
 }
 
@@ -374,9 +375,13 @@ export interface GitHubStatusResponse extends GitHubSyncSettings {
 
 export interface GitHubBackupResponse {
   ok: boolean;
+  skipped?: boolean;
+  message?: string;
+  error?: string;
   repo: string;
   branch: string;
   filePath: string;
+  xlsxFilePath?: string;
   commitSha: string;
   htmlUrl?: string;
   syncedAt: string;
@@ -384,9 +389,11 @@ export interface GitHubBackupResponse {
 
 export interface GitHubRestoreResponse {
   ok: boolean;
+  sourceType?: 'xlsx' | 'json';
   repo: string;
   branch: string;
   filePath: string;
+  xlsxFilePath?: string;
   sha: string;
   htmlUrl?: string;
   restoredAt: string;

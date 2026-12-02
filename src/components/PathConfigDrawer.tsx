@@ -293,6 +293,7 @@ function PathConfigDrawerInner({
     if (isOpen) {
       setDraftPaths(paths);
       setDraftCustomPaths(customPaths);
+      setDraftDndTexts(buildDndTextMap(dndMappings, customPaths));
       setActiveTab(
         initialSection === 'dnd' ? 'dnd' : 'paths'
       );
@@ -306,7 +307,7 @@ function PathConfigDrawerInner({
     }
     // Sync when drawer opens or source path definitions update externally
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, paths, customPaths, initialSection]);
+  }, [isOpen, paths, customPaths, dndMappings, initialSection]);
 
   useEffect(() => {
     if (githubStatus) {

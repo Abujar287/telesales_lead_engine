@@ -1,6 +1,10 @@
 import { memo, useMemo } from 'react';
 import { Columns3, RotateCcw, Wand2 } from 'lucide-react';
-import { READY_LEAD_DEFINITIONS, STANDARD_LEAD_COLUMNS } from '../lib/defaultPaths';
+import {
+  AUTO_EXTRA_LEAD_COLUMNS,
+  READY_LEAD_DEFINITIONS,
+  STANDARD_LEAD_COLUMNS,
+} from '../lib/defaultPaths';
 import {
   autoMatchSourceColumnForTarget,
   COLUMN_MAPPING_NONE_SENTINEL,
@@ -30,6 +34,11 @@ export const PageColumnMapping = memo(function PageColumnMapping({
     return map;
   }, [dataVersion]);
 
+  const autoExtraSet = useMemo(
+    () => new Set(AUTO_EXTRA_LEAD_COLUMNS.map((c) => c.toLowerCase())),
+    []
+  );
+
   const stats = useMemo(() => {
     let loadedLists = 0;
     let mappedCells = 0;
@@ -41,7 +50,7 @@ export const PageColumnMapping = memo(function PageColumnMapping({
         const explicit = rowMap?.[stdCol];
         if (explicit && explicit !== COLUMN_MAPPING_NONE_SENTINEL) {
           mappedCells++;
-        } else if (!explicit && autoMatchSourceColumnForTarget(cols, stdCol)) {
+        } else if (!explicit && (autoExtraSet.has(stdCol.toLowerCase()) || autoMatchSourceColumnForTarget(cols, stdCol))) {
           mappedCells++;
         }
       }
@@ -52,7 +61,7 @@ export const PageColumnMapping = memo(function PageColumnMapping({
       totalColumns: STANDARD_LEAD_COLUMNS.length,
       mappedCells,
     };
-  }, [listColumnsMap, listColumnMappings]);
+  }, [listColumnsMap, listColumnMappings, autoExtraSet]);
 
   const handleAutoMatchAll = () => {
     const next: ListColumnMappingMap = {};
@@ -60,6 +69,7 @@ export const PageColumnMapping = memo(function PageColumnMapping({
       const cols = listColumnsMap.get(def.id) ?? [];
       const rowMap: Record<string, string> = {};
       for (const stdCol of STANDARD_LEAD_COLUMNS) {
+        if (autoExtraSet.has(stdCol.toLowerCase())) continue;
         const matched = autoMatchSourceColumnForTarget(cols, stdCol);
         if (matched) {
           rowMap[stdCol] = matched;
@@ -168,7 +178,10 @@ export const PageColumnMapping = memo(function PageColumnMapping({
 
                     {STANDARD_LEAD_COLUMNS.map((stdCol) => {
                       const explicit = rowMapping[stdCol] ?? '';
-                      const autoMatched = autoMatchSourceColumnForTarget(srcCols, stdCol);
+                      const isAutoRule = autoExtraSet.has(stdCol.toLowerCase());
+                      const autoMatched = isAutoRule
+                        ? null
+                        : autoMatchSourceColumnForTarget(srcCols, stdCol);
                       const isNone = explicit === COLUMN_MAPPING_NONE_SENTINEL;
                       const isExplicit = Boolean(explicit) && !isNone;
                       const hasUnknownSaved =
@@ -188,13 +201,19 @@ export const PageColumnMapping = memo(function PageColumnMapping({
                                 ? 'border-blue-400 bg-blue-50/50 font-semibold text-blue-900'
                                 : isNone
                                 ? 'border-slate-200 bg-slate-100 text-slate-400'
+                                : isAutoRule
+                                ? 'border-indigo-200 bg-indigo-50/40 text-indigo-800'
                                 : autoMatched
                                 ? 'border-emerald-300 bg-emerald-50/40 text-emerald-900'
                                 : 'border-slate-200 bg-white text-slate-500'
                             }`}
                           >
                             <option value="">
-                              {autoMatched ? `Auto (${autoMatched})` : '— Select —'}
+                              {isAutoRule
+                                ? 'Auto (Rule)'
+                                : autoMatched
+                                ? `Auto (${autoMatched})`
+                                : '— Select —'}
                             </option>
                             <option value={COLUMN_MAPPING_NONE_SENTINEL}>— Blank —</option>
                             {hasUnknownSaved && (

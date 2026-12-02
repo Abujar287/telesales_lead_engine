@@ -235,6 +235,7 @@ export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_fo
 export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
 export const LOCAL_STORAGE_SELECTED_LEAD_KEY = 'telesales_lead_engine_selected_lead_v1';
 export const LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_list_col_mappings_v1';
+export const LOCAL_STORAGE_CALL_FILTERS_KEY = 'telesales_lead_engine_call_filters_v1';
 
 export const STANDARD_LEAD_COLUMNS: readonly string[] = [
   'MSISDN',
@@ -242,11 +243,15 @@ export const STANDARD_LEAD_COLUMNS: readonly string[] = [
   'Reg_Year',
   'Last_Served_Year',
   'Main_SBU',
+  'second_main_sbu',
+  'third_main_sbu',
+  'fourth_main_sbu',
   'Last_Served_location',
   'Lifetime_Served',
   'Customer_Status_Details',
   'CLM_Mapping',
   'preferred_served_day',
+  'Time_Period',
   'Main_Media',
   'Bucket_Size',
   'avg_order_gap_days_mapping',
@@ -255,7 +260,16 @@ export const STANDARD_LEAD_COLUMNS: readonly string[] = [
   'cleaning_avg_order_gap_days',
   'Beauty_avg_order_gap_days',
   'Served_Ratio',
+  'Team',
+  'Logic',
+  'Lead_Status',
   'Master_City',
+];
+
+export const AUTO_EXTRA_LEAD_COLUMNS: readonly string[] = [
+  'Team',
+  'Logic',
+  'Lead_Status',
 ];
 
 export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
@@ -873,101 +887,109 @@ export const INITIAL_DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
 
 // [PERSISTED_DND_MAPPINGS_START]
 export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
-  retention_lead: [...RETENTION_DEFAULT_DND],
-  zero_served_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'acquisition_dial',
-    'acquisition_ans',
+  "retention_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "retention_dial",
+    "retention_ans"
   ],
-  new_reg_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
-    'internal_cold',
+  "zero_served_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "acquisition_dial",
+    "acquisition_ans"
   ],
-  info_call_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
+  "new_reg_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans",
+    "internal_cold"
   ],
-  internal_aqn_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
+  "info_call_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans"
   ],
-  external_aqn_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
+  "internal_aqn_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans"
   ],
-  unlvr_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
+  "external_aqn_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans"
   ],
-  ib_called_non_ordered_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
+  "unlvr_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans"
   ],
-  plus_80_sec_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'out_of_area',
-    'ordered_customer',
-    'extra_dnd_list_lead',
-    'acquisition_dial',
-    'acquisition_ans',
+  "ib_called_non_ordered_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans"
   ],
+  "plus_80_sec_lead": [
+    "metabase_dnd",
+    "kam",
+    "manual_exclude_xlsx",
+    "manual_exclude_gsheet",
+    "recent_ordered_customer",
+    "out_of_area",
+    "ordered_customer",
+    "extra_dnd_list_lead",
+    "acquisition_dial",
+    "acquisition_ans"
+  ]
 };
 // [PERSISTED_DND_MAPPINGS_END]
 

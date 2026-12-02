@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -16,6 +17,10 @@ import {
   DEFAULT_SELECTED_LEAD_COUNTS,
   PATH_DEFINITIONS,
 } from './src/lib/defaultPaths.ts';
+import {
+  buildMappingsXlsxBase64,
+  parseMappingsFromXlsxBuffer,
+} from './src/lib/mappingExcel.ts';
 import type {
   BuiltInPathFieldDefinition,
   CallDetailsFilterConfig,
@@ -46,6 +51,13 @@ const PORT = Number(process.env.PORT) || 3000;
 const CONFIG_FILE = path.resolve(process.cwd(), 'config.json');
 const DEFAULT_PATHS_CODE_FILE = path.resolve(process.cwd(), 'src/lib/defaultPaths.ts');
 let configWriteChain: Promise<void> = Promise.resolve();
+let configMutationChain: Promise<unknown> = Promise.resolve();
+
+function runConfigMutation<T>(task: () => Promise<T>): Promise<T> {
+  const next = configMutationChain.then(task, task);
+  configMutationChain = next.catch(() => undefined);
+  return next;
+}
 
 interface CachedSourceDataset {
   key: PathKey;
@@ -182,12 +194,14 @@ function sanitizeDndMappings(input: unknown): Partial<LeadDndMappingMap> | undef
 const DEFAULT_GITHUB_REPO = (process.env.GITHUB_REPO || 'Abujar287/telesales_lead_engine').trim();
 const DEFAULT_GITHUB_BRANCH = (process.env.GITHUB_BRANCH || 'main').trim();
 const DEFAULT_GITHUB_FILE_PATH = (process.env.GITHUB_CONFIG_PATH || 'config.json').trim();
+const DEFAULT_GITHUB_XLSX_PATH = (process.env.GITHUB_XLSX_PATH || 'telesales_mappings.xlsx').trim();
 
 function sanitizeGitHubSettings(input: unknown): GitHubSyncSettings {
   const rec = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
   const rawRepo = typeof rec.repo === 'string' ? rec.repo.trim() : '';
   const rawBranch = typeof rec.branch === 'string' ? rec.branch.trim() : '';
   const rawFilePath = typeof rec.filePath === 'string' ? rec.filePath.trim() : '';
+  const rawXlsxPath = typeof rec.xlsxFilePath === 'string' ? rec.xlsxFilePath.trim() : '';
   const autoSync = typeof rec.autoSync === 'boolean' ? rec.autoSync : true;
 
   const repo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(rawRepo)
@@ -203,8 +217,14 @@ function sanitizeGitHubSettings(input: unknown): GitHubSyncSettings {
     !rawFilePath.includes('..')
       ? rawFilePath
       : DEFAULT_GITHUB_FILE_PATH;
+  const xlsxFilePath =
+    /^[a-zA-Z0-9_./-]+\.xlsx$/i.test(rawXlsxPath) &&
+    !rawXlsxPath.startsWith('/') &&
+    !rawXlsxPath.includes('..')
+      ? rawXlsxPath
+      : DEFAULT_GITHUB_XLSX_PATH;
 
-  return { repo, branch, filePath, autoSync };
+  return { repo, branch, filePath, xlsxFilePath, autoSync };
 }
 
 function sanitizeCallDetailsFilters(input: unknown): CallDetailsFilterConfig | undefined {
@@ -508,51 +528,13 @@ async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
 }
 
 async function writeConfigFile(paths: PathMap): Promise<void> {
-  let existing: FullConfigFileData | null = null;
-  try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const raw = await fs.promises.readFile(CONFIG_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && 'paths' in parsed) {
-        existing = {
-          paths: sanitizePaths(parsed.paths),
-          customPaths: sanitizeCustomPaths(parsed.customPaths),
-          dndMappings: sanitizeDndMappings(parsed.dndMappings),
-          callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
-          selectedLeadCounts: sanitizeSelectedLeadCounts(parsed.selectedLeadCounts),
-          finalLeadColumns: sanitizeFinalLeadColumns(parsed.finalLeadColumns),
-          listColumnMappings: sanitizeListColumnMappings(parsed.listColumnMappings),
-          githubSync: sanitizeGitHubSettings(parsed.githubSync),
-        };
-      }
-    }
-  } catch {
-    existing = null;
-  }
-
-  if (
-    existing &&
-    (existing.customPaths !== undefined ||
-      existing.dndMappings !== undefined ||
-      existing.callDetailsFilters !== undefined ||
-      existing.selectedLeadCounts !== undefined ||
-      existing.finalLeadColumns !== undefined ||
-      existing.listColumnMappings !== undefined ||
-      existing.githubSync !== undefined)
-  ) {
+  await runConfigMutation(async () => {
+    const existing = await readFullConfigFile();
     await writeFullConfigFile({
+      ...existing,
       paths,
-      customPaths: existing.customPaths,
-      dndMappings: existing.dndMappings,
-      callDetailsFilters: existing.callDetailsFilters,
-      selectedLeadCounts: existing.selectedLeadCounts,
-      finalLeadColumns: existing.finalLeadColumns,
-      listColumnMappings: existing.listColumnMappings,
-      githubSync: existing.githubSync,
     });
-  } else {
-    await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(paths, null, 2), 'utf-8');
-  }
+  });
 }
 
 function detectDelimiter(sampleText: string): string {
@@ -1354,7 +1336,7 @@ async function startServer() {
     string,
     { accessToken: string; login: string; createdAt: number }
   >();
-  const oauthStates = new Map<string, number>();
+  const oauthStates = new Map<string, { expiresAt: number; redirectUri: string }>();
   let lastGitHubSyncMeta: { syncedAt?: string; commitSha?: string } = {};
 
   function signSessionId(sid: string): string {
@@ -1423,11 +1405,20 @@ async function startServer() {
     }
   }
 
-  function validateGitHubTarget(rawRepo?: unknown, rawBranch?: unknown, rawFilePath?: unknown) {
+  function validateGitHubTarget(
+    rawRepo?: unknown,
+    rawBranch?: unknown,
+    rawFilePath?: unknown,
+    rawXlsxPath?: unknown
+  ) {
     const repo = typeof rawRepo === 'string' && rawRepo.trim() ? rawRepo.trim() : DEFAULT_GITHUB_REPO;
     const branch = typeof rawBranch === 'string' && rawBranch.trim() ? rawBranch.trim() : DEFAULT_GITHUB_BRANCH;
     const filePath =
       typeof rawFilePath === 'string' && rawFilePath.trim() ? rawFilePath.trim() : DEFAULT_GITHUB_FILE_PATH;
+    const xlsxFilePath =
+      typeof rawXlsxPath === 'string' && rawXlsxPath.trim()
+        ? rawXlsxPath.trim()
+        : DEFAULT_GITHUB_XLSX_PATH;
 
     if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) {
       throw new Error('Invalid GitHub repository format. Expected "owner/repo".');
@@ -1442,10 +1433,27 @@ async function startServer() {
     ) {
       throw new Error('Invalid GitHub file path. Must be a relative .json path.');
     }
+    if (
+      !/^[a-zA-Z0-9_./-]+\.xlsx$/i.test(xlsxFilePath) ||
+      xlsxFilePath.startsWith('/') ||
+      xlsxFilePath.includes('..')
+    ) {
+      throw new Error('Invalid GitHub XLSX file path. Must be a relative .xlsx path.');
+    }
     const [owner, repoName] = repo.split('/');
-    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
-    const apiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${encodedPath}`;
-    return { repo, branch, filePath, owner, repoName, apiBase };
+    const encodedJsonPath = filePath.split('/').map(encodeURIComponent).join('/');
+    const encodedXlsxPath = xlsxFilePath.split('/').map(encodeURIComponent).join('/');
+    const baseRepoContents = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents`;
+    return {
+      repo,
+      branch,
+      filePath,
+      xlsxFilePath,
+      owner,
+      repoName,
+      apiBase: `${baseRepoContents}/${encodedJsonPath}`,
+      xlsxApiBase: `${baseRepoContents}/${encodedXlsxPath}`,
+    };
   }
 
   function resolveGitHubToken(req: Request): {
@@ -1474,60 +1482,63 @@ async function startServer() {
   });
 
   app.post('/api/config', async (req, res) => {
-    const existing = await readFullConfigFile();
-    const incomingPaths =
-      req.body?.paths !== undefined
-        ? req.body.paths
-        : req.body?.customPaths === undefined &&
-          req.body?.dndMappings === undefined &&
-          req.body?.callDetailsFilters === undefined &&
-          req.body?.selectedLeadCounts === undefined &&
-          req.body?.finalLeadColumns === undefined &&
-          req.body?.listColumnMappings === undefined &&
-          req.body?.githubSync === undefined
-        ? req.body
-        : undefined;
-    const nextPaths = incomingPaths ? sanitizePaths(incomingPaths) : existing.paths;
-    const nextCustomPaths =
-      req.body?.customPaths !== undefined
-        ? sanitizeCustomPaths(req.body.customPaths) ?? []
-        : existing.customPaths;
-    const nextDndMappings =
-      req.body?.dndMappings !== undefined
-        ? sanitizeDndMappings(req.body.dndMappings) ?? {}
-        : existing.dndMappings;
-    const nextCallFilters =
-      req.body?.callDetailsFilters !== undefined
-        ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
-        : existing.callDetailsFilters;
-    const nextSelectedLeadCounts =
-      req.body?.selectedLeadCounts !== undefined
-        ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
-        : existing.selectedLeadCounts;
-    const nextFinalLeadColumns =
-      req.body?.finalLeadColumns !== undefined
-        ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
-        : existing.finalLeadColumns;
-    const nextListColumnMappings =
-      req.body?.listColumnMappings !== undefined
-        ? sanitizeListColumnMappings(req.body.listColumnMappings) ?? {}
-        : existing.listColumnMappings;
-    const nextGitHubSync =
-      req.body?.githubSync !== undefined
-        ? sanitizeGitHubSettings(req.body.githubSync)
-        : existing.githubSync;
+    const payload = await runConfigMutation(async () => {
+      const existing = await readFullConfigFile();
+      const incomingPaths =
+        req.body?.paths !== undefined
+          ? req.body.paths
+          : req.body?.customPaths === undefined &&
+            req.body?.dndMappings === undefined &&
+            req.body?.callDetailsFilters === undefined &&
+            req.body?.selectedLeadCounts === undefined &&
+            req.body?.finalLeadColumns === undefined &&
+            req.body?.listColumnMappings === undefined &&
+            req.body?.githubSync === undefined
+          ? req.body
+          : undefined;
+      const nextPaths = incomingPaths ? sanitizePaths(incomingPaths) : existing.paths;
+      const nextCustomPaths =
+        req.body?.customPaths !== undefined
+          ? sanitizeCustomPaths(req.body.customPaths) ?? []
+          : existing.customPaths;
+      const nextDndMappings =
+        req.body?.dndMappings !== undefined
+          ? sanitizeDndMappings(req.body.dndMappings) ?? {}
+          : existing.dndMappings;
+      const nextCallFilters =
+        req.body?.callDetailsFilters !== undefined
+          ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
+          : existing.callDetailsFilters;
+      const nextSelectedLeadCounts =
+        req.body?.selectedLeadCounts !== undefined
+          ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
+          : existing.selectedLeadCounts;
+      const nextFinalLeadColumns =
+        req.body?.finalLeadColumns !== undefined
+          ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
+          : existing.finalLeadColumns;
+      const nextListColumnMappings =
+        req.body?.listColumnMappings !== undefined
+          ? sanitizeListColumnMappings(req.body.listColumnMappings) ?? {}
+          : existing.listColumnMappings;
+      const nextGitHubSync =
+        req.body?.githubSync !== undefined
+          ? sanitizeGitHubSettings(req.body.githubSync)
+          : existing.githubSync;
 
-    const payload: FullConfigFileData = {
-      paths: nextPaths,
-      customPaths: nextCustomPaths,
-      dndMappings: nextDndMappings,
-      ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
-      ...(nextSelectedLeadCounts ? { selectedLeadCounts: nextSelectedLeadCounts } : {}),
-      ...(nextFinalLeadColumns ? { finalLeadColumns: nextFinalLeadColumns } : {}),
-      ...(nextListColumnMappings ? { listColumnMappings: nextListColumnMappings } : {}),
-      ...(nextGitHubSync ? { githubSync: nextGitHubSync } : {}),
-    };
-    await writeFullConfigFile(payload);
+      const nextPayload: FullConfigFileData = {
+        paths: nextPaths,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
+        ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
+        ...(nextSelectedLeadCounts ? { selectedLeadCounts: nextSelectedLeadCounts } : {}),
+        ...(nextFinalLeadColumns ? { finalLeadColumns: nextFinalLeadColumns } : {}),
+        ...(nextListColumnMappings ? { listColumnMappings: nextListColumnMappings } : {}),
+        ...(nextGitHubSync ? { githubSync: nextGitHubSync } : {}),
+      };
+      await writeFullConfigFile(nextPayload);
+      return nextPayload;
+    });
     res.json(payload);
   });
 
@@ -1548,10 +1559,10 @@ async function startServer() {
 
     const state = crypto.randomBytes(24).toString('hex');
     const now = Date.now();
-    for (const [k, exp] of oauthStates.entries()) {
-      if (exp < now) oauthStates.delete(k);
+    for (const [k, entry] of oauthStates.entries()) {
+      if (entry.expiresAt < now) oauthStates.delete(k);
     }
-    oauthStates.set(state, now + 10 * 60 * 1000);
+    oauthStates.set(state, { expiresAt: now + 10 * 60 * 1000, redirectUri });
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -1568,13 +1579,13 @@ async function startServer() {
     const clientId = (process.env.GITHUB_CLIENT_ID || '').trim();
     const clientSecret = (process.env.GITHUB_CLIENT_SECRET || '').trim();
 
-    if (!code || !state || !oauthStates.has(state)) {
+    const stateEntry = state ? oauthStates.get(state) : undefined;
+    if (!code || !state || !stateEntry) {
       res.status(400).send('<html><body><p>Invalid or expired GitHub authorization state.</p></body></html>');
       return;
     }
-    const expiresAt = oauthStates.get(state) ?? 0;
     oauthStates.delete(state);
-    if (Date.now() > expiresAt || !clientId || !clientSecret) {
+    if (Date.now() > stateEntry.expiresAt || !clientId || !clientSecret) {
       res.status(400).send('<html><body><p>GitHub authorization session expired.</p></body></html>');
       return;
     }
@@ -1590,6 +1601,7 @@ async function startServer() {
           client_id: clientId,
           client_secret: clientSecret,
           code,
+          redirect_uri: stateEntry.redirectUri,
         }),
       });
       const tokenData = (await tokenRes.json()) as { access_token?: string; error?: string };
@@ -1623,7 +1635,7 @@ async function startServer() {
       });
       setSessionCookie(res, sid);
 
-      const safeLoginJson = JSON.stringify(login);
+      const safeLoginJson = JSON.stringify(login).replace(/</g, '\\u003c');
       res.send(`<!doctype html><html><body><script>
         if (window.opener) {
           window.opener.postMessage({ type: 'GITHUB_OAUTH_SUCCESS', login: ${safeLoginJson} }, '*');
@@ -1680,18 +1692,26 @@ async function startServer() {
       return;
     }
     try {
-      const target = validateGitHubTarget(req.body?.repo, req.body?.branch, req.body?.filePath);
+      const target = validateGitHubTarget(
+        req.body?.repo,
+        req.body?.branch,
+        req.body?.filePath,
+        req.body?.xlsxFilePath
+      );
       const autoSync = typeof req.body?.autoSync === 'boolean' ? req.body.autoSync : true;
       const nextSettings: GitHubSyncSettings = {
         repo: target.repo,
         branch: target.branch,
         filePath: target.filePath,
+        xlsxFilePath: target.xlsxFilePath,
         autoSync,
       };
-      const existing = await readFullConfigFile();
-      await writeFullConfigFile({
-        ...existing,
-        githubSync: nextSettings,
+      await runConfigMutation(async () => {
+        const existing = await readFullConfigFile();
+        await writeFullConfigFile({
+          ...existing,
+          githubSync: nextSettings,
+        });
       });
       res.json(nextSettings);
     } catch (err) {
@@ -1699,70 +1719,152 @@ async function startServer() {
     }
   });
 
+  async function upsertGitHubRepoFile(params: {
+    apiBase: string;
+    branch: string;
+    fileLabel: string;
+    base64Content: string;
+    commitMessage: string;
+    headers: Record<string, string>;
+  }): Promise<{ commitSha: string; htmlUrl?: string }> {
+    let existingSha: string | undefined;
+    const checkRes = await fetch(
+      `${params.apiBase}?ref=${encodeURIComponent(params.branch)}`,
+      { method: 'GET', headers: params.headers, signal: AbortSignal.timeout(15000) }
+    );
+    if (checkRes.ok) {
+      const checkJson = (await checkRes.json()) as { sha?: string };
+      existingSha = checkJson.sha;
+    } else if (checkRes.status !== 404) {
+      const errBody = (await checkRes.json().catch(() => ({}))) as { message?: string };
+      const friendlyCheckErr =
+        checkRes.status === 401
+          ? 'GitHub authentication failed (401). Check GITHUB_TOKEN or reconnect GitHub OAuth.'
+          : checkRes.status === 403
+          ? 'GitHub permission denied (403). Ensure your token has Contents read/write access.'
+          : errBody.message || `GitHub API error (${checkRes.status}) checking ${params.fileLabel}`;
+      const err = new Error(friendlyCheckErr) as Error & { status?: number };
+      err.status = checkRes.status;
+      throw err;
+    }
+
+    const putRes = await fetch(params.apiBase, {
+      method: 'PUT',
+      headers: { ...params.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: params.commitMessage,
+        content: params.base64Content,
+        branch: params.branch,
+        ...(existingSha ? { sha: existingSha } : {}),
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    const putJson = (await putRes.json().catch(() => ({}))) as {
+      message?: string;
+      commit?: { sha?: string; html_url?: string };
+      content?: { html_url?: string };
+    };
+    if (!putRes.ok) {
+      const friendlyPutErr =
+        putRes.status === 401
+          ? 'GitHub authentication failed (401). Check GITHUB_TOKEN or reconnect GitHub OAuth.'
+          : putRes.status === 403
+          ? 'GitHub permission denied (403). Ensure your token has Contents write permission on the repo.'
+          : putRes.status === 404
+          ? `Repository or branch "${params.branch}" was not found or token lacks push access (404).`
+          : putJson.message || `GitHub commit failed (${putRes.status})`;
+      const err = new Error(friendlyPutErr) as Error & { status?: number };
+      err.status = putRes.status;
+      throw err;
+    }
+
+    return {
+      commitSha: putJson.commit?.sha || existingSha || '',
+      htmlUrl: putJson.commit?.html_url || putJson.content?.html_url,
+    };
+  }
+
   app.post('/api/github/backup', async (req, res) => {
     if (!verifyMutationOrigin(req)) {
       res.status(403).json({ error: 'Forbidden origin' });
       return;
     }
     try {
-      const existing = await readFullConfigFile();
-      const currentSettings = sanitizeGitHubSettings(existing.githubSync);
-      const target = validateGitHubTarget(
-        req.body?.repo ?? currentSettings.repo,
-        req.body?.branch ?? currentSettings.branch,
-        req.body?.filePath ?? currentSettings.filePath
-      );
+      const { target, fullData, nextSettings } = await runConfigMutation(async () => {
+        const existing = await readFullConfigFile();
+        const currentSettings = sanitizeGitHubSettings(existing.githubSync);
+        const resolvedTarget = validateGitHubTarget(
+          req.body?.repo ?? currentSettings.repo,
+          req.body?.branch ?? currentSettings.branch,
+          req.body?.filePath ?? currentSettings.filePath,
+          req.body?.xlsxFilePath ?? currentSettings.xlsxFilePath
+        );
 
-      const nextPaths = req.body?.paths !== undefined ? sanitizePaths(req.body.paths) : existing.paths;
-      const nextCustomPaths =
-        req.body?.customPaths !== undefined
-          ? sanitizeCustomPaths(req.body.customPaths) ?? []
-          : existing.customPaths ?? [];
-      const nextDndMappings =
-        req.body?.dndMappings !== undefined
-          ? sanitizeDndMappings(req.body.dndMappings) ?? {}
-          : existing.dndMappings ?? {};
-      const nextCallFilters =
-        req.body?.callDetailsFilters !== undefined
-          ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
-          : existing.callDetailsFilters;
-      const nextSelectedLeadCounts =
-        req.body?.selectedLeadCounts !== undefined
-          ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
-          : existing.selectedLeadCounts ?? {};
-      const nextFinalLeadColumns =
-        req.body?.finalLeadColumns !== undefined
-          ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
-          : existing.finalLeadColumns ?? [];
-      const nextListColumnMappings =
-        req.body?.listColumnMappings !== undefined
-          ? sanitizeListColumnMappings(req.body.listColumnMappings) ?? {}
-          : existing.listColumnMappings ?? {};
-      const nextSettings: GitHubSyncSettings = {
-        repo: target.repo,
-        branch: target.branch,
-        filePath: target.filePath,
-        autoSync: typeof req.body?.autoSync === 'boolean' ? req.body.autoSync : currentSettings.autoSync,
-      };
+        const nextPaths = req.body?.paths !== undefined ? sanitizePaths(req.body.paths) : existing.paths;
+        const nextCustomPaths =
+          req.body?.customPaths !== undefined
+            ? sanitizeCustomPaths(req.body.customPaths) ?? []
+            : existing.customPaths ?? [];
+        const nextDndMappings =
+          req.body?.dndMappings !== undefined
+            ? sanitizeDndMappings(req.body.dndMappings) ?? {}
+            : existing.dndMappings ?? {};
+        const nextCallFilters =
+          req.body?.callDetailsFilters !== undefined
+            ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
+            : existing.callDetailsFilters;
+        const nextSelectedLeadCounts =
+          req.body?.selectedLeadCounts !== undefined
+            ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
+            : existing.selectedLeadCounts ?? {};
+        const nextFinalLeadColumns =
+          req.body?.finalLeadColumns !== undefined
+            ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
+            : existing.finalLeadColumns ?? [];
+        const nextListColumnMappings =
+          req.body?.listColumnMappings !== undefined
+            ? sanitizeListColumnMappings(req.body.listColumnMappings) ?? {}
+            : existing.listColumnMappings ?? {};
+        const resolvedSettings: GitHubSyncSettings = {
+          repo: resolvedTarget.repo,
+          branch: resolvedTarget.branch,
+          filePath: resolvedTarget.filePath,
+          xlsxFilePath: resolvedTarget.xlsxFilePath,
+          autoSync:
+            typeof req.body?.autoSync === 'boolean' ? req.body.autoSync : currentSettings.autoSync,
+        };
 
-      const fullData: FullConfigFileData = {
-        paths: nextPaths,
-        customPaths: nextCustomPaths,
-        dndMappings: nextDndMappings,
-        ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
-        selectedLeadCounts: nextSelectedLeadCounts,
-        finalLeadColumns: nextFinalLeadColumns,
-        listColumnMappings: nextListColumnMappings,
-        githubSync: nextSettings,
-      };
-      await writeFullConfigFile(fullData);
+        const resolvedFullData: FullConfigFileData = {
+          paths: nextPaths,
+          customPaths: nextCustomPaths,
+          dndMappings: nextDndMappings,
+          ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
+          selectedLeadCounts: nextSelectedLeadCounts,
+          finalLeadColumns: nextFinalLeadColumns,
+          listColumnMappings: nextListColumnMappings,
+          githubSync: resolvedSettings,
+        };
+        await writeFullConfigFile(resolvedFullData);
+        return {
+          target: resolvedTarget,
+          fullData: resolvedFullData,
+          nextSettings: resolvedSettings,
+        };
+      });
 
       const auth = resolveGitHubToken(req);
       if (!auth.token) {
-        res.json({
+        const oauthConfigured = Boolean(
+          (process.env.GITHUB_CLIENT_ID || '').trim() &&
+            (process.env.GITHUB_CLIENT_SECRET || '').trim()
+        );
+        res.status(401).json({
           ok: false,
           skipped: true,
-          message: 'Local configuration saved successfully. GitHub backup skipped (token not configured).',
+          error: oauthConfigured
+            ? 'Local mappings saved. Click "Connect GitHub" in the 3-dot menu (or set GITHUB_TOKEN in Secrets) to export XLSX to GitHub.'
+            : 'Local mappings saved. Set GITHUB_TOKEN (with repo write access) in AI Studio Secrets—or set GITHUB_CLIENT_ID & GITHUB_CLIENT_SECRET for GitHub OAuth—to export XLSX to GitHub.',
         });
         return;
       }
@@ -1774,83 +1876,76 @@ async function startServer() {
         'X-GitHub-Api-Version': '2022-11-28',
       };
 
-      let existingSha: string | undefined;
-      const checkRes = await fetch(
-        `${target.apiBase}?ref=${encodeURIComponent(target.branch)}`,
-        { method: 'GET', headers, signal: AbortSignal.timeout(15000) }
-      );
-      if (checkRes.ok) {
-        const checkJson = (await checkRes.json()) as { sha?: string };
-        existingSha = checkJson.sha;
-      } else if (checkRes.status !== 404) {
-        const errBody = (await checkRes.json().catch(() => ({}))) as { message?: string };
-        res.status(checkRes.status).json({
-          error: errBody.message || `GitHub API error (${checkRes.status}) checking ${target.filePath}`,
-        });
-        return;
-      }
-
       const syncedAt = new Date().toISOString();
+      const customCommitMsg =
+        typeof req.body?.commitMessage === 'string' && req.body.commitMessage.trim()
+          ? req.body.commitMessage.trim().slice(0, 120)
+          : '';
+
+      const xlsxBase64 = buildMappingsXlsxBase64({
+        paths: fullData.paths,
+        customPaths: fullData.customPaths ?? [],
+        dndMappings: fullData.dndMappings ?? {},
+        callDetailsFilters: fullData.callDetailsFilters,
+        selectedLeadCounts: fullData.selectedLeadCounts,
+        finalLeadColumns: fullData.finalLeadColumns,
+        listColumnMappings: fullData.listColumnMappings,
+      });
+
+      const xlsxUpload = await upsertGitHubRepoFile({
+        apiBase: target.xlsxApiBase,
+        branch: target.branch,
+        fileLabel: target.xlsxFilePath,
+        base64Content: xlsxBase64,
+        commitMessage: customCommitMsg || `Backup ${target.xlsxFilePath} mappings`,
+        headers,
+      });
+
       const backupPayload = {
-        paths: nextPaths,
-        customPaths: nextCustomPaths,
-        dndMappings: nextDndMappings,
-        ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
-        selectedLeadCounts: nextSelectedLeadCounts,
-        finalLeadColumns: nextFinalLeadColumns,
-        listColumnMappings: nextListColumnMappings,
+        paths: fullData.paths,
+        customPaths: fullData.customPaths ?? [],
+        dndMappings: fullData.dndMappings ?? {},
+        ...(fullData.callDetailsFilters ? { callDetailsFilters: fullData.callDetailsFilters } : {}),
+        selectedLeadCounts: fullData.selectedLeadCounts ?? {},
+        finalLeadColumns: fullData.finalLeadColumns ?? [],
+        listColumnMappings: fullData.listColumnMappings ?? {},
         githubSync: nextSettings,
         updatedAt: syncedAt,
       };
-      const encodedContent = Buffer.from(
-        JSON.stringify(backupPayload, null, 2),
-        'utf-8'
-      ).toString('base64');
+      const jsonBase64 = Buffer.from(JSON.stringify(backupPayload, null, 2), 'utf-8').toString(
+        'base64'
+      );
 
-      const commitMessage =
-        typeof req.body?.commitMessage === 'string' && req.body.commitMessage.trim()
-          ? req.body.commitMessage.trim().slice(0, 120)
-          : `Update ${target.filePath} mappings backup`;
-
-      const putRes = await fetch(target.apiBase, {
-        method: 'PUT',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: commitMessage,
-          content: encodedContent,
-          branch: target.branch,
-          ...(existingSha ? { sha: existingSha } : {}),
-        }),
-        signal: AbortSignal.timeout(20000),
+      await upsertGitHubRepoFile({
+        apiBase: target.apiBase,
+        branch: target.branch,
+        fileLabel: target.filePath,
+        base64Content: jsonBase64,
+        commitMessage: customCommitMsg
+          ? `${customCommitMsg} (${target.filePath})`
+          : `Update ${target.filePath} mappings backup`,
+        headers,
       });
 
-      const putJson = (await putRes.json().catch(() => ({}))) as {
-        message?: string;
-        commit?: { sha?: string; html_url?: string };
-        content?: { html_url?: string };
-      };
-      if (!putRes.ok) {
-        res.status(putRes.status).json({
-          error: putJson.message || `GitHub commit failed (${putRes.status})`,
-        });
-        return;
-      }
-
-      const commitSha = putJson.commit?.sha || existingSha || '';
-      lastGitHubSyncMeta = { syncedAt, commitSha };
+      lastGitHubSyncMeta = { syncedAt, commitSha: xlsxUpload.commitSha };
 
       res.json({
         ok: true,
         repo: target.repo,
         branch: target.branch,
         filePath: target.filePath,
-        commitSha,
-        htmlUrl: putJson.commit?.html_url || putJson.content?.html_url,
+        xlsxFilePath: target.xlsxFilePath,
+        commitSha: xlsxUpload.commitSha,
+        htmlUrl: xlsxUpload.htmlUrl,
         syncedAt,
       });
     } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'GitHub backup failed',
+      const status =
+        err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
+          ? err.status
+          : 400;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : 'GitHub XLSX export failed',
       });
     }
   });
@@ -1866,7 +1961,8 @@ async function startServer() {
       const target = validateGitHubTarget(
         req.body?.repo ?? currentSettings.repo,
         req.body?.branch ?? currentSettings.branch,
-        req.body?.filePath ?? currentSettings.filePath
+        req.body?.filePath ?? currentSettings.filePath,
+        req.body?.xlsxFilePath ?? currentSettings.xlsxFilePath
       );
 
       const auth = resolveGitHubToken(req);
@@ -1879,118 +1975,207 @@ async function startServer() {
         headers.Authorization = `Bearer ${auth.token}`;
       }
 
-      const getRes = await fetch(
-        `${target.apiBase}?ref=${encodeURIComponent(target.branch)}`,
-        { method: 'GET', headers, signal: AbortSignal.timeout(15000) }
-      );
-      if (!getRes.ok) {
-        const errBody = (await getRes.json().catch(() => ({}))) as { message?: string };
-        res.status(getRes.status).json({
-          error:
-            getRes.status === 404
-              ? `File "${target.filePath}" not found on ${target.repo} (${target.branch}). If the repository is private, connect GitHub or configure GITHUB_TOKEN.`
-              : errBody.message || `Failed to read from GitHub (${getRes.status})`,
-        });
-        return;
-      }
-
-      const fileMeta = (await getRes.json()) as {
-        sha?: string;
-        content?: string;
-        encoding?: string;
-        html_url?: string;
-      };
-
-      let rawJsonText = '';
-      if (typeof fileMeta.content === 'string' && fileMeta.content.length > 0) {
-        rawJsonText = Buffer.from(fileMeta.content.replace(/\n/g, ''), 'base64').toString('utf-8');
-      } else {
-        const rawRes = await fetch(
-          `${target.apiBase}?ref=${encodeURIComponent(target.branch)}`,
-          {
-            method: 'GET',
-            headers: { ...headers, Accept: 'application/vnd.github.raw+json' },
-            signal: AbortSignal.timeout(15000),
-          }
-        );
-        if (!rawRes.ok) {
-          res.status(rawRes.status).json({ error: 'Failed to download raw JSON from GitHub.' });
-          return;
-        }
-        rawJsonText = await rawRes.text();
-      }
-
-      const parsed = JSON.parse(rawJsonText) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object') {
-        throw new Error('GitHub JSON file is not a valid configuration object.');
-      }
-
       const nextSettings: GitHubSyncSettings = {
         repo: target.repo,
         branch: target.branch,
         filePath: target.filePath,
+        xlsxFilePath: target.xlsxFilePath,
         autoSync: currentSettings.autoSync,
       };
 
-      const restoredData: FullConfigFileData =
-        'paths' in parsed
-          ? {
-              paths: sanitizePaths(parsed.paths),
-              customPaths: sanitizeCustomPaths(parsed.customPaths) ?? [...DEFAULT_CUSTOM_PATHS],
-              dndMappings: sanitizeDndMappings(parsed.dndMappings) ?? { ...DEFAULT_DND_MAPPINGS },
-              ...(sanitizeCallDetailsFilters(parsed.callDetailsFilters)
-                ? { callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters) }
-                : {}),
-              selectedLeadCounts:
-                sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
+      // 1. Prefer XLSX mapping backup (telesales_mappings.xlsx)
+      const xlsxMetaRes = await fetch(
+        `${target.xlsxApiBase}?ref=${encodeURIComponent(target.branch)}`,
+        { method: 'GET', headers, signal: AbortSignal.timeout(15000) }
+      );
+
+      let restoredData: FullConfigFileData | null = null;
+      let sourceType: 'xlsx' | 'json' = 'xlsx';
+      let restoredSha = '';
+      let restoredHtmlUrl: string | undefined;
+
+      if (xlsxMetaRes.ok) {
+        const xlsxMeta = (await xlsxMetaRes.json()) as {
+          sha?: string;
+          content?: string;
+          html_url?: string;
+        };
+        let xlsxBuffer: Buffer;
+        if (typeof xlsxMeta.content === 'string' && xlsxMeta.content.length > 0) {
+          xlsxBuffer = Buffer.from(xlsxMeta.content.replace(/\n/g, ''), 'base64');
+        } else {
+          const rawXlsxRes = await fetch(
+            `${target.xlsxApiBase}?ref=${encodeURIComponent(target.branch)}`,
+            {
+              method: 'GET',
+              headers: { ...headers, Accept: 'application/vnd.github.raw+json' },
+              signal: AbortSignal.timeout(15000),
+            }
+          );
+          if (!rawXlsxRes.ok) {
+            res.status(rawXlsxRes.status).json({ error: 'Failed to download XLSX file from GitHub.' });
+            return;
+          }
+          xlsxBuffer = Buffer.from(await rawXlsxRes.arrayBuffer());
+        }
+
+        const parsedXlsx = parseMappingsFromXlsxBuffer(
+          xlsxBuffer,
+          existing.paths,
+          existing.callDetailsFilters
+        );
+
+        restoredData = {
+          paths: parsedXlsx.paths ?? existing.paths,
+          customPaths: parsedXlsx.customPaths ?? existing.customPaths ?? [...DEFAULT_CUSTOM_PATHS],
+          dndMappings: parsedXlsx.dndMappings ?? existing.dndMappings ?? { ...DEFAULT_DND_MAPPINGS },
+          ...(parsedXlsx.callDetailsFilters ?? existing.callDetailsFilters
+            ? { callDetailsFilters: parsedXlsx.callDetailsFilters ?? existing.callDetailsFilters }
+            : {}),
+          selectedLeadCounts:
+            parsedXlsx.selectedLeadCounts ??
+            existing.selectedLeadCounts ?? { ...DEFAULT_SELECTED_LEAD_COUNTS },
+          finalLeadColumns:
+            parsedXlsx.finalLeadColumns ??
+            existing.finalLeadColumns ?? [...DEFAULT_FINAL_LEAD_COLUMNS],
+          listColumnMappings:
+            parsedXlsx.listColumnMappings ??
+            existing.listColumnMappings ?? { ...DEFAULT_LIST_COLUMN_MAPPINGS },
+          githubSync: nextSettings,
+        };
+        sourceType = 'xlsx';
+        restoredSha = xlsxMeta.sha || '';
+        restoredHtmlUrl = xlsxMeta.html_url;
+      } else if (xlsxMetaRes.status !== 404) {
+        const errBody = (await xlsxMetaRes.json().catch(() => ({}))) as { message?: string };
+        const restoreErr =
+          xlsxMetaRes.status === 401
+            ? 'GitHub authentication failed (401). Check GITHUB_TOKEN or reconnect GitHub OAuth.'
+            : xlsxMetaRes.status === 403
+            ? 'GitHub permission denied (403). Ensure your token has repo read access.'
+            : errBody.message || `Failed to read XLSX from GitHub (${xlsxMetaRes.status})`;
+        res.status(xlsxMetaRes.status).json({ error: restoreErr });
+        return;
+      } else {
+        // 2. Fallback to config.json if XLSX does not exist on GitHub yet
+        const getRes = await fetch(
+          `${target.apiBase}?ref=${encodeURIComponent(target.branch)}`,
+          { method: 'GET', headers, signal: AbortSignal.timeout(15000) }
+        );
+        if (!getRes.ok) {
+          const errBody = (await getRes.json().catch(() => ({}))) as { message?: string };
+          const restoreErr =
+            getRes.status === 401
+              ? 'GitHub authentication failed (401). Check GITHUB_TOKEN or reconnect GitHub OAuth.'
+              : getRes.status === 403
+              ? 'GitHub permission denied (403). Ensure your token has repo read access.'
+              : getRes.status === 404
+              ? `Neither "${target.xlsxFilePath}" nor "${target.filePath}" was found on ${target.repo} (${target.branch}). Export to GitHub first, or set GITHUB_TOKEN / GitHub OAuth if the repository is private.`
+              : errBody.message || `Failed to read from GitHub (${getRes.status})`;
+          res.status(getRes.status).json({ error: restoreErr });
+          return;
+        }
+
+        const fileMeta = (await getRes.json()) as {
+          sha?: string;
+          content?: string;
+          html_url?: string;
+        };
+
+        let rawJsonText = '';
+        if (typeof fileMeta.content === 'string' && fileMeta.content.length > 0) {
+          rawJsonText = Buffer.from(fileMeta.content.replace(/\n/g, ''), 'base64').toString('utf-8');
+        } else {
+          const rawRes = await fetch(
+            `${target.apiBase}?ref=${encodeURIComponent(target.branch)}`,
+            {
+              method: 'GET',
+              headers: { ...headers, Accept: 'application/vnd.github.raw+json' },
+              signal: AbortSignal.timeout(15000),
+            }
+          );
+          if (!rawRes.ok) {
+            res.status(rawRes.status).json({ error: 'Failed to download raw JSON from GitHub.' });
+            return;
+          }
+          rawJsonText = await rawRes.text();
+        }
+
+        const parsed = JSON.parse(rawJsonText) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object') {
+          throw new Error('GitHub JSON file is not a valid configuration object.');
+        }
+
+        restoredData =
+          'paths' in parsed
+            ? {
+                paths: sanitizePaths(parsed.paths),
+                customPaths: sanitizeCustomPaths(parsed.customPaths) ?? [...DEFAULT_CUSTOM_PATHS],
+                dndMappings: sanitizeDndMappings(parsed.dndMappings) ?? { ...DEFAULT_DND_MAPPINGS },
+                ...(sanitizeCallDetailsFilters(parsed.callDetailsFilters)
+                  ? { callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters) }
+                  : {}),
+                selectedLeadCounts:
+                  sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
+                    ...DEFAULT_SELECTED_LEAD_COUNTS,
+                  },
+                finalLeadColumns:
+                  sanitizeFinalLeadColumns(parsed.finalLeadColumns) ?? [
+                    ...DEFAULT_FINAL_LEAD_COLUMNS,
+                  ],
+                listColumnMappings:
+                  sanitizeListColumnMappings(parsed.listColumnMappings) ?? {
+                    ...DEFAULT_LIST_COLUMN_MAPPINGS,
+                  },
+                githubSync: nextSettings,
+              }
+            : {
+                paths: sanitizePaths(parsed),
+                customPaths: existing.customPaths ?? [...DEFAULT_CUSTOM_PATHS],
+                dndMappings: existing.dndMappings ?? { ...DEFAULT_DND_MAPPINGS },
+                ...(existing.callDetailsFilters
+                  ? { callDetailsFilters: existing.callDetailsFilters }
+                  : {}),
+                selectedLeadCounts: existing.selectedLeadCounts ?? {
                   ...DEFAULT_SELECTED_LEAD_COUNTS,
                 },
-              finalLeadColumns:
-                sanitizeFinalLeadColumns(parsed.finalLeadColumns) ?? [
-                  ...DEFAULT_FINAL_LEAD_COLUMNS,
-                ],
-              listColumnMappings:
-                sanitizeListColumnMappings(parsed.listColumnMappings) ?? {
+                listColumnMappings: existing.listColumnMappings ?? {
                   ...DEFAULT_LIST_COLUMN_MAPPINGS,
                 },
-              githubSync: nextSettings,
-            }
-          : {
-              paths: sanitizePaths(parsed),
-              customPaths: existing.customPaths ?? [...DEFAULT_CUSTOM_PATHS],
-              dndMappings: existing.dndMappings ?? { ...DEFAULT_DND_MAPPINGS },
-              ...(existing.callDetailsFilters
-                ? { callDetailsFilters: existing.callDetailsFilters }
-                : {}),
-              selectedLeadCounts: existing.selectedLeadCounts ?? {
-                ...DEFAULT_SELECTED_LEAD_COUNTS,
-              },
-              listColumnMappings: existing.listColumnMappings ?? {
-                ...DEFAULT_LIST_COLUMN_MAPPINGS,
-              },
-              githubSync: nextSettings,
-            };
+                githubSync: nextSettings,
+              };
+        sourceType = 'json';
+        restoredSha = fileMeta.sha || '';
+        restoredHtmlUrl = fileMeta.html_url;
+      }
 
-      await writeFullConfigFile(restoredData);
+      await runConfigMutation(async () => {
+        if (restoredData) {
+          await writeFullConfigFile(restoredData);
+        }
+      });
+
       const restoredAt = new Date().toISOString();
       lastGitHubSyncMeta = {
         syncedAt: restoredAt,
-        commitSha: fileMeta.sha,
+        commitSha: restoredSha,
       };
 
       res.json({
         ok: true,
+        sourceType,
         repo: target.repo,
         branch: target.branch,
         filePath: target.filePath,
-        sha: fileMeta.sha || '',
-        htmlUrl: fileMeta.html_url,
+        xlsxFilePath: target.xlsxFilePath,
+        sha: restoredSha,
+        htmlUrl: restoredHtmlUrl,
         restoredAt,
         config: restoredData,
       });
     } catch (err) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'GitHub restore failed',
+        error: err instanceof Error ? err.message : 'GitHub import failed',
       });
     }
   });
