@@ -2358,6 +2358,27 @@ export function getExternalAqnClmSummaries(
   );
 }
 
+export const RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS: readonly string[] = [
+  'MSISDN',
+  'gender',
+  'Reg_Year',
+  'Last_Served_Year',
+  'Last_Served_location',
+  'Lifetime_Served',
+  'Customer_Status_Details',
+  'CLM_Mapping',
+  'preferred_served_day',
+  'Main_Media',
+  'Bucket_Size',
+  'avg_order_gap_days_mapping',
+  'Served_Contribution_This_year',
+  'main_services',
+  'cleaning_avg_order_gap_days',
+  'Beauty_avg_order_gap_days',
+  'Served_Ratio',
+  'Master_City',
+];
+
 export type DatasetPreviewTarget =
   | { kind: 'source'; key: string; title: string; subtitle: string }
   | {
@@ -2368,6 +2389,7 @@ export type DatasetPreviewTarget =
       dndIds?: MsisdnListId[];
       filters?: CallDetailsFilterConfig;
       limit?: number;
+      visibleColumns?: readonly string[];
     }
   | {
       kind: 'clm_mapping';
@@ -2378,6 +2400,7 @@ export type DatasetPreviewTarget =
       dndIds?: MsisdnListId[];
       filters?: CallDetailsFilterConfig;
       limit?: number;
+      visibleColumns?: readonly string[];
     }
   | {
       kind: 'retention_clm';
@@ -2398,18 +2421,83 @@ export type DatasetPreviewTarget =
       columnRules: FinalLeadColumnRule[];
     };
 
+function projectColumnsForResult(
+  res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
+  visibleColumns: readonly string[]
+): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
+  if (visibleColumns.length === 0 || res.columns.length === 0) return res;
+
+  const exactMap = new Map<string, number>();
+  const lowerMap = new Map<string, number>();
+  const normMap = new Map<string, number>();
+  for (let i = 0; i < res.columns.length; i++) {
+    const trimmed = res.columns[i].trim();
+    if (!exactMap.has(trimmed)) exactMap.set(trimmed, i);
+    const lower = trimmed.toLowerCase();
+    if (!lowerMap.has(lower)) lowerMap.set(lower, i);
+    const norm = lower.replace(/[\s_-]+/g, '');
+    if (norm && !normMap.has(norm)) normMap.set(norm, i);
+  }
+
+  let phoneFallbackIdx: number | null = null;
+  const outColumns: string[] = [];
+  const srcColIndices: number[] = [];
+  const usedSrcIdx = new Set<number>();
+
+  for (const reqCol of visibleColumns) {
+    const lower = reqCol.trim().toLowerCase();
+    const norm = lower.replace(/[\s_-]+/g, '');
+    let idx = exactMap.get(reqCol) ?? lowerMap.get(lower) ?? normMap.get(norm);
+    if (idx === undefined && norm === 'clmmapping') {
+      idx = lowerMap.get('lead_mapping') ?? normMap.get('leadmapping');
+    }
+    if (idx === undefined && norm === 'msisdn') {
+      if (phoneFallbackIdx === null) {
+        phoneFallbackIdx = detectPhoneColumnFromTuples(res.columns, res.rowTuples);
+      }
+      if (phoneFallbackIdx >= 0) idx = phoneFallbackIdx;
+    }
+    if (idx !== undefined && !usedSrcIdx.has(idx)) {
+      usedSrcIdx.add(idx);
+      outColumns.push(reqCol);
+      srcColIndices.push(idx);
+    }
+  }
+
+  if (srcColIndices.length === 0) return res;
+
+  const colCount = srcColIndices.length;
+  const activeCount = res.indices ? res.indices.length : res.rowTuples.length;
+  const projectedTuples = new Array<string[]>(activeCount);
+
+  for (let i = 0; i < activeCount; i++) {
+    const srcTuple = res.rowTuples[res.indices ? res.indices[i] : i];
+    const outTuple = new Array<string>(colCount);
+    for (let c = 0; c < colCount; c++) {
+      outTuple[c] = srcTuple[srcColIndices[c]] ?? '';
+    }
+    projectedTuples[i] = outTuple;
+  }
+
+  return {
+    columns: outColumns,
+    rowTuples: projectedTuples,
+    indices: null,
+  };
+}
+
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
   columns: string[];
   rowTuples: string[][];
   indices: Int32Array | null;
 } | null {
-  const res = resolveDatasetForTargetCore(target);
+  let res = resolveDatasetForTargetCore(target);
   if (!res) return null;
   if ('limit' in target && typeof target.limit === 'number' && Number.isFinite(target.limit)) {
     const cap = Math.max(0, Math.floor(target.limit));
     if (res.indices) {
       if (cap < res.indices.length) {
-        return {
+        res = {
           columns: res.columns,
           rowTuples: res.rowTuples,
           indices: res.indices.slice(0, cap),
@@ -2418,12 +2506,15 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
     } else if (cap < res.rowTuples.length) {
       const sliced = new Int32Array(cap);
       for (let i = 0; i < cap; i++) sliced[i] = i;
-      return {
+      res = {
         columns: res.columns,
         rowTuples: res.rowTuples,
         indices: sliced,
       };
     }
+  }
+  if ('visibleColumns' in target && target.visibleColumns && target.visibleColumns.length > 0) {
+    res = projectColumnsForResult(res, target.visibleColumns);
   }
   return res;
 }

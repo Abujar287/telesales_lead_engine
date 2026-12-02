@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Lock, MoreVertical } from 'lucide-react';
 import {
   getClmMappingSummaries,
+  RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
 import type {
@@ -444,6 +445,11 @@ export const PageSelectedLead = memo(function PageSelectedLead({
                               dndIds: dndMappings[item.listName] ?? [],
                               filters,
                               limit: effectiveSelected,
+                              visibleColumns:
+                                item.listName === 'retention_lead' ||
+                                item.listName === 'zero_served_lead'
+                                  ? RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS
+                                  : undefined,
                             })
                           }
                           className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-40"
