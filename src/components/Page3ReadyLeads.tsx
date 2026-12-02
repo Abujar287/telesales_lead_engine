@@ -40,7 +40,7 @@ interface MenuAnchor {
 }
 
 function formatCleanSourceName(sourceLabel: string): string {
-  return sourceLabel.replace(/\.(xlsx|xls|csv)$/i, '').trim();
+  return sourceLabel.replace(/\.(xlsx|xls|xlsb|csv|txt)$/i, '').trim();
 }
 
 export const Page3ReadyLeads = memo(function Page3ReadyLeads({

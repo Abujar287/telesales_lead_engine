@@ -254,15 +254,17 @@ export function SequentialProcessTable({
         </div>
       </div>
 
-      {/* 4-Column Table: File Name | Size | Progress & Ratio | Preview */}
+      {/* 6-Column Table: File Name | File Type | Row Count | Size | Process & Ratio | Preview */}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-white text-[11px] text-slate-500">
-              <th className="py-2.5 pl-5 pr-3 font-semibold">File Name</th>
-              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Size</th>
+              <th className="py-2.5 pl-5 pr-3 font-semibold whitespace-nowrap">File Name</th>
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">File Type</th>
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Row Count</th>
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-24">Size</th>
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-64">
-                Progress & Ratio
+                Process &amp; Ratio
               </th>
               <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-28">
                 Preview
@@ -278,6 +280,18 @@ export function SequentialProcessTable({
               const unlocked = canPreviewKey(item);
               const rowPct = isDone ? Math.max(getRowDisplayPct(item), 0) : getRowDisplayPct(item);
               const displayRatioSteps = isDone ? item.totalSteps : item.completedSteps;
+              const resolvedType =
+                item.fileType ??
+                (item.ruleBadge === 'Auto Google Sheet'
+                  ? 'GOOGLE SHEET'
+                  : item.fileName.toLowerCase().endsWith('.csv')
+                  ? 'CSV'
+                  : 'XLSX');
+
+              const displayFileName =
+                item.ruleBadge === 'Auto Google Sheet'
+                  ? item.fileName
+                  : item.fileName.replace(/\.(xlsx|xls|xlsb|csv|txt)$/i, '').trim() || item.fileName;
 
               return (
                 <tr
@@ -293,7 +307,7 @@ export function SequentialProcessTable({
                   {/* 1. File Name */}
                   <td className="py-2.5 pl-5 pr-3 align-middle">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-slate-900">{item.fileName}</span>
+                      <span className="font-medium text-slate-900">{displayFileName}</span>
                       {item.ruleBadge && (
                         <span
                           className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
@@ -303,11 +317,6 @@ export function SequentialProcessTable({
                           }`}
                         >
                           {item.ruleBadge}
-                        </span>
-                      )}
-                      {isDone && item.rowCount !== undefined && (
-                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                          · {item.rowCount.toLocaleString()} rows
                         </span>
                       )}
                       {isActive && item.stageLabel && (
@@ -323,12 +332,36 @@ export function SequentialProcessTable({
                     )}
                   </td>
 
-                  {/* 2. Size */}
+                  {/* 2. File Type */}
+                  <td className="py-2.5 px-3 align-middle whitespace-nowrap">
+                    <span
+                      className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        resolvedType === 'GOOGLE SHEET'
+                          ? 'border-blue-200 bg-blue-50 text-blue-700'
+                          : resolvedType === 'CSV' || resolvedType === 'TXT'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {resolvedType}
+                    </span>
+                  </td>
+
+                  {/* 3. Row Count */}
+                  <td className="py-2.5 px-3 align-middle font-mono text-xs font-semibold tabular-nums whitespace-nowrap">
+                    {item.rowCount !== undefined ? (
+                      <span className="text-slate-800">{item.rowCount.toLocaleString()}</span>
+                    ) : (
+                      <span className="text-slate-400 font-normal">—</span>
+                    )}
+                  </td>
+
+                  {/* 4. Size */}
                   <td className="py-2.5 px-3 align-middle font-mono text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
                     {item.sizeLabel}
                   </td>
 
-                  {/* 3. Progress & Ratio */}
+                  {/* 5. Process & Ratio */}
                   <td className="py-2.5 px-3 align-middle whitespace-nowrap">
                     <div className="flex items-center gap-2.5">
                       <div className="h-1.5 w-32 overflow-hidden rounded-full bg-slate-200 shrink-0">
@@ -370,7 +403,7 @@ export function SequentialProcessTable({
                     </div>
                   </td>
 
-                  {/* 4. Preview (Locked until all selected files finish) */}
+                  {/* 6. Preview (Locked until all selected files finish) */}
                   <td className="py-2.5 pl-3 pr-5 align-middle text-right whitespace-nowrap">
                     <button
                       type="button"

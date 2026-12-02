@@ -37,6 +37,10 @@ function fileStem(fileName: string): string {
   return fileName.replace(/\.[^/.]+$/, '').trim();
 }
 
+function isShiftWiseCustomerStatusName(name: string): boolean {
+  return name.trim().toLowerCase().replace(/[\s_-]+/g, '').includes('shiftwisecustomerstatus');
+}
+
 interface PathConfigDrawerProps {
   isOpen: boolean;
   initialSection?: 'paths' | 'dnd';
@@ -413,6 +417,13 @@ function PathConfigDrawerInner({
       resolvedSegment = newPathSourceSelection as SegmentId;
     }
 
+    if (
+      isShiftWiseCustomerStatusName(cleanKey) &&
+      (resolvedSegment === 'system_excludes' || resolvedSegment === 'acquisition_excludes')
+    ) {
+      resolvedSegment = 'retention_raw';
+    }
+
     if (!cleanKey) {
       setNewPathError('Enter a File Name (e.g. vip_dnd_list) or browse a file.');
       return;
@@ -483,9 +494,15 @@ function PathConfigDrawerInner({
       return;
     }
 
+    const resolvedDndSegment: SegmentId =
+      isShiftWiseCustomerStatusName(cleanKey) &&
+      (newDndSourceSegment === 'system_excludes' || newDndSourceSegment === 'acquisition_excludes')
+        ? 'retention_raw'
+        : newDndSourceSegment;
+
     const newItem: CustomPathDefinition = {
       key: cleanKey,
-      segment: newDndSourceSegment,
+      segment: resolvedDndSegment,
       fileType: inferFileTypeFromPath(cleanPath),
       label: rawName,
       path: cleanPath,
@@ -504,7 +521,7 @@ function PathConfigDrawerInner({
     await onSavePaths(draftPaths, nextCustom, { keepOpen: true });
 
     const targetLead = autoSelectForLeadId ?? activeRowLeadId;
-    if (targetLead) {
+    if (targetLead && !isShiftWiseCustomerStatusName(cleanKey)) {
       const current = dndMappings[targetLead] ?? [];
       if (!current.some((id) => canonicalizeDndId(id).toLowerCase() === cleanKey.toLowerCase())) {
         updateLeadMapping(targetLead, [...current, cleanKey]);
@@ -669,11 +686,16 @@ function PathConfigDrawerInner({
                       const file = e.target.files?.[0];
                       if (file) {
                         setNewPathPickedFile(file);
+                        const stem = fileStem(file.name);
                         if (!newPathFileName.trim()) {
-                          setNewPathFileName(fileStem(file.name));
+                          setNewPathFileName(stem);
                         }
                         if (!newPathValue.trim()) {
                           setNewPathValue(file.name);
+                        }
+                        if (isShiftWiseCustomerStatusName(stem)) {
+                          setNewPathSourceSelection('retention_raw');
+                          setNewPathSegment('retention_raw');
                         }
                         setNewPathError(null);
                         e.target.value = '';
@@ -733,7 +755,14 @@ function PathConfigDrawerInner({
                       <input
                         type="text"
                         value={newPathFileName}
-                        onChange={(e) => setNewPathFileName(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewPathFileName(val);
+                          if (isShiftWiseCustomerStatusName(val)) {
+                            setNewPathSourceSelection('retention_raw');
+                            setNewPathSegment('retention_raw');
+                          }
+                        }}
                         placeholder="e.g. vip_dnd_list"
                         aria-label="New path file name"
                         className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
@@ -994,15 +1023,36 @@ function PathConfigDrawerInner({
                                     </>
                                   )}
                                   {row.kind === 'custom' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleRemoveCustomPath(row.key)}
-                                      title={`Delete ${row.displayName}`}
-                                      aria-label={`Delete ${row.displayName}`}
-                                      className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                    </button>
+                                    <>
+                                      <select
+                                        value={group.id}
+                                        onChange={(e) => {
+                                          const nextSeg = e.target.value as SegmentId;
+                                          setDraftCustomPaths((prev) =>
+                                            prev.map((cp) =>
+                                              cp.key === row.key ? { ...cp, segment: nextSeg } : cp
+                                            )
+                                          );
+                                        }}
+                                        aria-label={`Role for ${row.displayName}`}
+                                        className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 focus:border-blue-500 focus:outline-none"
+                                      >
+                                        <option value="retention_raw">Lead: Retention</option>
+                                        <option value="acquisition_raw">Lead: Acquisition</option>
+                                        <option value="system_excludes">DND: System</option>
+                                        <option value="acquisition_excludes">DND: Acq</option>
+                                        <option value="previous_month">Called</option>
+                                      </select>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleRemoveCustomPath(row.key)}
+                                        title={`Delete ${row.displayName}`}
+                                        aria-label={`Delete ${row.displayName}`}
+                                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    </>
                                   )}
                                 </div>
                               </td>
@@ -1098,6 +1148,25 @@ function PathConfigDrawerInner({
                                       </button>
                                     </>
                                   )}
+                                  <select
+                                    value={row.segment}
+                                    onChange={(e) => {
+                                      const nextSeg = e.target.value as SegmentId;
+                                      setDraftCustomPaths((prev) =>
+                                        prev.map((cp) =>
+                                          cp.key === row.key ? { ...cp, segment: nextSeg } : cp
+                                        )
+                                      );
+                                    }}
+                                    aria-label={`Role for ${row.key}`}
+                                    className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 focus:border-blue-500 focus:outline-none"
+                                  >
+                                    <option value="retention_raw">Lead: Retention</option>
+                                    <option value="acquisition_raw">Lead: Acquisition</option>
+                                    <option value="system_excludes">DND: System</option>
+                                    <option value="acquisition_excludes">DND: Acq</option>
+                                    <option value="previous_month">Called</option>
+                                  </select>
                                   <button
                                     type="button"
                                     onClick={() => void handleRemoveCustomPath(row.key)}
@@ -1200,7 +1269,13 @@ function PathConfigDrawerInner({
                       <input
                         type="text"
                         value={newDndSourceName}
-                        onChange={(e) => setNewDndSourceName(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewDndSourceName(val);
+                          if (isShiftWiseCustomerStatusName(val)) {
+                            setNewDndSourceSegment('retention_raw');
+                          }
+                        }}
                         placeholder="e.g. vip_dnd_list"
                         aria-label="New DND source name"
                         className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
@@ -1221,11 +1296,15 @@ function PathConfigDrawerInner({
                             const file = e.target.files?.[0];
                             if (file) {
                               setNewDndPickedFile(file);
+                              const stem = fileStem(file.name);
                               if (!newDndSourceName.trim()) {
-                                setNewDndSourceName(fileStem(file.name));
+                                setNewDndSourceName(stem);
                               }
                               if (!newDndSourcePath.trim()) {
                                 setNewDndSourcePath(file.name);
+                              }
+                              if (isShiftWiseCustomerStatusName(stem)) {
+                                setNewDndSourceSegment('retention_raw');
                               }
                               setNewDndSourceError(null);
                               e.target.value = '';

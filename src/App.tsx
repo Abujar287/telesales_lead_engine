@@ -135,14 +135,83 @@ function saveDndMappings(mappings: Partial<LeadDndMappingMap>): void {
   }
 }
 
+const BUILT_IN_KEY_LOWER_SET = new Set(PATH_DEFINITIONS.map((d) => d.key.toLowerCase()));
+
+function isShiftWiseCustomerStatus(key: string, label?: string): boolean {
+  const kNorm = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const lNorm = (label || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  return (
+    kNorm.includes('shiftwisecustomerstatus') || lNorm.includes('shiftwisecustomerstatus')
+  );
+}
+
+function normalizeCustomConfigEntries(
+  rawCustomPaths: CustomPathDefinition[],
+  rawCustomDndSources: CustomDndSource[]
+): {
+  customPaths: CustomPathDefinition[];
+  customDndSources: CustomDndSource[];
+  changed: boolean;
+} {
+  let changed = false;
+  const seenKeys = new Set<string>(BUILT_IN_KEY_LOWER_SET);
+  const customPaths: CustomPathDefinition[] = [];
+
+  for (const cp of rawCustomPaths) {
+    const keyLower = (cp.key || '').trim().toLowerCase();
+    if (!keyLower || seenKeys.has(keyLower)) {
+      changed = true;
+      continue;
+    }
+    seenKeys.add(keyLower);
+    if (
+      isShiftWiseCustomerStatus(cp.key, cp.label) &&
+      (cp.segment === 'system_excludes' || cp.segment === 'acquisition_excludes')
+    ) {
+      changed = true;
+      customPaths.push({ ...cp, segment: 'retention_raw' });
+    } else {
+      customPaths.push(cp);
+    }
+  }
+
+  const customDndSources: CustomDndSource[] = [];
+  for (const src of rawCustomDndSources) {
+    if (isShiftWiseCustomerStatus(src.id, src.label)) {
+      changed = true;
+      const keyLower = src.id.trim().toLowerCase();
+      if (keyLower && !seenKeys.has(keyLower)) {
+        seenKeys.add(keyLower);
+        customPaths.push({
+          key: src.id.trim(),
+          segment: 'retention_raw',
+          fileType:
+            src.fileType === 'URL'
+              ? 'GOOGLE SHEET - AUTO'
+              : src.fileType === 'CSV'
+              ? 'CSV'
+              : 'XLSX',
+          label: src.label || src.id,
+          path: src.path,
+        });
+      }
+      continue;
+    }
+    customDndSources.push(src);
+  }
+
+  return { customPaths, customDndSources, changed };
+}
+
 function loadCustomDndSources(): CustomDndSource[] {
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY);
     if (!raw) return [...DEFAULT_CUSTOM_DND_SOURCES];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
+    const arr = Array.isArray(parsed)
       ? (parsed as CustomDndSource[])
       : [...DEFAULT_CUSTOM_DND_SOURCES];
+    return arr.filter((src) => !isShiftWiseCustomerStatus(src.id, src.label));
   } catch {
     return [...DEFAULT_CUSTOM_DND_SOURCES];
   }
@@ -158,12 +227,19 @@ function saveCustomDndSources(sources: CustomDndSource[]): void {
 
 function loadCustomPaths(): CustomPathDefinition[] {
   try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY);
-    if (!raw) return [...DEFAULT_CUSTOM_PATHS];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? (parsed as CustomPathDefinition[])
-      : [...DEFAULT_CUSTOM_PATHS];
+    const rawPaths = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY);
+    const parsedPaths = rawPaths ? JSON.parse(rawPaths) : DEFAULT_CUSTOM_PATHS;
+    const rawDnd = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY);
+    const parsedDnd = rawDnd ? JSON.parse(rawDnd) : DEFAULT_CUSTOM_DND_SOURCES;
+    const normalized = normalizeCustomConfigEntries(
+      Array.isArray(parsedPaths) ? (parsedPaths as CustomPathDefinition[]) : [...DEFAULT_CUSTOM_PATHS],
+      Array.isArray(parsedDnd) ? (parsedDnd as CustomDndSource[]) : [...DEFAULT_CUSTOM_DND_SOURCES]
+    );
+    if (normalized.changed) {
+      saveCustomPaths(normalized.customPaths);
+      saveCustomDndSources(normalized.customDndSources);
+    }
+    return normalized.customPaths;
   } catch {
     return [...DEFAULT_CUSTOM_PATHS];
   }
@@ -248,8 +324,20 @@ function formatFileSize(bytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+function formatDisplayFileName(rawName: string): string {
+  return rawName.replace(/\.(xlsx|xls|xlsb|csv|txt)$/i, '').trim() || rawName;
+}
+
 function getAllDefinitions(customPaths: CustomPathDefinition[]): PathFieldDefinition[] {
-  return [...PATH_DEFINITIONS, ...customPathsToFieldDefinitions(customPaths)];
+  const seen = new Set<string>();
+  const out: PathFieldDefinition[] = [];
+  for (const def of [...PATH_DEFINITIONS, ...customPathsToFieldDefinitions(customPaths)]) {
+    const lower = def.key.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(def);
+  }
+  return out;
 }
 
 function resolvePathForDefinition(
@@ -258,6 +346,23 @@ function resolvePathForDefinition(
 ): string {
   if (def.isCustom) return def.defaultPath;
   return paths[def.key as keyof PathMap] ?? def.defaultPath;
+}
+
+function resolveDisplayFileType(
+  def: PathFieldDefinition,
+  stagedFile?: File,
+  configuredPath?: string
+): string {
+  if (def.fileType === 'GOOGLE SHEET - AUTO') return 'GOOGLE SHEET';
+  const name = (stagedFile?.name || configuredPath || '').trim().replace(/^["']+|["']+$/g, '');
+  const dotIdx = name.lastIndexOf('.');
+  if (dotIdx >= 0 && dotIdx < name.length - 1) {
+    const ext = name.slice(dotIdx + 1).toUpperCase();
+    if (ext === 'XLSX' || ext === 'XLS' || ext === 'XLSB' || ext === 'CSV' || ext === 'TXT') {
+      return ext;
+    }
+  }
+  return def.fileType;
 }
 
 function buildQueueFromMatches(
@@ -284,7 +389,10 @@ function buildQueueFromMatches(
 
       return {
         key: def.key,
-        fileName: isAuto ? `${def.label} (Google Sheet)` : stagedFile?.name || fallbackName,
+        fileName: isAuto
+          ? `${def.label} (Google Sheet)`
+          : formatDisplayFileName(stagedFile?.name || fallbackName),
+        fileType: resolveDisplayFileType(def, stagedFile, configuredPath),
         sizeLabel: isAuto
           ? 'Live CSV'
           : stagedFile
@@ -380,11 +488,26 @@ export default function App() {
         const hasLocalCustomPaths = Boolean(
           window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY)
         );
-        if (!hasLocalCustomPaths && Array.isArray(data.customPaths) && data.customPaths.length > 0) {
-          loadedCustomPaths = data.customPaths;
-          pathsChanged = true;
-          setCustomPaths(data.customPaths);
-          saveCustomPaths(data.customPaths);
+        const hasLocalCustom = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY));
+        if (!hasLocalCustomPaths || !hasLocalCustom) {
+          const normalized = normalizeCustomConfigEntries(
+            !hasLocalCustomPaths && Array.isArray(data.customPaths)
+              ? data.customPaths
+              : customPaths,
+            !hasLocalCustom && Array.isArray(data.customDndSources)
+              ? data.customDndSources
+              : customDndSources
+          );
+          if (!hasLocalCustomPaths && normalized.customPaths.length > 0) {
+            loadedCustomPaths = normalized.customPaths;
+            pathsChanged = true;
+            setCustomPaths(normalized.customPaths);
+            saveCustomPaths(normalized.customPaths);
+          }
+          if (!hasLocalCustom && normalized.customDndSources.length > 0) {
+            setCustomDndSources(normalized.customDndSources);
+            saveCustomDndSources(normalized.customDndSources);
+          }
         }
 
         if (pathsChanged) {
@@ -396,12 +519,6 @@ export default function App() {
           const normalizedDnd = normalizeDndMappings(data.dndMappings);
           setDndMappings(normalizedDnd);
           saveDndMappings(normalizedDnd);
-        }
-
-        const hasLocalCustom = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY));
-        if (Array.isArray(data.customDndSources) && data.customDndSources.length > 0 && !hasLocalCustom) {
-          setCustomDndSources(data.customDndSources);
-          saveCustomDndSources(data.customDndSources);
         }
       } catch {
         // Ignore if server config endpoint is unavailable
@@ -511,6 +628,10 @@ export default function App() {
         const expectedStem = stripFileExtension(expectedName);
         const defKeyLower = def.key.toLowerCase();
 
+        const expectedStemNorm = expectedStem.replace(/[\s_-]+/g, '');
+        const defKeyNorm = defKeyLower.replace(/[\s_-]+/g, '');
+        const defLabelNorm = (def.label || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+
         const found = expectedName
           ? entries.find(
               (e) =>
@@ -522,6 +643,15 @@ export default function App() {
             entries.find((e) => {
               const stem = stripFileExtension(e.file.name);
               return Boolean(stem) && (stem === expectedStem || stem === defKeyLower);
+            }) ||
+            entries.find((e) => {
+              const stemNorm = stripFileExtension(e.file.name).replace(/[\s_-]+/g, '');
+              return (
+                Boolean(stemNorm) &&
+                (stemNorm === expectedStemNorm ||
+                  stemNorm === defKeyNorm ||
+                  (defLabelNorm.length > 0 && stemNorm === defLabelNorm))
+              );
             })
           : undefined;
 
@@ -634,10 +764,13 @@ export default function App() {
       nextPaths[k] = stripWrappingQuotes(nextPaths[k] ?? '');
     }
 
-    const nextCustomPaths = (nextCustomPathsArg ?? customPaths).map((cp) => ({
+    const rawNextCustomPaths = (nextCustomPathsArg ?? customPaths).map((cp) => ({
       ...cp,
       path: stripWrappingQuotes(cp.path),
     }));
+    const normalizedCustom = normalizeCustomConfigEntries(rawNextCustomPaths, customDndSources);
+    const nextCustomPaths = normalizedCustom.customPaths;
+    const nextCustomDndSources = normalizedCustom.customDndSources;
 
     // Clean any DND mappings referencing deleted custom paths
     const removedKeys = customPaths
@@ -676,12 +809,16 @@ export default function App() {
       saveLocalPaths(nextPaths);
       setCustomPaths(nextCustomPaths);
       saveCustomPaths(nextCustomPaths);
+      if (normalizedCustom.changed) {
+        setCustomDndSources(nextCustomDndSources);
+        saveCustomDndSources(nextCustomDndSources);
+      }
 
       await persistConfigToServer({
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources,
+        customDndSources: nextCustomDndSources,
       });
 
       if (lastScannedFiles.length > 0) {
@@ -1022,6 +1159,7 @@ export default function App() {
                 const expectedName = getBaseFilename(customSrc.path);
                 const expectedTail = getTailPath(customSrc.path);
                 const matchedFile =
+                  manualMatchesRef.current[customSrc.id]?.file ||
                   lastScannedFiles.find(
                     (e) =>
                       e.relPath &&

@@ -133,6 +133,7 @@ export type QueueItemStatus = 'queued' | 'active' | 'done' | 'error' | 'cancelle
 export interface ProcessingQueueItem {
   key: string;
   fileName: string;
+  fileType?: string;
   sizeLabel: string;
   ruleBadge?: string;
   stageLabel?: string;

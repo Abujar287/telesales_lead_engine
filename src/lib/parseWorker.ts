@@ -690,15 +690,15 @@ function buildPrecomputedOutputsFromTuples(
 
   if (req.computeNeverAnsMsisdns) {
     const tpColIdx = columns.findIndex((c) => {
-      const n = c.trim().toLowerCase();
-      return n === 'time_period' || n === 'time period';
+      const norm = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return norm === 'timeperiod';
     });
     const seenNeverAns = new Set<string>();
     if (phoneColIdx >= 0 && tpColIdx >= 0) {
       for (let i = 0; i < rowTuples.length; i++) {
         const tuple = rowTuples[i];
-        const tp = (tuple[tpColIdx] || '').trim().toLowerCase();
-        if (tp === 'never_answer' || tp === 'never answer') {
+        const tp = (tuple[tpColIdx] || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+        if (tp === 'neveranswer' || tp === 'neverans') {
           const msisdn = normalizeMsisdn11(tuple[phoneColIdx] || '');
           if (msisdn) seenNeverAns.add(msisdn);
         }
@@ -886,23 +886,59 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
 
     if (req.kind === 'xlsx_single') {
       postProgress(jobId, 16, 'Reading workbook');
-      const workbook = await readWorkbookForRequest(req, 0);
+      const workbook = await readWorkbookForRequest(
+        req,
+        req.computeNeverAnsMsisdns ? undefined : 0
+      );
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
         throw new Error('No worksheets found in workbook');
       }
 
+      let selectedSheetName = firstSheetName;
+      if (req.computeNeverAnsMsisdns && workbook.SheetNames.length > 1) {
+        const hasTimePeriodCol = (sheetName: string): boolean => {
+          const sheet = workbook.Sheets[sheetName];
+          if (!sheet) return false;
+          const dense = sheet['!data'] as
+            | Array<Array<XLSX.CellObject | undefined> | undefined>
+            | undefined;
+          if (!dense) return false;
+          const scanLimit = Math.min(dense.length, 10);
+          for (let r = 0; r < scanLimit; r++) {
+            const row = dense[r];
+            if (!row) continue;
+            for (let c = 0; c < row.length; c++) {
+              const norm = extractSheetCellString(row[c])
+                .toLowerCase()
+                .replace(/[\s_-]+/g, '');
+              if (norm === 'timeperiod') return true;
+            }
+          }
+          return false;
+        };
+
+        if (!hasTimePeriodCol(firstSheetName)) {
+          const matchedSheet = workbook.SheetNames.find((name) => hasTimePeriodCol(name));
+          if (matchedSheet) {
+            selectedSheetName = matchedSheet;
+          }
+        }
+      }
+
       postProgress(jobId, 52, 'Extracting rows');
       const normalized = denseSheetToTuplesWithProgress(
         jobId,
-        workbook.Sheets[firstSheetName],
+        workbook.Sheets[selectedSheetName],
         56,
         92,
         'Normalizing rows',
         undefined,
         { forcePlus45: req.forcePlus45 }
       );
-      delete workbook.Sheets[firstSheetName];
+      for (const sName of workbook.SheetNames) {
+        delete workbook.Sheets[sName];
+      }
 
       postProgress(jobId, 95, 'Indexing MSISDNs');
       const precomputed = buildPrecomputedOutputsFromTuples(

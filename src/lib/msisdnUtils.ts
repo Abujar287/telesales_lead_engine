@@ -175,39 +175,82 @@ export function normalizeMsisdn11(rawVal: string): string {
   return '';
 }
 
+function countValidMsisdnHitsInRows(
+  col: string,
+  rows: Array<Record<string, string>>,
+  sampleLen: number
+): number {
+  let hits = 0;
+  for (let i = 0; i < sampleLen; i++) {
+    if (normalizeMsisdn11(rows[i]?.[col] || '')) hits++;
+  }
+  return hits;
+}
+
+function countValidMsisdnHitsInTuples(
+  colIdx: number,
+  rowTuples: string[][],
+  sampleLen: number
+): number {
+  let hits = 0;
+  for (let i = 0; i < sampleLen; i++) {
+    if (normalizeMsisdn11(rowTuples[i]?.[colIdx] || '')) hits++;
+  }
+  return hits;
+}
+
 export function detectPhoneColumnFromRows(
   columns: string[],
   rows: Array<Record<string, string>>
 ): string | null {
   if (columns.length === 0) return null;
-  let targetCol =
-    columns.find((c) => PHONE_COLUMN_PATTERN.test(c.trim())) ||
-    columns.find((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
+  const sampleLen = Math.min(rows.length, 500);
 
-  if (!targetCol) {
-    let bestScore = -1;
-    const sampleLen = Math.min(rows.length, 500);
-    for (const col of columns) {
-      let hits = 0;
-      for (let i = 0; i < sampleLen; i++) {
-        const val = rows[i][col] || '';
-        let digitCount = 0;
-        for (let k = 0; k < val.length; k++) {
-          const ch = val.charCodeAt(k);
-          if (ch >= 48 && ch <= 57) digitCount++;
-        }
-        if (digitCount >= 10 && digitCount <= 15) hits++;
-      }
-      if (hits > bestScore) {
-        bestScore = hits;
-        targetCol = col;
+  const exactMatches = columns.filter((c) => PHONE_COLUMN_PATTERN.test(c.trim()));
+  if (exactMatches.length === 1) {
+    if (sampleLen === 0 || countValidMsisdnHitsInRows(exactMatches[0], rows, sampleLen) > 0) {
+      return exactMatches[0];
+    }
+  } else if (exactMatches.length > 1) {
+    let bestExact = exactMatches[0];
+    let bestHits = -1;
+    for (const col of exactMatches) {
+      const hits = countValidMsisdnHitsInRows(col, rows, sampleLen);
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestExact = col;
       }
     }
-    if (bestScore <= 0) {
-      targetCol = columns[0];
+    if (bestHits > 0 || sampleLen === 0) return bestExact;
+  }
+
+  const fuzzyMatches = columns.filter((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
+  if (fuzzyMatches.length > 0) {
+    let bestFuzzy = fuzzyMatches[0];
+    let bestHits = -1;
+    for (const col of fuzzyMatches) {
+      const hits = countValidMsisdnHitsInRows(col, rows, sampleLen);
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestFuzzy = col;
+      }
+    }
+    if (bestHits > 0 || sampleLen === 0) return bestFuzzy;
+  }
+
+  const deepSampleLen = Math.min(rows.length, 2000);
+  let bestScore = -1;
+  let targetCol: string | null = null;
+  for (const col of columns) {
+    const hits = countValidMsisdnHitsInRows(col, rows, deepSampleLen);
+    if (hits > bestScore) {
+      bestScore = hits;
+      targetCol = col;
     }
   }
-  return targetCol ?? columns[0] ?? null;
+  if (bestScore > 0 && targetCol) return targetCol;
+
+  return exactMatches[0] ?? fuzzyMatches[0] ?? columns[0] ?? null;
 }
 
 export function detectDateColumnFromRows(
@@ -242,33 +285,59 @@ export function detectPhoneColumnFromTuples(
   rowTuples: string[][]
 ): number {
   if (columns.length === 0) return -1;
-  let idx = columns.findIndex((c) => PHONE_COLUMN_PATTERN.test(c.trim()));
-  if (idx >= 0) return idx;
+  const sampleLen = Math.min(rowTuples.length, 500);
 
-  idx = columns.findIndex((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
-  if (idx >= 0) return idx;
+  const exactIndices: number[] = [];
+  const fuzzyIndices: number[] = [];
+  for (let c = 0; c < columns.length; c++) {
+    const trimmed = columns[c].trim();
+    if (PHONE_COLUMN_PATTERN.test(trimmed)) exactIndices.push(c);
+    else if (PHONE_FUZZY_PATTERN.test(trimmed)) fuzzyIndices.push(c);
+  }
 
+  if (exactIndices.length === 1) {
+    if (sampleLen === 0 || countValidMsisdnHitsInTuples(exactIndices[0], rowTuples, sampleLen) > 0) {
+      return exactIndices[0];
+    }
+  } else if (exactIndices.length > 1) {
+    let bestIdx = exactIndices[0];
+    let bestHits = -1;
+    for (const c of exactIndices) {
+      const hits = countValidMsisdnHitsInTuples(c, rowTuples, sampleLen);
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestIdx = c;
+      }
+    }
+    if (bestHits > 0 || sampleLen === 0) return bestIdx;
+  }
+
+  if (fuzzyIndices.length > 0) {
+    let bestIdx = fuzzyIndices[0];
+    let bestHits = -1;
+    for (const c of fuzzyIndices) {
+      const hits = countValidMsisdnHitsInTuples(c, rowTuples, sampleLen);
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestIdx = c;
+      }
+    }
+    if (bestHits > 0 || sampleLen === 0) return bestIdx;
+  }
+
+  const deepSampleLen = Math.min(rowTuples.length, 2000);
   let bestIdx = 0;
   let bestScore = -1;
-  const sampleLen = Math.min(rowTuples.length, 500);
   for (let c = 0; c < columns.length; c++) {
-    let hits = 0;
-    for (let i = 0; i < sampleLen; i++) {
-      const val = rowTuples[i]?.[c] || '';
-      if (!val) continue;
-      let digitCount = 0;
-      for (let k = 0; k < val.length; k++) {
-        const ch = val.charCodeAt(k);
-        if (ch >= 48 && ch <= 57) digitCount++;
-      }
-      if (digitCount >= 10 && digitCount <= 15) hits++;
-    }
+    const hits = countValidMsisdnHitsInTuples(c, rowTuples, deepSampleLen);
     if (hits > bestScore) {
       bestScore = hits;
       bestIdx = c;
     }
   }
-  return bestScore > 0 ? bestIdx : 0;
+  if (bestScore > 0) return bestIdx;
+
+  return exactIndices[0] ?? fuzzyIndices[0] ?? 0;
 }
 
 export function detectDateColumnFromTuples(

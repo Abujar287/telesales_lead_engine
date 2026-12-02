@@ -665,8 +665,27 @@ async function parseExcelBytesIncremental(
   if (!firstSheetName) {
     throw new Error(`No worksheets found in ${fileName}`);
   }
+  let selectedSheetName = firstSheetName;
+  if (def.key.toLowerCase() === 'call_mapping_data' && workbook.SheetNames.length > 1) {
+    const sheetHasTimePeriod = (sName: string): boolean => {
+      const preview = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[sName], {
+        defval: '',
+        raw: false,
+        range: 0,
+      });
+      const firstRow = preview[0];
+      if (!firstRow) return false;
+      return Object.keys(firstRow).some(
+        (k) => k.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'timeperiod'
+      );
+    };
+    if (!sheetHasTimePeriod(firstSheetName)) {
+      const matched = workbook.SheetNames.find((n) => sheetHasTimePeriod(n));
+      if (matched) selectedSheetName = matched;
+    }
+  }
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-    workbook.Sheets[firstSheetName],
+    workbook.Sheets[selectedSheetName],
     { defval: '', raw: false }
   );
   onProgress?.(74.0, 'Normalizing rows');
@@ -1921,15 +1940,15 @@ function extractNeverAnsMsisdns(ds: CachedSourceDataset | undefined): string[] {
   if (!ds || ds.rowTuples.length === 0) return [];
   const phoneColIdx = detectPhoneColumn(ds);
   const tpColIdx = ds.columns.findIndex((c) => {
-    const n = c.trim().toLowerCase();
-    return n === 'time_period' || n === 'time period';
+    const norm = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    return norm === 'timeperiod';
   });
   if (phoneColIdx < 0 || tpColIdx < 0) return [];
   const seen = new Set<string>();
   for (let i = 0; i < ds.rowTuples.length; i++) {
     const tuple = ds.rowTuples[i];
-    const tp = (tuple[tpColIdx] || '').trim().toLowerCase();
-    if (tp === 'never_answer' || tp === 'never answer') {
+    const tp = (tuple[tpColIdx] || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (tp === 'neveranswer' || tp === 'neverans') {
       const normalized = normalizeMsisdn11(tuple[phoneColIdx] || '');
       if (normalized) seen.add(normalized);
     }
