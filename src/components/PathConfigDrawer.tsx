@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Download,
   FolderOpen,
   Plus,
   RotateCcw,
   Save,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -37,8 +39,12 @@ function fileStem(fileName: string): string {
   return fileName.replace(/\.[^/.]+$/, '').trim();
 }
 
-function isShiftWiseCustomerStatusName(name: string): boolean {
-  return name.trim().toLowerCase().replace(/[\s_-]+/g, '').includes('shiftwisecustomerstatus');
+export interface DrawerImportMappingResult {
+  paths?: PathMap;
+  customPaths?: CustomPathDefinition[];
+  dndMappings?: Partial<LeadDndMappingMap>;
+  customDndSources?: CustomDndSource[];
+  summaryText: string;
 }
 
 interface PathConfigDrawerProps {
@@ -62,6 +68,8 @@ interface PathConfigDrawerProps {
   onResetAllDndMappings: () => void;
   onAddCustomDndSource?: (source: CustomDndSource) => void;
   onRemoveCustomDndSource?: (id: string) => void;
+  onExportMappings?: (draftPaths?: PathMap, draftCustomPaths?: CustomPathDefinition[]) => void;
+  onImportMappings?: (file: File) => Promise<DrawerImportMappingResult | void>;
 }
 
 const SOURCE_PATH_GROUPS: Array<{
@@ -111,7 +119,13 @@ const SOURCE_PATH_GROUPS: Array<{
     sourceLabel: 'Telesales Called Customers File',
     rows: [
       { key: 'previous_month', displayName: 'Call_Details_For_TS_Cohort' },
-      { key: 'call_mapping_data', displayName: 'call_mapping_data' },
+    ],
+  },
+  {
+    id: 'call_mapping_raw',
+    sourceLabel: 'call_mapping_raw',
+    rows: [
+      { key: 'Shift_Wise_Customer_Status_raw', displayName: 'Shift_Wise_Customer_Status_raw' },
     ],
   },
 ];
@@ -181,6 +195,8 @@ function PathConfigDrawerInner({
   onResetDefaults,
   onChangeDndMapping,
   onResetAllDndMappings,
+  onExportMappings,
+  onImportMappings,
 }: PathConfigDrawerProps) {
   const [draftPaths, setDraftPaths] = useState<PathMap>(paths);
   const [draftCustomPaths, setDraftCustomPaths] = useState<CustomPathDefinition[]>(customPaths);
@@ -208,10 +224,12 @@ function PathConfigDrawerInner({
   const [newDndPickedFile, setNewDndPickedFile] = useState<File | null>(null);
   const [newDndSourceError, setNewDndSourceError] = useState<string | null>(null);
   const [justSavedNote, setJustSavedNote] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const rowFileInputRef = useRef<HTMLInputElement | null>(null);
   const rowFileTargetKeyRef = useRef<{ key: string; kind: 'builtin' | 'custom' } | null>(null);
   const newPathFileInputRef = useRef<HTMLInputElement | null>(null);
   const newDndFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mappingImportInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -223,6 +241,7 @@ function PathConfigDrawerInner({
       setPopupDraftIds([]);
       setShowAddDndSource(false);
       setJustSavedNote(null);
+      setImportError(null);
       setNewPathError(null);
       setNewDndSourceError(null);
     }
@@ -417,13 +436,6 @@ function PathConfigDrawerInner({
       resolvedSegment = newPathSourceSelection as SegmentId;
     }
 
-    if (
-      isShiftWiseCustomerStatusName(cleanKey) &&
-      (resolvedSegment === 'system_excludes' || resolvedSegment === 'acquisition_excludes')
-    ) {
-      resolvedSegment = 'retention_raw';
-    }
-
     if (!cleanKey) {
       setNewPathError('Enter a File Name (e.g. vip_dnd_list) or browse a file.');
       return;
@@ -494,11 +506,7 @@ function PathConfigDrawerInner({
       return;
     }
 
-    const resolvedDndSegment: SegmentId =
-      isShiftWiseCustomerStatusName(cleanKey) &&
-      (newDndSourceSegment === 'system_excludes' || newDndSourceSegment === 'acquisition_excludes')
-        ? 'retention_raw'
-        : newDndSourceSegment;
+    const resolvedDndSegment: SegmentId = newDndSourceSegment;
 
     const newItem: CustomPathDefinition = {
       key: cleanKey,
@@ -521,7 +529,7 @@ function PathConfigDrawerInner({
     await onSavePaths(draftPaths, nextCustom, { keepOpen: true });
 
     const targetLead = autoSelectForLeadId ?? activeRowLeadId;
-    if (targetLead && !isShiftWiseCustomerStatusName(cleanKey)) {
+    if (targetLead) {
       const current = dndMappings[targetLead] ?? [];
       if (!current.some((id) => canonicalizeDndId(id).toLowerCase() === cleanKey.toLowerCase())) {
         updateLeadMapping(targetLead, [...current, cleanKey]);
@@ -576,7 +584,7 @@ function PathConfigDrawerInner({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex h-full w-full max-w-5xl flex-col border-l border-slate-200 bg-white shadow-xl">
+      <div className="relative z-10 flex h-full w-full max-w-[94vw] flex-col border-l border-slate-200 bg-white shadow-xl">
         {/* Clean Header + 2-Tab Bar */}
         <div className="border-b border-slate-200 px-6 pt-4 pb-3 space-y-3">
           <div className="flex items-start justify-between gap-4">
@@ -585,7 +593,7 @@ function PathConfigDrawerInner({
                 Path Settings & DND Mapping
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Configure source file paths and per-lead DND exclusions. Persisted directly in code, config.json, and localStorage.
+                Configure source file paths and per-lead DND exclusions. Export or import all mappings as .xlsx anytime.
               </p>
             </div>
             <button
@@ -597,6 +605,38 @@ function PathConfigDrawerInner({
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
+
+          <input
+            ref={mappingImportInputRef}
+            type="file"
+            accept=".xlsx,.xls"
+            className="hidden"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file || !onImportMappings) return;
+              e.target.value = '';
+              setImportError(null);
+              try {
+                const res = await onImportMappings(file);
+                if (res) {
+                  if (res.paths) setDraftPaths(res.paths);
+                  if (res.customPaths) setDraftCustomPaths(res.customPaths);
+                  if (res.dndMappings) {
+                    setDraftDndTexts(
+                      buildDndTextMap(
+                        res.dndMappings,
+                        res.customPaths ?? draftCustomPaths,
+                        res.customDndSources ?? customDndSources
+                      )
+                    );
+                  }
+                  flashSaved(res.summaryText || 'Imported mappings from XLSX');
+                }
+              } catch (err) {
+                setImportError(err instanceof Error ? err.message : 'Failed to import XLSX mapping file');
+              }
+            }}
+          />
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
@@ -645,13 +685,58 @@ function PathConfigDrawerInner({
               </button>
             </div>
 
-            {justSavedNote && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
-                <Check className="h-3 w-3" aria-hidden="true" />
-                <span>{justSavedNote}</span>
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {justSavedNote && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  <span>{justSavedNote}</span>
+                </span>
+              )}
+
+              {onExportMappings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportMappings(draftPaths, draftCustomPaths);
+                    flashSaved('Exported mappings to XLSX');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <Download className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  <span>Export XLSX</span>
+                </button>
+              )}
+
+              {onImportMappings && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => mappingImportInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                  <span>Import XLSX</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {importError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-medium text-red-700"
+            >
+              <span>{importError}</span>
+              <button
+                type="button"
+                onClick={() => setImportError(null)}
+                className="text-red-500 hover:text-red-800"
+                aria-label="Dismiss import error"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Body Content */}
@@ -692,10 +777,6 @@ function PathConfigDrawerInner({
                         }
                         if (!newPathValue.trim()) {
                           setNewPathValue(file.name);
-                        }
-                        if (isShiftWiseCustomerStatusName(stem)) {
-                          setNewPathSourceSelection('retention_raw');
-                          setNewPathSegment('retention_raw');
                         }
                         setNewPathError(null);
                         e.target.value = '';
@@ -760,12 +841,7 @@ function PathConfigDrawerInner({
                         type="text"
                         value={newPathFileName}
                         onChange={(e) => {
-                          const val = e.target.value;
-                          setNewPathFileName(val);
-                          if (isShiftWiseCustomerStatusName(val)) {
-                            setNewPathSourceSelection('retention_raw');
-                            setNewPathSegment('retention_raw');
-                          }
+                          setNewPathFileName(e.target.value);
                         }}
                         placeholder="e.g. vip_dnd_list"
                         aria-label="New path file name"
@@ -1283,11 +1359,7 @@ function PathConfigDrawerInner({
                         type="text"
                         value={newDndSourceName}
                         onChange={(e) => {
-                          const val = e.target.value;
-                          setNewDndSourceName(val);
-                          if (isShiftWiseCustomerStatusName(val)) {
-                            setNewDndSourceSegment('retention_raw');
-                          }
+                          setNewDndSourceName(e.target.value);
                         }}
                         placeholder="e.g. vip_dnd_list"
                         aria-label="New DND source name"
@@ -1315,9 +1387,6 @@ function PathConfigDrawerInner({
                               }
                               if (!newDndSourcePath.trim()) {
                                 setNewDndSourcePath(file.name);
-                              }
-                              if (isShiftWiseCustomerStatusName(stem)) {
-                                setNewDndSourceSegment('retention_raw');
                               }
                               setNewDndSourceError(null);
                               e.target.value = '';

@@ -72,7 +72,7 @@ export function SegmentPathsModal({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+      <div className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
         <input
           ref={fileInputRef}
           type="file"

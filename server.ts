@@ -75,6 +75,7 @@ const VALID_SEGMENTS = new Set<SegmentId>([
   'system_excludes',
   'previous_month',
   'acquisition_excludes',
+  'call_mapping_raw',
 ]);
 const BUILT_IN_KEY_SET = new Set<string>(PATH_DEFINITIONS.map((d) => d.key));
 

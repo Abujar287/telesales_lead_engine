@@ -48,7 +48,7 @@ export const SEGMENTS: SegmentDefinition[] = [
     title: 'Segment 4: Telesales Called Customers File',
     shortLabel: 'Called Customers',
     tabLabel: 'Previous Month (Dial / Answer)',
-    description: '2 Local Files',
+    description: '1 Local File',
   },
   {
     id: 'acquisition_excludes',
@@ -57,6 +57,14 @@ export const SEGMENTS: SegmentDefinition[] = [
     shortLabel: 'Acq Exclude',
     tabLabel: 'Acquisition Excludes',
     description: '2 Local Files',
+  },
+  {
+    id: 'call_mapping_raw',
+    order: 6,
+    title: 'Segment 6: call_mapping_raw',
+    shortLabel: 'call_mapping_raw',
+    tabLabel: 'call_mapping_raw',
+    description: '1 Local File',
   },
 ];
 
@@ -168,14 +176,6 @@ export const PATH_DEFINITIONS: BuiltInPathFieldDefinition[] = [
     ruleNote: 'Sheet1 = Dialed | Sheet2 = Answered',
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Extra_File/Call_Details_For_TS_Cohort.xlsx',
   },
-  {
-    key: 'call_mapping_data',
-    segment: 'previous_month',
-    fileType: 'XLSX',
-    label: 'Call Mapping Data',
-    ruleNote: 'never_ans_list = Time_Period IN Never_Answer',
-    defaultPath: 'H:/My Drive/Python/Telesales_Lead/Extra_File/call_mapping_data.xlsx',
-  },
 
   // Segment 5: For Acquisition Lead Exclude File (2 Local Files)
   {
@@ -191,6 +191,16 @@ export const PATH_DEFINITIONS: BuiltInPathFieldDefinition[] = [
     fileType: 'XLSX',
     label: 'Out Of Area & S Manager Customer',
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Extra_File/Out Of Area & S Manager Customer.xlsx',
+  },
+
+  // Segment 6: call_mapping_raw (1 Local File)
+  {
+    key: 'Shift_Wise_Customer_Status_raw',
+    segment: 'call_mapping_raw',
+    fileType: 'CSV',
+    label: 'Shift Wise Customer Status Raw',
+    ruleNote: 'never_ans_list = Time_Period = Never_Answer',
+    defaultPath: 'H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\Shift_Wise_Customer_Status_raw.csv',
   },
 ];
 
@@ -252,153 +262,187 @@ export interface ReadyLeadDefinition {
 }
 
 export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
-  // 12 retention_lead rows
-  {
-    id: 'appliance_17_to_21',
-    listName: 'retention_lead',
-    sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Main_SBU = Appliance Solution · Last_Served_Year 2017–2021',
-  },
-  {
-    id: 'appliance_22_to_26',
-    listName: 'retention_lead',
-    sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Main_SBU = Appliance Solution · Last_Served_Year 2022–2026',
-  },
+  // 12 retention_lead rows (grouped by main_lead_mapping: 17_to_21 then 22_to_27)
   {
     id: 'ac_17_to_21',
     listName: 'retention_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
     ruleNote: 'Main_SBU = AC Care · Last_Served_Year 2017–2021',
   },
   {
-    id: 'ac_22_to_26',
+    id: 'appliance_17_to_21',
     listName: 'retention_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Main_SBU = AC Care · Last_Served_Year 2022–2026',
-  },
-  {
-    id: 'cleaning_17_to_21',
-    listName: 'retention_lead',
-    sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Main_SBU = Cleaning Solution · Last_Served_Year 2017–2021',
-  },
-  {
-    id: 'cleaning_22_to_26',
-    listName: 'retention_lead',
-    sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Main_SBU = Cleaning Solution · Last_Served_Year 2022–2026',
+    ruleNote: 'Main_SBU = Appliance Solution · Last_Served_Year 2017–2021',
   },
   {
     id: 'beauty_17_to_21',
     listName: 'retention_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
     ruleNote: 'Main_SBU = Glow by Sheba · Last_Served_Year 2017–2021',
   },
   {
-    id: 'beauty_22_to_26',
+    id: 'cleaning_17_to_21',
     listName: 'retention_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Main_SBU = Glow by Sheba · Last_Served_Year 2022–2026',
+    ruleNote: 'Main_SBU = Cleaning Solution · Last_Served_Year 2017–2021',
   },
   {
     id: 'shifting_renovation_vehicle_healthcare_17_to_21',
     listName: 'retention_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
     ruleNote: 'Renovation / Vehicle / Shifting / Health and Care · 2017–2021',
   },
   {
-    id: 'shifting_renovation_vehicle_healthcare_22_to_26',
-    listName: 'retention_lead',
-    sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Renovation / Vehicle / Shifting / Health and Care · 2022–2026',
-  },
-  {
     id: 'other_sbu_lead_17_to_21',
     listName: 'retention_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
     ruleNote: 'Other Main_SBU · Last_Served_Year 2017–2021',
   },
   {
-    id: 'other_sbu_lead_22_to_26',
+    id: 'ac_22_to_27',
     listName: 'retention_lead',
+    mainLeadMapping: '22_to_27',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'Other Main_SBU · Last_Served_Year 2022–2026',
+    ruleNote: 'Main_SBU = AC Care · Last_Served_Year 2022–2027',
+  },
+  {
+    id: 'appliance_22_to_27',
+    listName: 'retention_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Appliance Solution · Last_Served_Year 2022–2027',
+  },
+  {
+    id: 'beauty_22_to_27',
+    listName: 'retention_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Glow by Sheba · Last_Served_Year 2022–2027',
+  },
+  {
+    id: 'cleaning_22_to_27',
+    listName: 'retention_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Cleaning Solution · Last_Served_Year 2022–2027',
+  },
+  {
+    id: 'shifting_renovation_vehicle_healthcare_22_to_27',
+    listName: 'retention_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Renovation / Vehicle / Shifting / Health and Care · 2022–2027',
+  },
+  {
+    id: 'other_sbu_lead_22_to_27',
+    listName: 'retention_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Other Main_SBU · Last_Served_Year 2022–2027',
   },
 
   // 2 zero_served_lead rows
   {
     id: 'zero_served_lead_17_to_21',
     listName: 'zero_served_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Main Cohort.xlsx',
     ruleNote: '0 Served cold · Last_Served_Year 2017–2021',
   },
   {
-    id: 'zero_served_lead_22_to_26',
+    id: 'zero_served_lead_22_to_27',
     listName: 'zero_served_lead',
+    mainLeadMapping: '22_to_27',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: '0 Served cold · Last_Served_Year 2022–2026',
+    ruleNote: '0 Served cold · Last_Served_Year 2022–2027',
   },
 
-  // 6 acquisition leads
+  // new_reg_lead & info_call_lead
   {
     id: 'reg_this_month',
     listName: 'new_reg_lead',
+    mainLeadMapping: 'reg_this_month',
     sourceLabel: 'new_reg.xlsx',
     ruleNote: 'New registrations',
   },
   {
     id: 'info_call_lead',
     listName: 'info_call_lead',
+    mainLeadMapping: 'info_call_lead',
     sourceLabel: 'info_calls.xlsx',
     ruleNote: 'Information calls',
   },
+
+  // 2 internal_aqn_lead rows (Reg_Year based)
   {
-    id: 'internal_aqn_lead',
+    id: 'internal_aqn_lead_17_to_21',
     listName: 'internal_aqn_lead',
+    mainLeadMapping: '17_to_21',
     sourceLabel: 'Internal Cold Call Raw.xlsx',
-    ruleNote: 'Internal cold calls',
+    ruleNote: 'Reg_Year 2017–2019',
   },
+  {
+    id: 'internal_aqn_lead_22_to_27',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2022–2027',
+  },
+
   // 7 external_aqn_lead rows (City based)
   {
     id: 'external_lead_DHK Daraz',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_DHK Daraz',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = DHK Daraz',
   },
   {
     id: 'external_lead_CTG',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_CTG',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = CTG',
   },
   {
     id: 'external_lead_DHK',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_DHK',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = DHK',
   },
   {
     id: 'external_lead_DHK Pathao',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_DHK Pathao',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = DHK Pathao',
   },
   {
     id: 'external_lead_DHK H&C',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_DHK H&C',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = DHK H&C',
   },
   {
     id: 'external_lead_DHK H&C Female',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_DHK H&C Female',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = DHK H&C Female',
   },
   {
     id: 'external_lead_DHK gp star',
     listName: 'external_aqn_lead',
+    mainLeadMapping: 'external_lead_DHK gp star',
     sourceLabel: 'All City Cold.csv',
     ruleNote: 'City = DHK gp star',
   },
@@ -406,6 +450,7 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
   {
     id: 'ib_call_lead',
     listName: 'ib_called_non_ordered_lead',
+    mainLeadMapping: 'ib_call_lead',
     sourceLabel: 'ib_called_non_ordered_lead.csv',
     ruleNote: 'Inbound called non-ordered',
   },
@@ -414,18 +459,21 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
   {
     id: 'plus_80_sec_new_reg_lead',
     listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_new_reg_lead',
     sourceLabel: 'plus_45.csv',
     ruleNote: 'Customer_Status_Details like "New Reg"',
   },
   {
     id: 'plus_80_sec_internal_lead',
     listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_internal_lead',
     sourceLabel: 'plus_45.csv',
     ruleNote: 'Customer_Status_Details in 80+ S AQN Created=0',
   },
   {
     id: 'plus_80_sec_external_lead',
     listName: 'plus_80_sec_lead',
+    mainLeadMapping: 'plus_80_sec_external_lead',
     sourceLabel: 'plus_45.csv',
     ruleNote: 'Customer_Status_Details else external',
   },
@@ -437,6 +485,10 @@ export const RETENTION_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEF
 
 export const ZERO_SERVED_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
   (d) => d.listName === 'zero_served_lead'
+);
+
+export const INTERNAL_AQN_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
+  (d) => d.listName === 'internal_aqn_lead'
 );
 
 export const EXTERNAL_AQN_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
@@ -500,7 +552,7 @@ export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [
     sourceKey: 'plus_45',
     defaultSourceHint: 'plus_45.csv',
     fileType: 'CSV',
-    ruleNote: 'CLM_Mapping = "plus_80_sec_lead"',
+    ruleNote: 'lead_mapping = "plus_80_sec_lead"',
   },
 ];
 
@@ -613,9 +665,9 @@ export const DND_SOURCE_DEFINITIONS: DndSourceDefinition[] = [
   {
     id: 'never_ans_list',
     displayKey: 'never_ans_list',
-    pathKey: 'call_mapping_data',
-    label: 'Never Answer (Time_Period IN Never_Answer)',
-    defaultSourceHint: 'call_mapping_data.xlsx',
+    pathKey: 'Shift_Wise_Customer_Status_raw',
+    label: 'Never Answer (Time_Period = Never_Answer)',
+    defaultSourceHint: 'Shift_Wise_Customer_Status_raw.csv',
     category: 'call_details',
   },
 ];

@@ -210,11 +210,12 @@ async function normalizeRecordsToTuplesIncremental(
   }
   if (forcePlus45) {
     for (const existing of Array.from(colSet)) {
-      if (existing.trim().toLowerCase() === 'clm_mapping') {
+      const lower = existing.trim().toLowerCase();
+      if (lower === 'clm_mapping' || lower === 'lead_mapping') {
         colSet.delete(existing);
       }
     }
-    colSet.add('CLM_Mapping');
+    colSet.add('lead_mapping');
   }
   if (fixedColumns) {
     for (const fc of fixedColumns) {
@@ -229,7 +230,7 @@ async function normalizeRecordsToTuplesIncremental(
     return { columns, rowTuples: [] };
   }
 
-  const clmIdx = forcePlus45 ? columns.indexOf('CLM_Mapping') : -1;
+  const clmIdx = forcePlus45 ? columns.indexOf('lead_mapping') : -1;
   const fixedPairs = (fixedColumns ?? []).map((fc) => ({
     idx: columns.indexOf(fc.name),
     value: fc.value,
@@ -327,12 +328,13 @@ function canonicalizePlus45Dataset(dataset: CachedSourceDataset): CachedSourceDa
   const keepIndices: number[] = [];
   const filteredCols: string[] = [];
   for (let c = 0; c < dataset.columns.length; c++) {
-    if (dataset.columns[c].trim().toLowerCase() !== 'clm_mapping') {
+    const lower = dataset.columns[c].trim().toLowerCase();
+    if (lower !== 'clm_mapping' && lower !== 'lead_mapping') {
       keepIndices.push(c);
       filteredCols.push(dataset.columns[c]);
     }
   }
-  const columns = [...filteredCols, 'CLM_Mapping'];
+  const columns = [...filteredCols, 'lead_mapping'];
   const rowTuples = dataset.rowTuples.map((src) => {
     const next = new Array<string>(columns.length);
     for (let k = 0; k < keepIndices.length; k++) {
@@ -415,7 +417,11 @@ function applyPostProcessingRules(
       }
       cachedCallRecords = records;
     }
-  } else if (def.key.toLowerCase() === 'call_mapping_data') {
+  } else if (
+    def.key === 'Shift_Wise_Customer_Status_raw' ||
+    def.key.toLowerCase() === 'shift_wise_customer_status_raw' ||
+    def.key.toLowerCase() === 'call_mapping_data'
+  ) {
     const list = precomputed?.neverAnsMsisdns ?? extractNeverAnsMsisdns(dataset);
     cachedStaticMsisdnLists.never_ans_list = list;
     cachedStaticMsisdnSets.never_ans_list = new Set(list);
@@ -445,7 +451,7 @@ function applyPostProcessingRules(
     }
   }
 
-  // Main Cohort split logic on Customer_Status_Details + Main_SBU + Last_Served_Year -> clm_mapping
+  // Main Cohort split logic on Customer_Status_Details + Main_SBU + Last_Served_Year -> lead_mapping
   if (def.key === 'main_cohort') {
     const allMsisdns =
       precomputed?.rowMsisdns ??
@@ -467,9 +473,17 @@ function applyPostProcessingRules(
       const yearColIdx = columns.findIndex(
         (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
       );
-      let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
       if (clmColIdx < 0) {
-        columns = [...columns, 'clm_mapping'];
+        clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+        if (clmColIdx >= 0) {
+          columns = [...columns];
+          columns[clmColIdx] = 'lead_mapping';
+          dataset.columns = columns;
+        }
+      }
+      if (clmColIdx < 0) {
+        columns = [...columns, 'lead_mapping'];
         clmColIdx = columns.length - 1;
         dataset.columns = columns;
       }
@@ -485,9 +499,9 @@ function applyPostProcessingRules(
           if (yr !== null && yr >= 2017 && yr <= 2021) {
             bucketCodes[i] = 101;
             tuple[clmColIdx] = 'zero_served_lead_17_to_21';
-          } else if (yr !== null && yr >= 2022 && yr <= 2026) {
+          } else if (yr !== null && yr >= 2022 && yr <= 2027) {
             bucketCodes[i] = 102;
-            tuple[clmColIdx] = 'zero_served_lead_22_to_26';
+            tuple[clmColIdx] = 'zero_served_lead_22_to_27';
           } else {
             bucketCodes[i] = 0;
             tuple[clmColIdx] = '';
@@ -547,9 +561,17 @@ function applyPostProcessingRules(
 
   if (def.key === 'plus_45') {
     let columns = dataset.columns;
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
     if (clmIdx < 0) {
-      columns = [...columns, 'clm_mapping'];
+      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      if (clmIdx >= 0) {
+        columns = [...columns];
+        columns[clmIdx] = 'lead_mapping';
+        dataset.columns = columns;
+      }
+    }
+    if (clmIdx < 0) {
+      columns = [...columns, 'lead_mapping'];
       clmIdx = columns.length - 1;
       dataset.columns = columns;
     }
@@ -594,9 +616,17 @@ function applyPostProcessingRules(
 
   if (def.key === 'external_cold_main_raw') {
     let columns = dataset.columns;
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
     if (clmIdx < 0) {
-      columns = [...columns, 'clm_mapping'];
+      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      if (clmIdx >= 0) {
+        columns = [...columns];
+        columns[clmIdx] = 'lead_mapping';
+        dataset.columns = columns;
+      }
+    }
+    if (clmIdx < 0) {
+      columns = [...columns, 'lead_mapping'];
       clmIdx = columns.length - 1;
       dataset.columns = columns;
     }
@@ -656,22 +686,90 @@ function applyPostProcessingRules(
     return dataset;
   }
 
+  if (def.key === 'internal_cold_raw') {
+    let columns = dataset.columns;
+    let mainLeadColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase() === 'main_lead_mapping'
+    );
+    if (mainLeadColIdx < 0) {
+      columns = [...columns, 'main_lead_mapping'];
+      mainLeadColIdx = columns.length - 1;
+      dataset.columns = columns;
+    }
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
+    if (clmIdx < 0) {
+      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      if (clmIdx >= 0) {
+        columns = [...columns];
+        columns[clmIdx] = 'lead_mapping';
+        dataset.columns = columns;
+      }
+    }
+    if (clmIdx < 0) {
+      columns = [...columns, 'lead_mapping'];
+      clmIdx = columns.length - 1;
+      dataset.columns = columns;
+    }
+
+    const regYearColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'regyear'
+    );
+
+    const bucketCodes = new Uint8Array(dataset.rowTuples.length);
+    for (let i = 0; i < dataset.rowTuples.length; i++) {
+      const tuple = dataset.rowTuples[i];
+      const regYearVal = regYearColIdx >= 0 ? tuple[regYearColIdx] || '' : '';
+      const yr = parseLastServedYear(regYearVal);
+      if (yr !== null && yr >= 2017 && yr <= 2019) {
+        bucketCodes[i] = 131;
+        tuple[mainLeadColIdx] = '17_to_21';
+        tuple[clmIdx] = 'internal_aqn_lead_17_to_21';
+      } else if (yr !== null && yr >= 2022 && yr <= 2027) {
+        bucketCodes[i] = 132;
+        tuple[mainLeadColIdx] = '22_to_27';
+        tuple[clmIdx] = 'internal_aqn_lead_22_to_27';
+      } else {
+        bucketCodes[i] = 0;
+        tuple[mainLeadColIdx] = '';
+        tuple[clmIdx] = '';
+      }
+    }
+
+    cachedLeadDatasets.internal_aqn_lead = {
+      id: 'internal_aqn_lead',
+      columns,
+      rowTuples: dataset.rowTuples,
+      rowMsisdns:
+        precomputed?.rowMsisdns ??
+        extractRowNormalizedMsisdns(columns, dataset.rowTuples),
+      rowBucketCodes: bucketCodes,
+    };
+    return dataset;
+  }
+
   const sourceToLeadMap: Record<
     string,
     { leadId: ReadyLeadListId; clmValue: string } | undefined
   > = {
     new_reg: { leadId: 'new_reg_lead', clmValue: 'reg_this_month' },
     info_call: { leadId: 'info_call_lead', clmValue: 'info_call_lead' },
-    internal_cold_raw: { leadId: 'internal_aqn_lead', clmValue: 'internal_aqn_lead' },
     ib_call: { leadId: 'ib_called_non_ordered_lead', clmValue: 'ib_call_lead' },
   };
 
   const leadEntry = sourceToLeadMap[def.key];
   if (leadEntry) {
     let columns = dataset.columns;
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
     if (clmIdx < 0) {
-      columns = [...columns, 'clm_mapping'];
+      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      if (clmIdx >= 0) {
+        columns = [...columns];
+        columns[clmIdx] = 'lead_mapping';
+        dataset.columns = columns;
+      }
+    }
+    if (clmIdx < 0) {
+      columns = [...columns, 'lead_mapping'];
       clmIdx = columns.length - 1;
       dataset.columns = columns;
     }
@@ -824,7 +922,12 @@ async function parseExcelBytesIncremental(
     throw new Error(`No worksheets found in ${fileName}`);
   }
   let selectedSheetName = firstSheetName;
-  if (def.key.toLowerCase() === 'call_mapping_data' && workbook.SheetNames.length > 1) {
+  if (
+    (def.key === 'Shift_Wise_Customer_Status_raw' ||
+      def.key.toLowerCase() === 'shift_wise_customer_status_raw' ||
+      def.key.toLowerCase() === 'call_mapping_data') &&
+    workbook.SheetNames.length > 1
+  ) {
     const sheetHasTimePeriod = (sName: string): boolean => {
       const preview = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[sName], {
         defval: '',
@@ -1144,7 +1247,11 @@ function getWorkerComputeFlags(
       computeNeverAnsMsisdns: false,
     };
   }
-  if (key.toLowerCase() === 'call_mapping_data') {
+  if (
+    key === 'Shift_Wise_Customer_Status_raw' ||
+    key.toLowerCase() === 'shift_wise_customer_status_raw' ||
+    key.toLowerCase() === 'call_mapping_data'
+  ) {
     return {
       computeRowMsisdns: false,
       computeUniqueMsisdns: false,
@@ -1288,7 +1395,7 @@ export async function processLocalFileClient(
         58.0,
         99.2,
         onProgress,
-        isPlus45 ? 'Mapping CLM_Mapping' : 'Normalizing rows',
+        isPlus45 ? 'Mapping lead_mapping' : 'Normalizing rows',
         undefined,
         isPlus45
       );
@@ -1622,7 +1729,7 @@ const READY_LEAD_SPECS: Array<{
   {
     id: 'plus_80_sec_lead',
     sourceLabel: 'plus_45.csv',
-    ruleNote: 'CLM_Mapping = "plus_80_sec_lead"',
+    ruleNote: 'lead_mapping = "plus_80_sec_lead"',
   },
 ];
 
@@ -1945,7 +2052,7 @@ export function getClmMappingSummaries(
     cachedRetentionClmCountsCache.set(retCacheKey, retBucketCounts);
   }
 
-  // Zero served lead CLM counts (zero_served_lead_17_to_21 = 101, zero_served_lead_22_to_26 = 102)
+  // Zero served lead CLM counts (zero_served_lead_17_to_21 = 101, zero_served_lead_22_to_27 = 102)
   const zeroLead = cachedLeadDatasets.zero_served_lead;
   const zeroDndIds = (dndMappings?.zero_served_lead ?? []).filter(Boolean);
   const zeroCacheKey = `zero_clm|${zeroDndIds.join(',')}|${filtersKey}`;
@@ -1973,6 +2080,38 @@ export function getClmMappingSummaries(
       }
     }
     cachedRetentionClmCountsCache.set(zeroCacheKey, zeroBucketCounts);
+  }
+
+  // Internal AQN lead CLM counts (internal_aqn_lead_17_to_21 = 131 [2017..2019], internal_aqn_lead_22_to_27 = 132 [2022..2027])
+  const internalLead = cachedLeadDatasets.internal_aqn_lead;
+  const internalDndIds = (dndMappings?.internal_aqn_lead ?? []).filter(Boolean);
+  const internalCacheKey = `internal_clm|${internalDndIds.join(',')}|${filtersKey}`;
+  let internalBucketCounts = internalLead
+    ? cachedRetentionClmCountsCache.get(internalCacheKey)
+    : undefined;
+  if (internalLead && !internalBucketCounts) {
+    internalBucketCounts = [0, 0];
+    const codes = internalLead.rowBucketCodes;
+    if (codes) {
+      const filtered = getFilteredLeadDataset('internal_aqn_lead', internalDndIds, filters);
+      if (filtered) {
+        if (filtered.indices) {
+          const idxs = filtered.indices;
+          for (let i = 0; i < idxs.length; i++) {
+            const code = codes[idxs[i]];
+            if (code === 131) internalBucketCounts[0]++;
+            else if (code === 132) internalBucketCounts[1]++;
+          }
+        } else {
+          for (let i = 0; i < codes.length; i++) {
+            const code = codes[i];
+            if (code === 131) internalBucketCounts[0]++;
+            else if (code === 132) internalBucketCounts[1]++;
+          }
+        }
+      }
+    }
+    cachedRetentionClmCountsCache.set(internalCacheKey, internalBucketCounts);
   }
 
   // Plus 80 sec lead CLM counts (111 = new reg, 112 = internal, 113 = external)
@@ -2055,6 +2194,7 @@ export function getClmMappingSummaries(
       return {
         id: def.id,
         listName: def.listName,
+        mainLeadMapping: def.mainLeadMapping,
         sourceLabel: def.sourceLabel,
         ruleNote: def.ruleNote,
         rowCount: retBucketCounts && idx >= 0 ? retBucketCounts[idx] : 0,
@@ -2066,10 +2206,23 @@ export function getClmMappingSummaries(
       return {
         id: def.id,
         listName: def.listName,
+        mainLeadMapping: def.mainLeadMapping,
         sourceLabel: def.sourceLabel,
         ruleNote: def.ruleNote,
         rowCount: zeroBucketCounts ? zeroBucketCounts[idx] : 0,
         isLoaded: Boolean(zeroLead),
+      };
+    }
+    if (def.listName === 'internal_aqn_lead') {
+      const idx = def.id === 'internal_aqn_lead_17_to_21' ? 0 : 1;
+      return {
+        id: def.id,
+        listName: def.listName,
+        mainLeadMapping: def.mainLeadMapping,
+        sourceLabel: def.sourceLabel,
+        ruleNote: def.ruleNote,
+        rowCount: internalBucketCounts ? internalBucketCounts[idx] : 0,
+        isLoaded: Boolean(internalLead),
       };
     }
     if (def.listName === 'plus_80_sec_lead') {
@@ -2082,6 +2235,7 @@ export function getClmMappingSummaries(
       return {
         id: def.id,
         listName: def.listName,
+        mainLeadMapping: def.mainLeadMapping,
         sourceLabel: def.sourceLabel,
         ruleNote: def.ruleNote,
         rowCount: plus80BucketCounts ? plus80BucketCounts[idx] : 0,
@@ -2093,6 +2247,7 @@ export function getClmMappingSummaries(
       return {
         id: def.id,
         listName: def.listName,
+        mainLeadMapping: def.mainLeadMapping,
         sourceLabel: def.sourceLabel,
         ruleNote: def.ruleNote,
         rowCount: extBucketCounts && idx >= 0 ? extBucketCounts[idx] : 0,
@@ -2105,6 +2260,7 @@ export function getClmMappingSummaries(
     return {
       id: def.id,
       listName: def.listName,
+      mainLeadMapping: def.mainLeadMapping,
       sourceLabel: def.sourceLabel,
       ruleNote: def.ruleNote,
       rowCount: counts?.rowCount ?? 0,
@@ -2132,6 +2288,17 @@ export function getZeroServedClmSummaries(
 ): ClmMappingSummary[] {
   return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
     (s) => s.listName === 'zero_served_lead'
+  );
+}
+
+export function getInternalAqnClmSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): ClmMappingSummary[] {
+  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+    (s) => s.listName === 'internal_aqn_lead'
   );
 }
 
@@ -2234,6 +2401,35 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
     if (!filtered) return null;
     const targetCode = target.clmId === 'zero_served_lead_17_to_21' ? 101 : 102;
     const codes = zeroLead.rowBucketCodes;
+    if (!codes) {
+      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+    }
+    const matched: number[] = [];
+    if (filtered.indices) {
+      const idxs = filtered.indices;
+      for (let i = 0; i < idxs.length; i++) {
+        const rIdx = idxs[i];
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    } else {
+      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    }
+    return {
+      columns: filtered.columns,
+      rowTuples: filtered.rowTuples,
+      indices: Int32Array.from(matched),
+    };
+  }
+
+  if (target.kind === 'clm_mapping' && target.listName === 'internal_aqn_lead') {
+    const internalLead = cachedLeadDatasets.internal_aqn_lead;
+    if (!internalLead) return null;
+    const filtered = getFilteredLeadDataset('internal_aqn_lead', target.dndIds ?? [], target.filters);
+    if (!filtered) return null;
+    const targetCode = target.clmId === 'internal_aqn_lead_17_to_21' ? 131 : 132;
+    const codes = internalLead.rowBucketCodes;
     if (!codes) {
       return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
     }
@@ -2845,9 +3041,11 @@ export function computeClientMsisdnLists(
   dndLists.push({
     id: 'never_ans_list',
     group: 'dnd',
-    sourceLabel: 'call_mapping_data (Time_Period IN Never_Answer)',
+    sourceLabel: 'Shift_Wise_Customer_Status_raw (Time_Period = Never_Answer)',
     rowCount: neverAnsList.length,
-    isLoaded: Boolean(cachedDatasets.call_mapping_data),
+    isLoaded: Boolean(
+      cachedDatasets.Shift_Wise_Customer_Status_raw || cachedDatasets.call_mapping_data
+    ),
   });
 
   const readyMsisdnLists: MsisdnListSummary[] = [];

@@ -4,10 +4,14 @@ import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
 import { PageClmWise } from './components/PageClmWise';
-import { PathConfigDrawer } from './components/PathConfigDrawer';
+import { PathConfigDrawer, type DrawerImportMappingResult } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
 import { ImportDataToolbar, TopControlBar } from './components/TopControlBar';
+import {
+  exportAllMappingsToXlsx,
+  parseMappingsFromXlsxFile,
+} from './lib/mappingExcel';
 import {
   customPathsToFieldDefinitions,
   DEFAULT_CUSTOM_DND_SOURCES,
@@ -149,14 +153,6 @@ function saveDndMappings(mappings: Partial<LeadDndMappingMap>): void {
 
 const BUILT_IN_KEY_LOWER_SET = new Set(PATH_DEFINITIONS.map((d) => d.key.toLowerCase()));
 
-function isShiftWiseCustomerStatus(key: string, label?: string): boolean {
-  const kNorm = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const lNorm = (label || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  return (
-    kNorm.includes('shiftwisecustomerstatus') || lNorm.includes('shiftwisecustomerstatus')
-  );
-}
-
 function normalizeCustomConfigEntries(
   rawCustomPaths: CustomPathDefinition[],
   rawCustomDndSources: CustomDndSource[]
@@ -176,37 +172,14 @@ function normalizeCustomConfigEntries(
       continue;
     }
     seenKeys.add(keyLower);
-    if (
-      isShiftWiseCustomerStatus(cp.key, cp.label) &&
-      (cp.segment === 'system_excludes' || cp.segment === 'acquisition_excludes')
-    ) {
-      changed = true;
-      customPaths.push({ ...cp, segment: 'retention_raw' });
-    } else {
-      customPaths.push(cp);
-    }
+    customPaths.push(cp);
   }
 
   const customDndSources: CustomDndSource[] = [];
   for (const src of rawCustomDndSources) {
-    if (isShiftWiseCustomerStatus(src.id, src.label)) {
+    const idLower = (src.id || '').trim().toLowerCase();
+    if (!idLower || BUILT_IN_KEY_LOWER_SET.has(idLower)) {
       changed = true;
-      const keyLower = src.id.trim().toLowerCase();
-      if (keyLower && !seenKeys.has(keyLower)) {
-        seenKeys.add(keyLower);
-        customPaths.push({
-          key: src.id.trim(),
-          segment: 'retention_raw',
-          fileType:
-            src.fileType === 'URL'
-              ? 'GOOGLE SHEET - AUTO'
-              : src.fileType === 'CSV'
-              ? 'CSV'
-              : 'XLSX',
-          label: src.label || src.id,
-          path: src.path,
-        });
-      }
       continue;
     }
     customDndSources.push(src);
@@ -223,7 +196,7 @@ function loadCustomDndSources(): CustomDndSource[] {
     const arr = Array.isArray(parsed)
       ? (parsed as CustomDndSource[])
       : [...DEFAULT_CUSTOM_DND_SOURCES];
-    return arr.filter((src) => !isShiftWiseCustomerStatus(src.id, src.label));
+    return arr.filter((src) => !BUILT_IN_KEY_LOWER_SET.has((src.id || '').trim().toLowerCase()));
   } catch {
     return [...DEFAULT_CUSTOM_DND_SOURCES];
   }
@@ -468,6 +441,7 @@ export default function App() {
   const [drawerSection, setDrawerSection] = useState<'paths' | 'dnd'>('paths');
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [mappingNotice, setMappingNotice] = useState<string | null>(null);
 
   // Sync config.json on initial mount
   useEffect(() => {
@@ -880,6 +854,134 @@ export default function App() {
     }
   };
 
+  const showMappingNotice = useCallback((msg: string) => {
+    setMappingNotice(msg);
+    window.setTimeout(() => {
+      setMappingNotice((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  }, []);
+
+  const handleExportMappingsXlsx = useCallback(
+    (overridePaths?: PathMap, overrideCustomPaths?: CustomPathDefinition[]) => {
+      setApiError(null);
+      exportAllMappingsToXlsx({
+        paths: overridePaths ?? paths,
+        customPaths: overrideCustomPaths ?? customPaths,
+        dndMappings,
+        customDndSources,
+        callDetailsFilters,
+      });
+      showMappingNotice('Exported all path & DND mappings to XLSX.');
+    },
+    [paths, customPaths, dndMappings, customDndSources, callDetailsFilters, showMappingNotice]
+  );
+
+  const handleImportMappingsXlsx = useCallback(
+    async (file: File): Promise<DrawerImportMappingResult> => {
+      setApiError(null);
+      const parsed = await parseMappingsFromXlsxFile(file, paths, callDetailsFilters);
+
+      const nextPaths = parsed.paths ?? paths;
+      const rawNextCustomPaths = parsed.customPaths ?? customPaths;
+      const rawNextCustomDnd = parsed.customDndSources ?? customDndSources;
+      const normalizedCustom = normalizeCustomConfigEntries(rawNextCustomPaths, rawNextCustomDnd);
+      const nextCustomPaths = normalizedCustom.customPaths;
+      const nextCustomDnd = normalizedCustom.customDndSources;
+      const nextDndMappings = parsed.dndMappings
+        ? { ...dndMappings, ...normalizeDndMappings(parsed.dndMappings) }
+        : dndMappings;
+      const nextCallFilters = parsed.callDetailsFilters ?? callDetailsFilters;
+
+      if (parsed.paths) {
+        setPaths(nextPaths);
+        saveLocalPaths(nextPaths);
+      }
+      if (parsed.customPaths) {
+        setCustomPaths(nextCustomPaths);
+        saveCustomPaths(nextCustomPaths);
+      }
+      if (parsed.customDndSources || normalizedCustom.changed) {
+        setCustomDndSources(nextCustomDnd);
+        saveCustomDndSources(nextCustomDnd);
+      }
+      if (parsed.dndMappings) {
+        setDndMappings(nextDndMappings);
+        saveDndMappings(nextDndMappings);
+      }
+      if (parsed.callDetailsFilters) {
+        setCallDetailsFilters(nextCallFilters);
+      }
+
+      await persistConfigToServer({
+        paths: nextPaths,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
+        customDndSources: nextCustomDnd,
+      });
+
+      if (lastScannedFiles.length > 0) {
+        applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
+      } else {
+        const validKeys = new Set(getAllDefinitions(nextCustomPaths).map((d) => d.key));
+        const currentMatches: Partial<Record<string, StagedMatchInfo>> = {};
+        for (const [k, info] of Object.entries({
+          ...stagedMatchesRef.current,
+          ...manualMatchesRef.current,
+        })) {
+          if (info && validKeys.has(k)) {
+            currentMatches[k] = info;
+          }
+        }
+        stagedMatchesRef.current = currentMatches;
+        setStagedMatches(currentMatches);
+        setQueueItems(buildQueueFromMatches(nextPaths, nextCustomPaths, currentMatches));
+        setIsCompletedForSelection(false);
+        setIsCancelled(false);
+        setElapsedMs(0);
+        setQueueResetVersion((v) => v + 1);
+      }
+
+      const parts: string[] = [];
+      if (parsed.summary.builtInPathsCount > 0 || parsed.summary.customPathsCount > 0) {
+        parts.push(
+          `${parsed.summary.builtInPathsCount + parsed.summary.customPathsCount} source paths`
+        );
+      }
+      if (parsed.summary.dndLeadsCount > 0) {
+        parts.push(`${parsed.summary.dndLeadsCount} lead DND rules`);
+      }
+      if (parsed.summary.customDndCount > 0) {
+        parts.push(`${parsed.summary.customDndCount} custom DND sources`);
+      }
+      if (parsed.summary.hasCallFilters) {
+        parts.push('call filters');
+      }
+      const summaryText =
+        parts.length > 0
+          ? `Imported ${parts.join(', ')} from ${file.name}`
+          : `Imported mappings from ${file.name}`;
+      showMappingNotice(summaryText);
+
+      return {
+        paths: nextPaths,
+        customPaths: nextCustomPaths,
+        dndMappings: nextDndMappings,
+        customDndSources: nextCustomDnd,
+        summaryText,
+      };
+    },
+    [
+      paths,
+      customPaths,
+      customDndSources,
+      dndMappings,
+      callDetailsFilters,
+      lastScannedFiles,
+      applyFolderEntriesAgainstPaths,
+      showMappingNotice,
+    ]
+  );
+
   const flushQueuePatches = useCallback(() => {
     queueFlushRafRef.current = null;
     const pending = pendingQueuePatchesRef.current;
@@ -1267,7 +1369,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen w-full bg-slate-50 text-slate-900">
       <TopControlBar
         activePage={activePage}
         onChangePage={handleChangePage}
@@ -1275,15 +1377,52 @@ export default function App() {
           setDrawerSection('paths');
           setIsDrawerOpen(true);
         }}
+        onOpenDndMapping={() => {
+          setDrawerSection('dnd');
+          setIsDrawerOpen(true);
+        }}
+        onExportMappings={() => handleExportMappingsXlsx()}
+        onImportMappings={async (file) => {
+          try {
+            await handleImportMappingsXlsx(file);
+          } catch (err) {
+            setApiError(
+              err instanceof Error ? err.message : 'Failed to import XLSX mapping file'
+            );
+          }
+        }}
       />
 
-      <main className="mx-auto max-w-[1440px] px-6 py-6 space-y-5">
+      <main className="w-full px-4 sm:px-6 py-5 space-y-5">
         {apiError && (
           <div
             role="alert"
-            className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+            className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
           >
-            {apiError}
+            <span>{apiError}</span>
+            <button
+              type="button"
+              onClick={() => setApiError(null)}
+              className="text-red-600 hover:text-red-900 font-semibold"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {mappingNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800"
+          >
+            <span>{mappingNotice}</span>
+            <button
+              type="button"
+              onClick={() => setMappingNotice(null)}
+              className="text-emerald-700 hover:text-emerald-950 font-semibold"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -1472,6 +1611,8 @@ export default function App() {
         onResetAllDndMappings={handleResetAllDndMappings}
         onAddCustomDndSource={handleAddCustomDndSource}
         onRemoveCustomDndSource={handleRemoveCustomDndSource}
+        onExportMappings={handleExportMappingsXlsx}
+        onImportMappings={handleImportMappingsXlsx}
       />
     </div>
   );

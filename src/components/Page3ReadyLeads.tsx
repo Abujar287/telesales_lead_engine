@@ -9,6 +9,7 @@ import {
 import {
   getAvailableDndOptionGroups,
   getExternalAqnClmSummaries,
+  getInternalAqnClmSummaries,
   getPlus80ClmSummaries,
   getReadyLeadSummaries,
   getRetentionClmSummaries,
@@ -91,6 +92,11 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   const zeroServedClmItems = useMemo(() => {
     void dataVersion;
     return getZeroServedClmSummaries(dndMappings, filters, customDndSources, customPaths);
+  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+
+  const internalAqnClmItems = useMemo(() => {
+    void dataVersion;
+    return getInternalAqnClmSummaries(dndMappings, filters, customDndSources, customPaths);
   }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
 
   const externalAqnClmItems = useMemo(() => {
@@ -394,7 +400,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                         <button
                           type="button"
                           onClick={() => setActiveClmModalLeadId('retention_lead')}
-                          title="View 12 clm_mapping segments"
+                          title="View 12 lead_mapping segments"
                           className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <span>{item.id}</span>
@@ -406,7 +412,19 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                         <button
                           type="button"
                           onClick={() => setActiveClmModalLeadId('zero_served_lead')}
-                          title="View 2 clm_mapping segments"
+                          title="View 2 lead_mapping segments"
+                          className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                        >
+                          <span>{item.id}</span>
+                          <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
+                            2 CLM
+                          </span>
+                        </button>
+                      ) : item.id === 'internal_aqn_lead' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveClmModalLeadId('internal_aqn_lead')}
+                          title="View 2 Reg_Year lead_mapping segments"
                           className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <span>{item.id}</span>
@@ -418,7 +436,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                         <button
                           type="button"
                           onClick={() => setActiveClmModalLeadId('external_aqn_lead')}
-                          title="View 7 City clm_mapping segments"
+                          title="View 7 City lead_mapping segments"
                           className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <span>{item.id}</span>
@@ -430,7 +448,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                         <button
                           type="button"
                           onClick={() => setActiveClmModalLeadId('plus_80_sec_lead')}
-                          title="View 3 Customer_Status_Details clm_mapping segments"
+                          title="View 3 Customer_Status_Details lead_mapping segments"
                           className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <span>{item.id}</span>
@@ -454,7 +472,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                     </td>
 
                     {/* 3. DND */}
-                    <td className="py-2.5 px-3 align-middle max-w-[360px]">
+                    <td className="py-2.5 px-3 align-middle">
                       <div className="flex items-center justify-between gap-2">
                         {item.mappedDndIds.length === 0 ? (
                           <span className="font-mono text-[11px] text-slate-400">None</span>
@@ -463,7 +481,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                             className="flex flex-wrap items-center gap-1"
                             title={item.mappedDndIds.map((id) => getDndDisplayMeta(id).displayKey).join(', ')}
                           >
-                            {item.mappedDndIds.slice(0, 3).map((id) => (
+                            {item.mappedDndIds.slice(0, 6).map((id) => (
                               <span
                                 key={id}
                                 className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700"
@@ -471,9 +489,9 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                                 {getDndDisplayMeta(id).displayKey}
                               </span>
                             ))}
-                            {item.mappedDndIds.length > 3 && (
+                            {item.mappedDndIds.length > 6 && (
                               <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-700 tabular-nums">
-                                +{item.mappedDndIds.length - 3} more
+                                +{item.mappedDndIds.length - 6} more
                               </span>
                             )}
                           </div>
@@ -694,6 +712,8 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
         items={
           activeClmModalLeadId === 'zero_served_lead'
             ? zeroServedClmItems
+            : activeClmModalLeadId === 'internal_aqn_lead'
+            ? internalAqnClmItems
             : activeClmModalLeadId === 'external_aqn_lead'
             ? externalAqnClmItems
             : activeClmModalLeadId === 'plus_80_sec_lead'

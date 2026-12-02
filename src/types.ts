@@ -3,7 +3,8 @@ export type SegmentId =
   | 'acquisition_raw'
   | 'system_excludes'
   | 'previous_month'
-  | 'acquisition_excludes';
+  | 'acquisition_excludes'
+  | 'call_mapping_raw';
 
 export type FileTypeTag = 'XLSX' | 'CSV' | 'GOOGLE SHEET - AUTO';
 
@@ -22,7 +23,7 @@ export type PathKey =
   | 'manual_exclude_xlsx'
   | 'manual_exclude'
   | 'previous_month'
-  | 'call_mapping_data'
+  | 'Shift_Wise_Customer_Status_raw'
   | 'ordered_customer'
   | 'out_of_area';
 
@@ -155,23 +156,23 @@ export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads' | 'clm_wise' | 'fin
 
 export type ClmMappingId =
   | 'appliance_17_to_21'
-  | 'appliance_22_to_26'
+  | 'appliance_22_to_27'
   | 'ac_17_to_21'
-  | 'ac_22_to_26'
+  | 'ac_22_to_27'
   | 'cleaning_17_to_21'
-  | 'cleaning_22_to_26'
+  | 'cleaning_22_to_27'
   | 'beauty_17_to_21'
-  | 'beauty_22_to_26'
+  | 'beauty_22_to_27'
   | 'shifting_renovation_vehicle_healthcare_17_to_21'
-  | 'shifting_renovation_vehicle_healthcare_22_to_26'
+  | 'shifting_renovation_vehicle_healthcare_22_to_27'
   | 'other_sbu_lead_17_to_21'
-  | 'other_sbu_lead_22_to_26'
+  | 'other_sbu_lead_22_to_27'
   | 'zero_served_lead_17_to_21'
-  | 'zero_served_lead_22_to_26'
+  | 'zero_served_lead_22_to_27'
   | 'reg_this_month'
   | 'info_call_lead'
-  | 'internal_aqn_lead'
-  | 'external_aqn_lead'
+  | 'internal_aqn_lead_17_to_21'
+  | 'internal_aqn_lead_22_to_27'
   | 'external_lead_DHK Daraz'
   | 'external_lead_CTG'
   | 'external_lead_DHK'
@@ -180,7 +181,6 @@ export type ClmMappingId =
   | 'external_lead_DHK H&C Female'
   | 'external_lead_DHK gp star'
   | 'ib_call_lead'
-  | 'plus_80_sec_lead'
   | 'plus_80_sec_new_reg_lead'
   | 'plus_80_sec_internal_lead'
   | 'plus_80_sec_external_lead';
@@ -200,6 +200,7 @@ export type ReadyLeadListId =
 export interface ClmMappingDefinition {
   id: ClmMappingId;
   listName: ReadyLeadListId;
+  mainLeadMapping: string;
   sourceLabel: string;
   ruleNote: string;
 }
@@ -209,6 +210,7 @@ export type RetentionClmDefinition = ClmMappingDefinition;
 export interface ClmMappingSummary {
   id: ClmMappingId;
   listName: ReadyLeadListId;
+  mainLeadMapping: string;
   sourceLabel: string;
   ruleNote: string;
   rowCount: number;

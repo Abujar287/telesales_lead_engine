@@ -13,7 +13,7 @@
   "manual_exclude_xlsx": "H:/My Drive/Python/Telesales_Lead/Manual Exclude list.xlsx",
   "manual_exclude": "https://docs.google.com/spreadsheets/d/1CHppcj1IU6oI2H35_P74GmJMag70e85lx3mYatAXpUE/export?format=csv",
   "previous_month": "H:/My Drive/Python/Telesales_Lead/Extra_File/Call_Details_For_TS_Cohort.xlsx",
-  "call_mapping_data": "H:/My Drive/Python/Telesales_Lead/Extra_File/call_mapping_data.xlsx",
+  "Shift_Wise_Customer_Status_raw": "H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\Shift_Wise_Customer_Status_raw.csv",
   "ordered_customer": "H:/My Drive/Python/Telesales_Lead/Partner Ordered Customer list.xlsx",
   "out_of_area": "H:/My Drive/Python/Telesales_Lead/Extra_File/Out Of Area & S Manager Customer.xlsx"
 }

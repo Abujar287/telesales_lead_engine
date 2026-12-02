@@ -85,7 +85,7 @@ export function MsisdnViewModal({ listId, title, onClose }: MsisdnViewModalProps
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+      <div className="relative z-10 flex max-h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="min-w-0">
             <h2 id="msisdn-modal-title" className="text-sm font-bold text-slate-900 truncate">

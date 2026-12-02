@@ -371,17 +371,17 @@ export function detectDateColumnFromTuples(
 
 export const RETENTION_CLM_LIST_IDS = [
   'appliance_17_to_21',
-  'appliance_22_to_26',
+  'appliance_22_to_27',
   'ac_17_to_21',
-  'ac_22_to_26',
+  'ac_22_to_27',
   'cleaning_17_to_21',
-  'cleaning_22_to_26',
+  'cleaning_22_to_27',
   'beauty_17_to_21',
-  'beauty_22_to_26',
+  'beauty_22_to_27',
   'shifting_renovation_vehicle_healthcare_17_to_21',
-  'shifting_renovation_vehicle_healthcare_22_to_26',
+  'shifting_renovation_vehicle_healthcare_22_to_27',
   'other_sbu_lead_17_to_21',
-  'other_sbu_lead_22_to_26',
+  'other_sbu_lead_22_to_27',
 ] as const;
 
 export function parseLastServedYear(rawVal: string): number | null {
@@ -400,11 +400,11 @@ export function parseLastServedYear(rawVal: string): number | null {
 }
 
 /**
- * Returns 1..12 matching RETENTION_CLM_LIST_IDS[idx - 1], or 255 if Last_Served_Year is outside 2017..2026.
+ * Returns 1..12 matching RETENTION_CLM_LIST_IDS[idx - 1], or 255 if Last_Served_Year is outside 2017..2027.
  */
 export function getRetentionClmBucketIndex(mainSbuRaw: string, lastServedYearRaw: string): number {
   const year = parseLastServedYear(lastServedYearRaw);
-  if (year === null || year < 2017 || year > 2026) return 255;
+  if (year === null || year < 2017 || year > 2027) return 255;
 
   const yearOffset = year >= 2022 ? 1 : 0;
   const sbu = (mainSbuRaw || '').trim().toLowerCase().replace(/\s+/g, ' ');

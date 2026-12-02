@@ -80,7 +80,7 @@ export function LeadDatasetPreviewModal({ target, onClose }: LeadDatasetPreviewM
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+      <div className="relative z-10 flex max-h-[88vh] w-full max-w-[96vw] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="min-w-0">
             <h2

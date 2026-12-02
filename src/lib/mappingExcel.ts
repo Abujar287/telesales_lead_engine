@@ -1,0 +1,439 @@
+import * as XLSX from 'xlsx';
+import {
+  canonicalizeDndId,
+  DEFAULT_PATHS,
+  DND_SOURCE_DEFINITIONS,
+  inferFileTypeFromPath,
+  PATH_DEFINITIONS,
+  READY_LEAD_DEFINITIONS,
+} from './defaultPaths';
+import type {
+  CallDetailsFilterConfig,
+  CustomDndSource,
+  CustomPathDefinition,
+  LeadDndMappingMap,
+  MsisdnListId,
+  PathKey,
+  PathMap,
+  ReadyLeadListId,
+  SegmentId,
+} from '../types';
+
+export interface ExportMappingPayload {
+  paths: PathMap;
+  customPaths: CustomPathDefinition[];
+  dndMappings: Partial<LeadDndMappingMap>;
+  customDndSources: CustomDndSource[];
+  callDetailsFilters?: CallDetailsFilterConfig;
+}
+
+export interface ImportedMappingResult {
+  paths?: PathMap;
+  customPaths?: CustomPathDefinition[];
+  dndMappings?: Partial<LeadDndMappingMap>;
+  customDndSources?: CustomDndSource[];
+  callDetailsFilters?: CallDetailsFilterConfig;
+  summary: {
+    builtInPathsCount: number;
+    customPathsCount: number;
+    dndLeadsCount: number;
+    customDndCount: number;
+    hasCallFilters: boolean;
+  };
+}
+
+const VALID_SEGMENTS = new Set<SegmentId>([
+  'retention_raw',
+  'acquisition_raw',
+  'system_excludes',
+  'previous_month',
+  'acquisition_excludes',
+  'call_mapping_raw',
+]);
+
+const BUILT_IN_KEY_MAP = new Map<string, PathKey>(
+  PATH_DEFINITIONS.map((d) => [d.key.toLowerCase(), d.key])
+);
+
+const READY_LEAD_KEY_MAP = new Map<string, ReadyLeadListId>(
+  READY_LEAD_DEFINITIONS.map((d) => [d.id.toLowerCase(), d.id])
+);
+
+function stripWrappingQuotes(raw: string): string {
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+function formatDndIdsForExport(ids: MsisdnListId[] | undefined): string {
+  if (!ids || ids.length === 0) return '';
+  return ids
+    .map((id) => {
+      const canonical = canonicalizeDndId(id);
+      const def = DND_SOURCE_DEFINITIONS.find(
+        (d) => d.id.toLowerCase() === canonical.toLowerCase()
+      );
+      return def ? def.displayKey : canonical;
+    })
+    .join(', ');
+}
+
+function getTodayIsoLocal(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function exportAllMappingsToXlsx(payload: ExportMappingPayload): void {
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Source_Paths (Built-in + Custom)
+  const sourcePathRows: Array<Record<string, string>> = [
+    ...PATH_DEFINITIONS.map((def) => ({
+      type: 'builtin',
+      segment: def.segment,
+      key: def.key,
+      label: def.label,
+      fileType: def.fileType,
+      path: payload.paths[def.key] ?? def.defaultPath,
+      customSourceLabel: '',
+    })),
+    ...payload.customPaths.map((cp) => ({
+      type: 'custom',
+      segment: cp.segment,
+      key: cp.key,
+      label: cp.label || cp.key,
+      fileType: cp.fileType,
+      path: cp.path,
+      customSourceLabel: cp.customSourceLabel ?? '',
+    })),
+  ];
+
+  const wsPaths = XLSX.utils.json_to_sheet(sourcePathRows, {
+    header: ['type', 'segment', 'key', 'label', 'fileType', 'path', 'customSourceLabel'],
+  });
+  wsPaths['!cols'] = [
+    { wch: 10 },
+    { wch: 22 },
+    { wch: 26 },
+    { wch: 30 },
+    { wch: 22 },
+    { wch: 68 },
+    { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsPaths, 'Source_Paths');
+
+  // Sheet 2: DND_Mapping
+  const dndRows = READY_LEAD_DEFINITIONS.map((leadDef) => {
+    const mapped = payload.dndMappings[leadDef.id] ?? [];
+    return {
+      lead_segment: leadDef.id,
+      dnd_lists: formatDndIdsForExport(mapped),
+      dnd_count: mapped.length,
+    };
+  });
+  const wsDnd = XLSX.utils.json_to_sheet(dndRows, {
+    header: ['lead_segment', 'dnd_lists', 'dnd_count'],
+  });
+  wsDnd['!cols'] = [{ wch: 28 }, { wch: 90 }, { wch: 12 }];
+  XLSX.utils.book_append_sheet(wb, wsDnd, 'DND_Mapping');
+
+  // Sheet 3: Custom_DND_Sources
+  const customDndRows = payload.customDndSources.map((src) => ({
+    id: src.id,
+    label: src.label,
+    fileType: src.fileType,
+    path: src.path,
+  }));
+  const wsCustomDnd = XLSX.utils.json_to_sheet(customDndRows, {
+    header: ['id', 'label', 'fileType', 'path'],
+  });
+  wsCustomDnd['!cols'] = [{ wch: 26 }, { wch: 30 }, { wch: 12 }, { wch: 64 }];
+  XLSX.utils.book_append_sheet(wb, wsCustomDnd, 'Custom_DND_Sources');
+
+  // Sheet 4: Call_Filters
+  if (payload.callDetailsFilters) {
+    const f = payload.callDetailsFilters;
+    const filterRows = [
+      {
+        group: 'acquisition',
+        key: 'acquisition_dial',
+        days: f.acquisition.acquisition_dial.days,
+        startDate: f.acquisition.acquisition_dial.startDate,
+        endDate: f.acquisition.acquisition_dial.endDate,
+      },
+      {
+        group: 'acquisition',
+        key: 'acquisition_ans',
+        days: f.acquisition.acquisition_ans.days,
+        startDate: f.acquisition.acquisition_ans.startDate,
+        endDate: f.acquisition.acquisition_ans.endDate,
+      },
+      {
+        group: 'retention',
+        key: 'dial',
+        days: f.retention.dial.days,
+        startDate: f.retention.dial.startDate,
+        endDate: f.retention.dial.endDate,
+      },
+      {
+        group: 'retention',
+        key: 'answer',
+        days: f.retention.answer.days,
+        startDate: f.retention.answer.startDate,
+        endDate: f.retention.answer.endDate,
+      },
+    ];
+    const wsFilters = XLSX.utils.json_to_sheet(filterRows, {
+      header: ['group', 'key', 'days', 'startDate', 'endDate'],
+    });
+    wsFilters['!cols'] = [{ wch: 14 }, { wch: 20 }, { wch: 10 }, { wch: 14 }, { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, wsFilters, 'Call_Filters');
+  }
+
+  XLSX.writeFile(wb, `telesales_mappings_${getTodayIsoLocal()}.xlsx`);
+}
+
+function findSheetByNames(
+  wb: XLSX.WorkBook,
+  candidates: string[]
+): XLSX.WorkSheet | undefined {
+  const lowerMap = new Map<string, string>();
+  for (const name of wb.SheetNames) {
+    lowerMap.set(name.trim().toLowerCase().replace(/[\s-]+/g, '_'), name);
+  }
+  for (const c of candidates) {
+    const hit = lowerMap.get(c.toLowerCase());
+    if (hit) return wb.Sheets[hit];
+  }
+  return undefined;
+}
+
+function readRowField(row: Record<string, unknown>, keys: string[]): string {
+  const rowKeys = Object.keys(row);
+  for (const target of keys) {
+    const targetNorm = target.toLowerCase().replace(/[\s_-]+/g, '');
+    const matchedKey = rowKeys.find(
+      (k) => k.trim().toLowerCase().replace(/[\s_-]+/g, '') === targetNorm
+    );
+    if (matchedKey !== undefined) {
+      const val = row[matchedKey];
+      return val == null ? '' : String(val).trim();
+    }
+  }
+  return '';
+}
+
+export async function parseMappingsFromXlsxFile(
+  file: File,
+  currentPaths: PathMap,
+  currentCallFilters?: CallDetailsFilterConfig
+): Promise<ImportedMappingResult> {
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+
+  const pathsSheet = findSheetByNames(wb, ['source_paths', 'paths', 'path_settings']);
+  const dndSheet = findSheetByNames(wb, ['dnd_mapping', 'dnd_mappings', 'dnd']);
+  const customDndSheet = findSheetByNames(wb, ['custom_dnd_sources', 'custom_dnd']);
+  const filtersSheet = findSheetByNames(wb, ['call_filters', 'call_details_filters']);
+
+  if (!pathsSheet && !dndSheet && !customDndSheet && !filtersSheet) {
+    throw new Error(
+      'Invalid mapping file. Expected sheets named "Source_Paths" and/or "DND_Mapping".'
+    );
+  }
+
+  let nextPaths: PathMap | undefined;
+  let nextCustomPaths: CustomPathDefinition[] | undefined;
+  let builtInPathsCount = 0;
+  let customPathsCount = 0;
+
+  if (pathsSheet) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(pathsSheet, {
+      defval: '',
+      raw: false,
+    });
+    const mergedPaths: PathMap = { ...DEFAULT_PATHS, ...currentPaths };
+    const parsedCustom: CustomPathDefinition[] = [];
+    const seenCustomKeys = new Set<string>();
+
+    for (const row of rows) {
+      const rawKey = readRowField(row, ['key', 'file_name', 'name']);
+      const rawPath = stripWrappingQuotes(readRowField(row, ['path', 'url', 'file_path']));
+      const rawType = readRowField(row, ['type']).toLowerCase();
+      const rawSegment = readRowField(row, ['segment', 'source']) as SegmentId;
+      const rawLabel = readRowField(row, ['label']);
+      const rawFileType = readRowField(row, ['fileType', 'file_type']);
+      const rawCustomGroup = readRowField(row, ['customSourceLabel', 'custom_source_label']);
+
+      if (!rawKey) continue;
+
+      const builtInKey = BUILT_IN_KEY_MAP.get(rawKey.toLowerCase());
+      if (builtInKey && rawType !== 'custom') {
+        mergedPaths[builtInKey] = rawPath;
+        builtInPathsCount++;
+        continue;
+      }
+
+      if (!rawPath) continue;
+      const cleanKey = rawKey.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_.-]/g, '');
+      const keyLower = cleanKey.toLowerCase();
+      if (!cleanKey || BUILT_IN_KEY_MAP.has(keyLower) || seenCustomKeys.has(keyLower)) {
+        continue;
+      }
+      seenCustomKeys.add(keyLower);
+
+      const segment: SegmentId = VALID_SEGMENTS.has(rawSegment) ? rawSegment : 'system_excludes';
+
+      const inferredType =
+        rawFileType === 'CSV' || rawFileType === 'XLSX' || rawFileType === 'GOOGLE SHEET - AUTO'
+          ? rawFileType
+          : inferFileTypeFromPath(rawPath);
+
+      parsedCustom.push({
+        key: cleanKey,
+        segment,
+        fileType: inferredType,
+        label: rawLabel || cleanKey,
+        path: rawPath,
+        ...(rawCustomGroup ? { customSourceLabel: rawCustomGroup } : {}),
+      });
+      customPathsCount++;
+    }
+
+    nextPaths = mergedPaths;
+    nextCustomPaths = parsedCustom;
+  }
+
+  let nextDndMappings: Partial<LeadDndMappingMap> | undefined;
+  let dndLeadsCount = 0;
+
+  if (dndSheet) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(dndSheet, {
+      defval: '',
+      raw: false,
+    });
+    const parsedMap: Partial<LeadDndMappingMap> = {};
+    for (const row of rows) {
+      const rawLead = readRowField(row, ['lead_segment', 'lead_id', 'list_name', 'lead']);
+      if (!rawLead) continue;
+      const normalizedLead =
+        rawLead.toLowerCase() === 'appliance_17_to_21'
+          ? 'retention_lead'
+          : READY_LEAD_KEY_MAP.get(rawLead.toLowerCase());
+      if (!normalizedLead) continue;
+
+      const rawLists = readRowField(row, ['dnd_lists', 'dnd', 'mapped_dnd']);
+      const tokens = rawLists
+        .split(/[,;\r\n]+/)
+        .map((t) => canonicalizeDndId(t))
+        .filter(Boolean);
+
+      const deduped: MsisdnListId[] = [];
+      const seen = new Set<string>();
+      for (const tok of tokens) {
+        const lower = tok.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        deduped.push(tok);
+      }
+
+      parsedMap[normalizedLead] = deduped;
+      dndLeadsCount++;
+    }
+    if (dndLeadsCount > 0) {
+      nextDndMappings = parsedMap;
+    }
+  }
+
+  let nextCustomDndSources: CustomDndSource[] | undefined;
+  let customDndCount = 0;
+
+  if (customDndSheet) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(customDndSheet, {
+      defval: '',
+      raw: false,
+    });
+    const parsedSources: CustomDndSource[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const id = readRowField(row, ['id', 'key']);
+      const label = readRowField(row, ['label']) || id;
+      const sourcePath = stripWrappingQuotes(readRowField(row, ['path', 'url']));
+      const rawType = readRowField(row, ['fileType', 'file_type']).toUpperCase();
+      const fileType: CustomDndSource['fileType'] =
+        rawType === 'CSV' || rawType === 'URL'
+          ? rawType
+          : /^https?:\/\//i.test(sourcePath)
+          ? 'URL'
+          : sourcePath.toLowerCase().endsWith('.csv')
+          ? 'CSV'
+          : 'XLSX';
+      if (!id || !sourcePath || seen.has(id.toLowerCase())) continue;
+      seen.add(id.toLowerCase());
+      parsedSources.push({ id, label, fileType, path: sourcePath });
+      customDndCount++;
+    }
+    nextCustomDndSources = parsedSources;
+  }
+
+  let nextCallFilters: CallDetailsFilterConfig | undefined;
+  let hasCallFilters = false;
+
+  if (filtersSheet && currentCallFilters) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(filtersSheet, {
+      defval: '',
+      raw: false,
+    });
+    const cloned: CallDetailsFilterConfig = {
+      acquisition: {
+        acquisition_dial: { ...currentCallFilters.acquisition.acquisition_dial },
+        acquisition_ans: { ...currentCallFilters.acquisition.acquisition_ans },
+      },
+      retention: {
+        dial: { ...currentCallFilters.retention.dial },
+        answer: { ...currentCallFilters.retention.answer },
+      },
+    };
+    for (const row of rows) {
+      const group = readRowField(row, ['group']).toLowerCase();
+      const key = readRowField(row, ['key']).toLowerCase();
+      const daysNum = Number(readRowField(row, ['days']));
+      const startDate = readRowField(row, ['startDate', 'start_date']);
+      const endDate = readRowField(row, ['endDate', 'end_date']);
+      if (!Number.isFinite(daysNum) || !startDate || !endDate) continue;
+      const rule = { days: Math.max(0, Math.floor(daysNum)), startDate, endDate };
+      if (group === 'acquisition' && key === 'acquisition_dial') {
+        cloned.acquisition.acquisition_dial = rule;
+        hasCallFilters = true;
+      } else if (group === 'acquisition' && key === 'acquisition_ans') {
+        cloned.acquisition.acquisition_ans = rule;
+        hasCallFilters = true;
+      } else if (group === 'retention' && key === 'dial') {
+        cloned.retention.dial = rule;
+        hasCallFilters = true;
+      } else if (group === 'retention' && key === 'answer') {
+        cloned.retention.answer = rule;
+        hasCallFilters = true;
+      }
+    }
+    if (hasCallFilters) {
+      nextCallFilters = cloned;
+    }
+  }
+
+  return {
+    paths: nextPaths,
+    customPaths: nextCustomPaths,
+    dndMappings: nextDndMappings,
+    customDndSources: nextCustomDndSources,
+    callDetailsFilters: nextCallFilters,
+    summary: {
+      builtInPathsCount,
+      customPathsCount,
+      dndLeadsCount,
+      customDndCount,
+      hasCallFilters,
+    },
+  };
+}

@@ -169,7 +169,10 @@ function buildHeaderMapping(
   for (let c = 0; c < rawHeader.length; c++) {
     const colName = normalizeCellValue(rawHeader[c]);
     if (!colName) continue;
-    if (options.forcePlus45 && colName.toLowerCase() === 'clm_mapping') {
+    if (
+      options.forcePlus45 &&
+      (colName.toLowerCase() === 'clm_mapping' || colName.toLowerCase() === 'lead_mapping')
+    ) {
       continue;
     }
     if (options.fixedColumns?.some((f) => f.name === colName)) {
@@ -186,7 +189,7 @@ function buildHeaderMapping(
   let statusColIdx = -1;
   if (options.forcePlus45) {
     forcePlus45Idx = columns.length;
-    columns.push('CLM_Mapping');
+    columns.push('lead_mapping');
     statusColIdx = columns.findIndex((c) => {
       const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
       return n === 'customerstatusdetails' || n === 'customerstatus';
@@ -216,7 +219,7 @@ function getExtraOnlyColumns(options: {
   fixedColumns?: Array<{ name: string; value: string }>;
 }): string[] {
   return [
-    ...(options.forcePlus45 ? ['CLM_Mapping'] : []),
+    ...(options.forcePlus45 ? ['lead_mapping'] : []),
     ...(options.fixedColumns?.map((f) => f.name) ?? []),
   ];
 }
@@ -712,10 +715,16 @@ function buildPrecomputedOutputsFromTuples(
     const yearColIdx = columns.findIndex(
       (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
     );
-    let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
+    if (clmColIdx < 0) {
+      clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      if (clmColIdx >= 0) {
+        columns[clmColIdx] = 'lead_mapping';
+      }
+    }
     if (clmColIdx < 0) {
       clmColIdx = columns.length;
-      columns.push('clm_mapping');
+      columns.push('lead_mapping');
     }
 
     const mask = new Uint8Array(rowTuples.length);
@@ -730,9 +739,9 @@ function buildPrecomputedOutputsFromTuples(
         if (yr !== null && yr >= 2017 && yr <= 2021) {
           bucketCodes[i] = 101;
           tuple[clmColIdx] = 'zero_served_lead_17_to_21';
-        } else if (yr !== null && yr >= 2022 && yr <= 2026) {
+        } else if (yr !== null && yr >= 2022 && yr <= 2027) {
           bucketCodes[i] = 102;
-          tuple[clmColIdx] = 'zero_served_lead_22_to_26';
+          tuple[clmColIdx] = 'zero_served_lead_22_to_27';
         } else {
           bucketCodes[i] = 0;
           tuple[clmColIdx] = '';
@@ -1065,7 +1074,7 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
           encoding: 'UTF-8',
           startPct: 16,
           endPct: 92,
-          stageLabel: req.forcePlus45 ? 'Mapping CLM_Mapping' : 'Streaming CSV rows',
+          stageLabel: req.forcePlus45 ? 'Mapping lead_mapping' : 'Streaming CSV rows',
           forcePlus45: req.forcePlus45,
         }
       );

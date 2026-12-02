@@ -58,7 +58,7 @@ export function RetentionClmModal({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+      <div className="relative z-10 flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -69,14 +69,14 @@ export function RetentionClmModal({
                 {leadId}
               </h2>
               <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
-                {items.length} clm_mapping
+                {items.length} lead_mapping
               </span>
             </div>
             <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
               {sourceName} · After Exclude: {totalAfterExclude.toLocaleString()} · Mapped CLM:{' '}
               {clmTotal.toLocaleString()}
               {outsideYearCount > 0
-                ? ` · Outside 2017–2026: ${outsideYearCount.toLocaleString()}`
+                ? ` · Outside 2017–2027: ${outsideYearCount.toLocaleString()}`
                 : ''}
             </p>
           </div>
@@ -95,7 +95,10 @@ export function RetentionClmModal({
           <table className="w-full border-collapse text-left text-xs">
             <thead className="sticky top-0 border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
               <tr>
-                <th className="py-2.5 pl-5 pr-3 font-semibold whitespace-nowrap">clm_mapping</th>
+                <th className="py-2.5 pl-5 pr-3 font-semibold whitespace-nowrap">
+                  main_lead_mapping
+                </th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap">sub_lead_mapping</th>
                 <th className="py-2.5 px-3 font-semibold whitespace-nowrap">File Source</th>
                 <th className="py-2.5 px-3 font-semibold">Rule</th>
                 <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Lead Count</th>
@@ -112,7 +115,12 @@ export function RetentionClmModal({
                 return (
                   <tr key={item.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 pl-5 pr-3 align-middle whitespace-nowrap">
-                      <code className="font-mono text-xs font-semibold text-slate-900">
+                      <code className="font-mono text-xs font-semibold text-slate-800">
+                        {item.mainLeadMapping}
+                      </code>
+                    </td>
+                    <td className="py-2.5 px-3 align-middle whitespace-nowrap">
+                      <code className="font-mono text-xs font-semibold text-blue-700">
                         {item.id}
                       </code>
                     </td>
