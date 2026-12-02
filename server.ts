@@ -1053,6 +1053,7 @@ const LEAD_SOURCE_SPECS: Array<{
   sourceLabel: string;
 }> = [
   { id: 'main_cohort', sourceKey: 'main_cohort', sourceLabel: 'Main Cohort.xlsx' },
+  { id: 'second_main_sbu', sourceKey: 'second_main_sbu', sourceLabel: '2nd_Master_SBU.xlsx' },
   { id: 'new_reg', sourceKey: 'new_reg', sourceLabel: 'new_reg.xlsx' },
   { id: 'internal_cold', sourceKey: 'internal_cold_raw', sourceLabel: 'Internal Cold Call Raw.xlsx' },
   { id: 'external_cold', sourceKey: 'external_cold_main_raw', sourceLabel: 'All City Cold.csv' },
@@ -1217,7 +1218,7 @@ function buildLoadDataPayload(
     }
   }
 
-  const retentionRawCount = files.main_cohort.rowCount;
+  const retentionRawCount = files.main_cohort.rowCount + files.second_main_sbu.rowCount;
   const acquisitionRawTotal =
     files.new_reg.rowCount +
     files.internal_cold_raw.rowCount +

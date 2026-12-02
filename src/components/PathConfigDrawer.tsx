@@ -113,7 +113,10 @@ const SOURCE_PATH_GROUPS: Array<{
   {
     id: 'retention_raw',
     sourceLabel: 'Retention Lead Raw File',
-    rows: [{ key: 'main_cohort', displayName: 'main_cohort' }],
+    rows: [
+      { key: 'main_cohort', displayName: 'main_cohort' },
+      { key: 'second_main_sbu', displayName: 'second_main_sbu' },
+    ],
   },
   {
     id: 'acquisition_raw',
@@ -165,6 +168,7 @@ const SOURCE_PATH_GROUPS: Array<{
 
 const READY_MSISDN_KEY_LIST = [
   'main_cohort',
+  'second_main_sbu',
   'new_reg',
   'internal_cold',
   'external_cold',

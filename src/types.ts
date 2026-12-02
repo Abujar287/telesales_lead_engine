@@ -10,6 +10,7 @@ export type FileTypeTag = 'XLSX' | 'CSV' | 'GOOGLE SHEET - AUTO';
 
 export type PathKey =
   | 'main_cohort'
+  | 'second_main_sbu'
   | 'new_reg'
   | 'internal_cold_raw'
   | 'external_cold_main_raw'
@@ -298,6 +299,7 @@ export type DndListId =
 
 export type ReadyMsisdnListId =
   | 'main_cohort'
+  | 'second_main_sbu'
   | 'new_reg'
   | 'internal_cold'
   | 'external_cold'

@@ -1795,6 +1795,7 @@ export function getAvailableDndOptionGroups(
     ],
     readyMsisdnLists: [
       'main_cohort',
+      'second_main_sbu',
       'new_reg',
       'internal_cold',
       'external_cold',
@@ -1832,6 +1833,7 @@ function resolveDndCacheKey(id: MsisdnListId): MsisdnListId {
   if (lower === 'retention_ans') return 'retention_ans';
   if (lower === 'never_ans_list') return 'never_ans_list';
   if (lower === 'main_cohort') return 'main_cohort';
+  if (lower === 'second_main_sbu') return 'second_main_sbu';
   if (lower === 'new_reg') return 'new_reg';
   if (lower === 'plus_45') return 'plus_45';
   if (lower === 'ib_call') return 'ib_call';
@@ -2421,17 +2423,16 @@ export type DatasetPreviewTarget =
       columnRules: FinalLeadColumnRule[];
     };
 
-function projectColumnsForResult(
-  res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
+function matchVisibleColumnIndices(
+  columns: string[],
+  rowTuples: string[][],
   visibleColumns: readonly string[]
-): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
-  if (visibleColumns.length === 0 || res.columns.length === 0) return res;
-
+): { outColumns: string[]; srcColIndices: number[] } {
   const exactMap = new Map<string, number>();
   const lowerMap = new Map<string, number>();
   const normMap = new Map<string, number>();
-  for (let i = 0; i < res.columns.length; i++) {
-    const trimmed = res.columns[i].trim();
+  for (let i = 0; i < columns.length; i++) {
+    const trimmed = columns[i].trim();
     if (!exactMap.has(trimmed)) exactMap.set(trimmed, i);
     const lower = trimmed.toLowerCase();
     if (!lowerMap.has(lower)) lowerMap.set(lower, i);
@@ -2445,15 +2446,16 @@ function projectColumnsForResult(
   const usedSrcIdx = new Set<number>();
 
   for (const reqCol of visibleColumns) {
-    const lower = reqCol.trim().toLowerCase();
+    const trimmedReq = reqCol.trim();
+    const lower = trimmedReq.toLowerCase();
     const norm = lower.replace(/[\s_-]+/g, '');
-    let idx = exactMap.get(reqCol) ?? lowerMap.get(lower) ?? normMap.get(norm);
+    let idx = exactMap.get(trimmedReq) ?? lowerMap.get(lower) ?? normMap.get(norm);
     if (idx === undefined && norm === 'clmmapping') {
       idx = lowerMap.get('lead_mapping') ?? normMap.get('leadmapping');
     }
     if (idx === undefined && norm === 'msisdn') {
       if (phoneFallbackIdx === null) {
-        phoneFallbackIdx = detectPhoneColumnFromTuples(res.columns, res.rowTuples);
+        phoneFallbackIdx = detectPhoneColumnFromTuples(columns, rowTuples);
       }
       if (phoneFallbackIdx >= 0) idx = phoneFallbackIdx;
     }
@@ -2463,6 +2465,21 @@ function projectColumnsForResult(
       srcColIndices.push(idx);
     }
   }
+
+  return { outColumns, srcColIndices };
+}
+
+function projectColumnsForResult(
+  res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
+  visibleColumns: readonly string[]
+): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
+  if (visibleColumns.length === 0 || res.columns.length === 0) return res;
+
+  const { outColumns, srcColIndices } = matchVisibleColumnIndices(
+    res.columns,
+    res.rowTuples,
+    visibleColumns
+  );
 
   if (srcColIndices.length === 0) return res;
 
@@ -2761,6 +2778,20 @@ export interface FinalLeadCombinedResult {
   segments: FinalLeadSegmentBreakdown[];
 }
 
+function getLeadLimitColumnsForList(listName: ReadyLeadListId): string[] {
+  const ds = cachedLeadDatasets[listName];
+  if (!ds) return [];
+  if (listName === 'retention_lead' || listName === 'zero_served_lead') {
+    const { outColumns } = matchVisibleColumnIndices(
+      ds.columns,
+      ds.rowTuples,
+      RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS
+    );
+    return outColumns.length > 0 ? outColumns : ds.columns;
+  }
+  return ds.columns;
+}
+
 export function getAvailableLeadSourceColumns(): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
@@ -2776,11 +2807,15 @@ export function getAvailableLeadSourceColumns(): string[] {
   };
 
   for (const spec of READY_LEAD_SPECS) {
-    pushCols(cachedLeadDatasets[spec.id]?.columns);
+    pushCols(getLeadLimitColumnsForList(spec.id));
+    if (spec.id !== 'retention_lead' && spec.id !== 'zero_served_lead') {
+      pushCols(cachedLeadDatasets[spec.id]?.columns);
+    }
   }
   if (ordered.length === 0) {
     const fallbackKeys: PathKey[] = [
       'main_cohort',
+      'second_main_sbu',
       'new_reg',
       'internal_cold_raw',
       'external_cold_main_raw',
@@ -2809,10 +2844,10 @@ function getSourceColumnsUnionForList(listName: ReadyLeadListId | 'all'): string
 
   if (listName === 'all') {
     for (const spec of READY_LEAD_SPECS) {
-      pushCols(cachedLeadDatasets[spec.id]?.columns);
+      pushCols(getLeadLimitColumnsForList(spec.id));
     }
   } else {
-    pushCols(cachedLeadDatasets[listName]?.columns);
+    pushCols(getLeadLimitColumnsForList(listName));
   }
   return out;
 }
@@ -2929,13 +2964,17 @@ export function buildFinalLeadCombinedRows(
     const srcCount = ds.indices ? ds.indices.length : ds.rowTuples.length;
     const exactIndexMap = new Map<string, number>();
     const lowerIndexMap = new Map<string, number>();
+    const normIndexMap = new Map<string, number>();
     for (let c = 0; c < ds.columns.length; c++) {
-      const colName = ds.columns[c];
-      exactIndexMap.set(colName, c);
-      const lower = colName.trim().toLowerCase();
+      const colName = ds.columns[c].trim();
+      if (!exactIndexMap.has(colName)) exactIndexMap.set(colName, c);
+      const lower = colName.toLowerCase();
       if (!lowerIndexMap.has(lower)) lowerIndexMap.set(lower, c);
+      const norm = lower.replace(/[\s_-]+/g, '');
+      if (norm && !normIndexMap.has(norm)) normIndexMap.set(norm, c);
     }
 
+    let phoneFallbackIdx: number | null = null;
     const ruleColIndices = effectiveRules.map((rule) => {
       const src = rule.sourceColumn.trim();
       if (!src) return -1;
@@ -2944,8 +2983,23 @@ export function buildFinalLeadCombinedRows(
       if (src === FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING) return -4;
       const exact = exactIndexMap.get(src);
       if (exact !== undefined) return exact;
-      const lower = lowerIndexMap.get(src.toLowerCase());
-      return lower !== undefined ? lower : -1;
+      const lowerKey = src.toLowerCase();
+      const lower = lowerIndexMap.get(lowerKey);
+      if (lower !== undefined) return lower;
+      const normKey = lowerKey.replace(/[\s_-]+/g, '');
+      const norm = normIndexMap.get(normKey);
+      if (norm !== undefined) return norm;
+      if (normKey === 'clmmapping') {
+        const mapped = lowerIndexMap.get('lead_mapping') ?? normIndexMap.get('leadmapping');
+        if (mapped !== undefined) return mapped;
+      }
+      if (normKey === 'msisdn') {
+        if (phoneFallbackIdx === null) {
+          phoneFallbackIdx = detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
+        }
+        if (phoneFallbackIdx >= 0) return phoneFallbackIdx;
+      }
+      return -1;
     });
 
     const ruleDefaults = effectiveRules.map((rule) =>
@@ -3327,6 +3381,7 @@ const LEAD_SOURCE_SPECS: Array<{
   sourceLabel: string;
 }> = [
   { id: 'main_cohort', sourceKey: 'main_cohort', sourceLabel: 'Main Cohort.xlsx' },
+  { id: 'second_main_sbu', sourceKey: 'second_main_sbu', sourceLabel: '2nd_Master_SBU.xlsx' },
   { id: 'new_reg', sourceKey: 'new_reg', sourceLabel: 'new_reg.xlsx' },
   { id: 'internal_cold', sourceKey: 'internal_cold_raw', sourceLabel: 'Internal Cold Call Raw.xlsx' },
   { id: 'external_cold', sourceKey: 'external_cold_main_raw', sourceLabel: 'All City Cold.csv' },

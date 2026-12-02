@@ -25,7 +25,7 @@ export const SEGMENTS: SegmentDefinition[] = [
     title: 'Segment 1: Retention Lead Raw File',
     shortLabel: 'Retention',
     tabLabel: 'Retention Raw',
-    description: '1 Local File',
+    description: '2 Local Files',
   },
   {
     id: 'acquisition_raw',
@@ -70,13 +70,20 @@ export const SEGMENTS: SegmentDefinition[] = [
 ];
 
 export const PATH_DEFINITIONS: BuiltInPathFieldDefinition[] = [
-  // Segment 1: Retention Lead Raw File (1 Local File)
+  // Segment 1: Retention Lead Raw File (2 Local Files)
   {
     key: 'main_cohort',
     segment: 'retention_raw',
     fileType: 'XLSX',
     label: 'Main Cohort',
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Main Cohort.xlsx',
+  },
+  {
+    key: 'second_main_sbu',
+    segment: 'retention_raw',
+    fileType: 'XLSX',
+    label: '2nd Master SBU',
+    defaultPath: 'H:/My Drive/Python/Telesales_Lead/2nd_Master_SBU.xlsx',
   },
 
   // Segment 2: Acquisition Lead Raw File (6 Local Files)
