@@ -1916,25 +1916,6 @@ export default function App() {
                 );
               })}
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setDrawerSection('dnd');
-                setIsDrawerOpen(true);
-              }}
-              title="Open DND Mapping configuration"
-              className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-400 hover:bg-blue-50/40 whitespace-nowrap"
-            >
-              <span className="font-mono font-semibold text-slate-900">DND Mapping</span>
-              <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-700 tabular-nums">
-                {READY_LEAD_DEFINITIONS.length} leads
-              </span>
-              <span className="text-slate-300">·</span>
-              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                {totalDndRulesCount} rules
-              </span>
-            </button>
           </section>
 
           {/* Unified Concurrent Processing Table */}

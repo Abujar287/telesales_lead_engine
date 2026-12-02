@@ -251,8 +251,14 @@ function PathConfigDrawerInner({
     buildDndTextMap(dndMappings, customPaths)
   );
   const [activeTab, setActiveTab] = useState<
-    'paths' | 'dnd' | 'selected_lead' | 'column_management'
-  >(initialSection);
+    'paths' | 'dnd' | 'column_management'
+  >(
+    initialSection === 'column_management'
+      ? 'column_management'
+      : initialSection === 'dnd'
+      ? 'dnd'
+      : 'paths'
+  );
   const [newColName, setNewColName] = useState('');
   const [newColSource, setNewColSource] = useState('');
   const [newColDefault, setNewColDefault] = useState('');
@@ -293,8 +299,13 @@ function PathConfigDrawerInner({
     if (isOpen) {
       setDraftPaths(paths);
       setDraftCustomPaths(customPaths);
-      setDraftDndTexts(buildDndTextMap(dndMappings, customPaths));
-      setActiveTab(initialSection);
+      setActiveTab(
+        initialSection === 'column_management'
+          ? 'column_management'
+          : initialSection === 'dnd'
+          ? 'dnd'
+          : 'paths'
+      );
       setDndPopupLeadId(null);
       setPopupDraftIds([]);
       setShowAddDndSource(false);
@@ -340,48 +351,6 @@ function PathConfigDrawerInner({
     [dndMappings]
   );
 
-  const clmLeadRows = useMemo(() => {
-    void dataVersion;
-    if (filters) {
-      return getClmMappingSummaries(dndMappings, filters, draftCustomPaths);
-    }
-    return CLM_MAPPING_DEFINITIONS.map((def) => ({
-      id: def.id,
-      listName: def.listName,
-      mainLeadMapping: def.mainLeadMapping,
-      sourceLabel: def.sourceLabel,
-      ruleNote: def.ruleNote,
-      rowCount: 0,
-      isLoaded: false,
-    }));
-  }, [dataVersion, filters, dndMappings, draftCustomPaths]);
-
-  const configuredLeadLimitsCount = useMemo(
-    () =>
-      CLM_MAPPING_DEFINITIONS.filter(
-        (def) => Math.max(0, Math.floor(selectedLeadCounts[def.id] ?? 0)) > 0
-      ).length,
-    [selectedLeadCounts]
-  );
-
-  const clmListLimitTotals = useMemo(() => {
-    const totals = new Map<ReadyLeadListId, number>();
-    for (const r of clmLeadRows) {
-      const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[r.id] ?? 0));
-      totals.set(r.listName, (totals.get(r.listName) ?? 0) + rawLimit);
-    }
-    return totals;
-  }, [clmLeadRows, selectedLeadCounts]);
-
-  const clmListGrandTotals = useMemo(() => {
-    const totals = new Map<ReadyLeadListId, number>();
-    for (const r of clmLeadRows) {
-      const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[r.id] ?? 0));
-      const effectiveSelected = r.isLoaded ? Math.min(rawLimit, r.rowCount) : 0;
-      totals.set(r.listName, (totals.get(r.listName) ?? 0) + effectiveSelected);
-    }
-    return totals;
-  }, [clmLeadRows, selectedLeadCounts]);
 
   const availableSourceCols = useMemo(() => {
     void dataVersion;
@@ -800,28 +769,6 @@ function PathConfigDrawerInner({
                 </span>
               </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'selected_lead'}
-                onClick={() => setActiveTab('selected_lead')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  activeTab === 'selected_lead'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <span>Selected Lead</span>
-                <span
-                  className={`rounded px-1.5 py-0 font-mono text-[10px] tabular-nums ${
-                    configuredLeadLimitsCount > 0
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  {configuredLeadLimitsCount}
-                </span>
-              </button>
 
               <button
                 type="button"
@@ -1890,183 +1837,6 @@ function PathConfigDrawerInner({
                                 </span>
                               </div>
                             </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            </div>
-          ) : activeTab === 'selected_lead' ? (
-            <div className="space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-slate-600">
-                  Set <code className="font-mono font-semibold text-slate-800">lead_limit</code> per{' '}
-                  <code className="font-mono font-semibold text-slate-800">sub_lead_mapping</code>. If available rows are fewer than your limit,{' '}
-                  <code className="font-mono font-semibold text-slate-800">selected_lead</code> takes all available rows while preserving your configured limit.
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next: SelectedLeadCountMap = {};
-                      for (const r of clmLeadRows) {
-                        if (r.rowCount > 0) next[r.id] = r.rowCount;
-                      }
-                      onBulkChangeSelectedLeadCounts?.(next);
-                      flashSaved('Stored in code & config');
-                    }}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Match Loaded Counts
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onBulkChangeSelectedLeadCounts?.({});
-                      flashSaved('Cleared & saved to code');
-                    }}
-                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                  >
-                    Clear All
-                  </button>
-                </div>
-              </div>
-
-              <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-700">
-                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap">
-                          List Name
-                        </th>
-                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap">
-                          sub_lead_mapping
-                        </th>
-                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
-                          after_exclude
-                        </th>
-                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap w-40">
-                          lead_limit
-                        </th>
-                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
-                          lead_limit_total
-                        </th>
-                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
-                          selected_lead
-                        </th>
-                        <th className="py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
-                          Grand Total
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {clmLeadRows.map((row, idx) => {
-                        const prev = idx > 0 ? clmLeadRows[idx - 1] : null;
-                        const next = idx < clmLeadRows.length - 1 ? clmLeadRows[idx + 1] : null;
-                        const isListStart = !prev || prev.listName !== row.listName;
-                        const isListEnd = !next || next.listName !== row.listName;
-                        let listSpan = 0;
-                        if (isListStart) {
-                          let j = idx;
-                          while (j < clmLeadRows.length && clmLeadRows[j].listName === row.listName) {
-                            listSpan++;
-                            j++;
-                          }
-                        }
-                        const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[row.id] ?? 0));
-                        const effectiveSelected = row.isLoaded
-                          ? Math.min(rawLimit, row.rowCount)
-                          : 0;
-                        const listLimitTotal = clmListLimitTotals.get(row.listName) ?? 0;
-                        const listGrandTotal = clmListGrandTotals.get(row.listName) ?? 0;
-
-                        return (
-                          <tr
-                            key={row.id}
-                            className={`${
-                              isListEnd ? 'border-b border-slate-300' : 'border-b border-slate-100'
-                            } hover:bg-slate-50/70`}
-                          >
-                            {isListStart && (
-                              <td
-                                rowSpan={listSpan}
-                                className="border-r border-b border-slate-300 bg-slate-50/40 py-2 px-4 align-middle whitespace-nowrap"
-                              >
-                                <code className="font-mono text-xs font-semibold text-slate-900">
-                                  {row.listName}
-                                </code>
-                              </td>
-                            )}
-                            <td className="border-r border-slate-200 px-4 py-2 align-middle whitespace-nowrap">
-                              <code className="font-mono text-xs font-medium text-blue-700">
-                                {row.id}
-                              </code>
-                            </td>
-                            <td className="border-r border-slate-200 px-4 py-2 align-middle text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                              {row.rowCount.toLocaleString()}
-                            </td>
-                            <td className="border-r border-slate-200 px-3 py-1.5 align-middle whitespace-nowrap">
-                              <input
-                                type="number"
-                                min={0}
-                                step={1}
-                                value={rawLimit === 0 ? '' : rawLimit}
-                                placeholder="0"
-                                aria-label={`Lead limit for ${row.id}`}
-                                onChange={(e) => {
-                                  const raw = e.target.value;
-                                  const clean =
-                                    raw === ''
-                                      ? 0
-                                      : Number.isFinite(Number(raw))
-                                      ? Math.max(0, Math.floor(Number(raw)))
-                                      : 0;
-                                  onChangeSelectedLeadCount?.(row.id, clean);
-                                  flashSaved('Stored in code & config');
-                                }}
-                                className="w-28 rounded border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
-                              />
-                            </td>
-                            {isListStart && (
-                              <td
-                                rowSpan={listSpan}
-                                className="border-r border-b border-slate-300 bg-blue-50/35 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap"
-                              >
-                                <span
-                                  className={
-                                    listLimitTotal > 0 ? 'text-blue-700' : 'text-slate-400'
-                                  }
-                                >
-                                  {listLimitTotal.toLocaleString()}
-                                </span>
-                              </td>
-                            )}
-                            <td className="border-r border-slate-200 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap">
-                              <span
-                                className={
-                                  effectiveSelected > 0 ? 'text-emerald-700' : 'text-slate-400'
-                                }
-                              >
-                                {effectiveSelected.toLocaleString()}
-                              </span>
-                            </td>
-                            {isListStart && (
-                              <td
-                                rowSpan={listSpan}
-                                className="border-b border-slate-300 bg-slate-50/40 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap"
-                              >
-                                <span
-                                  className={
-                                    listGrandTotal > 0 ? 'text-blue-700' : 'text-slate-400'
-                                  }
-                                >
-                                  {listGrandTotal.toLocaleString()}
-                                </span>
-                              </td>
-                            )}
                           </tr>
                         );
                       })}

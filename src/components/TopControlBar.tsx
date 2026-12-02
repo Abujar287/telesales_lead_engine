@@ -70,8 +70,6 @@ export function TopControlBar({
     { id: 'loader', label: 'Import Data' },
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
     { id: 'ready_leads', label: 'After Exclude' },
-    { id: 'clm_wise', label: 'CLM Wise' },
-    { id: 'limit_set', label: 'limit_set' },
     { id: 'final_lead', label: 'Final Lead' },
   ];
 
@@ -98,17 +96,6 @@ export function TopControlBar({
               }}
             />
 
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              title="Setting"
-              aria-label="Setting"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 shrink-0"
-            >
-              <Settings className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-              <span>Setting</span>
-            </button>
-
             <div className="relative">
               <button
                 type="button"
@@ -116,9 +103,9 @@ export function TopControlBar({
                 aria-label="More path setting and mapping options"
                 aria-expanded={menuOpen}
                 aria-haspopup="menu"
-                title="Path Setting, DND Mapping & XLSX Export/Import"
+                title="Settings, limit_set & Mapping Options"
                 className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
-                  menuOpen
+                  menuOpen || activePage === 'limit_set'
                     ? 'border-blue-600 bg-blue-50 text-blue-700'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
@@ -169,23 +156,21 @@ export function TopControlBar({
                       setMenuOpen(false);
                       onChangePage('limit_set');
                     }}
-                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                    className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-xs ${
+                      activePage === 'limit_set'
+                        ? 'bg-blue-50 text-blue-700 font-semibold'
+                        : 'font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
                   >
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                    <span className="font-mono text-[11px] font-semibold text-slate-900">limit_set</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onOpenColumnManagement?.();
-                    }}
-                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
-                  >
-                    <Columns3 className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                    <span className="font-mono text-[11px]">limited_lead_column_management</span>
+                    <div className="flex items-center gap-2">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                      <span className="font-mono text-[11px] font-semibold text-slate-900">limit_set</span>
+                    </div>
+                    {activePage === 'limit_set' && (
+                      <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Active
+                      </span>
+                    )}
                   </button>
 
                   <div className="my-1 border-t border-slate-100" />
@@ -283,6 +268,12 @@ export function TopControlBar({
               </button>
             );
           })}
+          {activePage === 'limit_set' && (
+            <div className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs whitespace-nowrap">
+              <SlidersHorizontal className="h-3 w-3 text-white" aria-hidden="true" />
+              <span className="font-mono">limit_set</span>
+            </div>
+          )}
         </div>
       </nav>
     </div>

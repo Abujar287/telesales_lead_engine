@@ -318,13 +318,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   return (
     <div className="space-y-4">
       <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3">
-          <div>
-            <h2 className="text-xs font-bold text-slate-900">After Exclude</h2>
-            <p className="mt-0.5 text-[11px] text-slate-500">
-              Map DND or Lead MSISDN lists per lead via the ⋮ menu to exclude matching MSISDNs
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3">
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
             <span>{leads.length} lists</span>
             <span className="text-slate-300">·</span>
