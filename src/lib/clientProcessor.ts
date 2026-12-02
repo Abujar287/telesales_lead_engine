@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import type {
   CallDetailsFilterConfig,
   ClmMappingId,
@@ -4028,7 +4029,89 @@ export function formatTargetDateForFilename(dateIso?: string): string {
   return `${String(now.getDate()).padStart(2, '0')}-${MONTH_NAMES_FULL[now.getMonth()]}-${now.getFullYear()}`;
 }
 
-export function exportFinalLeadToXlsx(
+function isFemaleGender(val: string): boolean {
+  const g = (val || '').trim().toLowerCase();
+  return g === 'female' || g === 'f' || g === 'woman' || g.includes('female');
+}
+
+function hasSbuLeadValue(val: string): boolean {
+  const s = (val || '').trim().toLowerCase();
+  return (
+    s !== '' &&
+    s !== 'none' &&
+    s !== 'null' &&
+    s !== 'nan' &&
+    s !== '-' &&
+    s !== '0' &&
+    s !== 'undefined'
+  );
+}
+
+function classifyLeadForClmSummary(clmMapping: string, mainSbu: string): string {
+  const clm = (clmMapping || '').toLowerCase().trim();
+  const sbu = (mainSbu || '').toLowerCase().trim().replace(/\s+/g, ' ');
+
+  if (
+    clm.startsWith('ac_') ||
+    clm === 'ac' ||
+    clm.includes('ac care') ||
+    sbu.includes('ac care') ||
+    sbu === 'ac'
+  ) {
+    return 'ac_lead';
+  }
+
+  if (
+    clm.startsWith('appliance_') ||
+    clm === 'appliance' ||
+    clm.includes('appliance') ||
+    sbu.includes('appliance')
+  ) {
+    return 'appliance_lead';
+  }
+
+  if (
+    clm.startsWith('cleaning_') ||
+    clm === 'cleaning' ||
+    clm.includes('cleaning') ||
+    sbu.includes('cleaning')
+  ) {
+    return 'cleaning_lead';
+  }
+
+  if (
+    clm.startsWith('beauty_') ||
+    clm.includes('glow') ||
+    clm.includes('beauty') ||
+    sbu.includes('glow by sheba') ||
+    sbu.includes('beauty')
+  ) {
+    return 'glow_by_sheba_lead';
+  }
+
+  if (
+    clm.startsWith('shifting_renovation') ||
+    clm.includes('shifting') ||
+    clm.includes('renovation') ||
+    clm.includes('vehicle') ||
+    clm.includes('healthcare') ||
+    sbu.includes('renovation') ||
+    sbu.includes('vehicle') ||
+    sbu.includes('shifting') ||
+    sbu.includes('health and care') ||
+    sbu.includes('health & care')
+  ) {
+    return 'shifting_renovation_vehicle_healthcare';
+  }
+
+  if (clm.startsWith('other_sbu') || clm.includes('other') || sbu.includes('other')) {
+    return 'other_sbu_lead';
+  }
+
+  return 'other_sbu_lead';
+}
+
+export async function exportFinalLeadToXlsx(
   listName: ReadyLeadListId | 'all',
   dndMappings: Partial<LeadDndMappingMap>,
   filters: CallDetailsFilterConfig | undefined,
@@ -4036,8 +4119,7 @@ export function exportFinalLeadToXlsx(
   columnRules: FinalLeadColumnRule[] = [],
   listColumnMappings?: ListColumnMappingMap,
   targetDateIso?: string
-): void {
-  const wb = XLSX.utils.book_new();
+): Promise<void> {
   const formattedDate = formatTargetDateForFilename(targetDateIso);
   const clmSummaries = getClmMappingSummaries(dndMappings, filters);
 
@@ -4052,19 +4134,535 @@ export function exportFinalLeadToXlsx(
     listColumnMappings
   );
 
-  const mainCohortAoa: string[][] =
-    combined.columns.length > 0 ? [combined.columns, ...combined.rowTuples] : [[]];
-  const wsMainCohort = XLSX.utils.aoa_to_sheet(mainCohortAoa);
-  XLSX.utils.book_append_sheet(wb, wsMainCohort, 'main_cohort');
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Telesales Lead Processor';
+  wb.lastModifiedBy = 'Telesales Lead Processor';
+  wb.created = new Date();
 
-  const wsSummary = XLSX.utils.aoa_to_sheet([]);
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+  // 1. main_cohort worksheet
+  const wsMainCohort = wb.addWorksheet('main_cohort');
+  wsMainCohort.views = [{ state: 'frozen', xSplit: 1, ySplit: 1, activeCell: 'B2' }];
 
-  const wsDnd = XLSX.utils.aoa_to_sheet([]);
-  XLSX.utils.book_append_sheet(wb, wsDnd, 'DND');
+  const numCols = combined.columns.length;
+  for (let c = 1; c <= numCols; c++) {
+    wsMainCohort.getColumn(c).width = 18;
+  }
 
-  XLSX.writeFile(wb, `Main Cohort On (${formattedDate}).xlsx`);
+  const borderMainCohort: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+    left: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+    bottom: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+    right: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+  };
+
+  if (numCols > 0) {
+    const headerRow = wsMainCohort.addRow(combined.columns);
+    headerRow.height = 28;
+    for (let c = 1; c <= numCols; c++) {
+      const cell = headerRow.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF26105B' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FFFFFFFF' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: 'center',
+        wrapText: true,
+      };
+      cell.border = borderMainCohort;
+    }
+
+    for (let r = 0; r < combined.rowTuples.length; r++) {
+      const dataRow = wsMainCohort.addRow(combined.rowTuples[r]);
+      dataRow.height = 20;
+      for (let c = 1; c <= numCols; c++) {
+        const cell = dataRow.getCell(c);
+        cell.font = {
+          name: 'Calibri',
+          size: 10.5,
+        };
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: 'center',
+        };
+        cell.border = borderMainCohort;
+      }
+    }
+  }
+
+  // 2. Summary worksheet
+  const wsSummary = wb.addWorksheet('Summary');
+
+  // Set standard column widths for Summary
+  wsSummary.getColumn(1).width = 28;
+  wsSummary.getColumn(2).width = 16;
+  wsSummary.getColumn(3).width = 16;
+  wsSummary.getColumn(4).width = 16;
+  wsSummary.getColumn(5).width = 16;
+  wsSummary.getColumn(6).width = 20;
+  wsSummary.getColumn(7).width = 20;
+  wsSummary.getColumn(8).width = 20;
+
+  const colLower = combined.columns.map((c) =>
+    c.toLowerCase().trim().replace(/[\s_-]+/g, '')
+  );
+  let yearIdx = colLower.findIndex(
+    (c) => c === 'lastservedyear' || c.includes('servedyear')
+  );
+  if (yearIdx === -1) {
+    yearIdx = colLower.findIndex((c) => c === 'year');
+  }
+  const genderIdx = colLower.findIndex((c) => c === 'gender' || c === 'sex');
+  const secondSbuIdx = colLower.findIndex(
+    (c) =>
+      c === 'secondmainsbu' ||
+      c === '2ndmainsbu' ||
+      c === '2ndsbu' ||
+      c.includes('secondsbu') ||
+      c.includes('secondmain')
+  );
+  const thirdSbuIdx = colLower.findIndex(
+    (c) =>
+      c === 'thirdmainsbu' ||
+      c === '3rdmainsbu' ||
+      c === '3rdsbu' ||
+      c.includes('thirdsbu') ||
+      c.includes('thirdmain')
+  );
+  const fourthSbuIdx = colLower.findIndex(
+    (c) =>
+      c === 'fourthmainsbu' ||
+      c === '4thmainsbu' ||
+      c === '4thsbu' ||
+      c.includes('fourthsbu') ||
+      c.includes('fourthmain')
+  );
+  const mainSbuIdx = colLower.findIndex((c) => c === 'mainsbu' || c === 'sbu');
+  const clmMappingIdx = colLower.findIndex(
+    (c) => c === 'clmmapping' || c === 'subleadmapping' || c === 'leadmapping'
+  );
+
+  interface YearMetrics {
+    cohort: number;
+    female: number;
+    secondSbu: number;
+    thirdSbu: number;
+    fourthSbu: number;
+  }
+
+  const yearMetricsMap = new Map<number, YearMetrics>();
+
+  interface ClmMetrics {
+    count17_21: number;
+    count22_27: number;
+  }
+  const clmMetricsMap = new Map<string, ClmMetrics>();
+
+  const STANDARD_CLM_KEYS = [
+    'ac_lead',
+    'appliance_lead',
+    'cleaning_lead',
+    'glow_by_sheba_lead',
+    'other_sbu_lead',
+    'shifting_renovation_vehicle_healthcare',
+  ];
+  for (const k of STANDARD_CLM_KEYS) {
+    clmMetricsMap.set(k, { count17_21: 0, count22_27: 0 });
+  }
+
+  let has2027Lead = false;
+
+  for (const tuple of combined.rowTuples) {
+    let yr: number | null = null;
+    if (yearIdx >= 0) {
+      yr = parseLastServedYear(tuple[yearIdx]);
+    }
+    if (yr === null) {
+      for (const cell of tuple) {
+        const parsed = parseLastServedYear(cell);
+        if (parsed !== null && parsed >= 2017 && parsed <= 2027) {
+          yr = parsed;
+          break;
+        }
+      }
+    }
+
+    if (yr === null || yr < 2017 || yr > 2027) {
+      continue;
+    }
+
+    if (yr === 2027) {
+      has2027Lead = true;
+    }
+
+    let yMet = yearMetricsMap.get(yr);
+    if (!yMet) {
+      yMet = { cohort: 0, female: 0, secondSbu: 0, thirdSbu: 0, fourthSbu: 0 };
+      yearMetricsMap.set(yr, yMet);
+    }
+    yMet.cohort++;
+
+    const genderVal = genderIdx >= 0 ? tuple[genderIdx] ?? '' : '';
+    if (isFemaleGender(genderVal)) {
+      yMet.female++;
+    }
+
+    const secondVal = secondSbuIdx >= 0 ? tuple[secondSbuIdx] ?? '' : '';
+    if (hasSbuLeadValue(secondVal)) {
+      yMet.secondSbu++;
+    }
+
+    const thirdVal = thirdSbuIdx >= 0 ? tuple[thirdSbuIdx] ?? '' : '';
+    if (hasSbuLeadValue(thirdVal)) {
+      yMet.thirdSbu++;
+    }
+
+    const fourthVal = fourthSbuIdx >= 0 ? tuple[fourthSbuIdx] ?? '' : '';
+    if (hasSbuLeadValue(fourthVal)) {
+      yMet.fourthSbu++;
+    }
+
+    const clmVal = clmMappingIdx >= 0 ? tuple[clmMappingIdx] ?? '' : '';
+    const sbuVal = mainSbuIdx >= 0 ? tuple[mainSbuIdx] ?? '' : '';
+    const category = classifyLeadForClmSummary(clmVal, sbuVal);
+
+    let cMet = clmMetricsMap.get(category);
+    if (!cMet) {
+      cMet = { count17_21: 0, count22_27: 0 };
+      clmMetricsMap.set(category, cMet);
+    }
+
+    if (yr >= 2022 && yr <= 2027) {
+      cMet.count22_27++;
+    } else if (yr >= 2017 && yr <= 2021) {
+      cMet.count17_21++;
+    }
+  }
+
+  const maxGroup1Year = has2027Lead ? 2027 : 2026;
+  const group1Years: number[] = [];
+  for (let y = maxGroup1Year; y >= 2022; y--) {
+    group1Years.push(y);
+  }
+  const group2Years: number[] = [2021, 2020, 2019, 2018, 2017];
+
+  let group1Sum = 0;
+  for (const y of group1Years) {
+    group1Sum += yearMetricsMap.get(y)?.cohort ?? 0;
+  }
+
+  let group2Sum = 0;
+  for (const y of group2Years) {
+    group2Sum += yearMetricsMap.get(y)?.cohort ?? 0;
+  }
+
+  const grandTotal = group1Sum + group2Sum;
+  const group1Ratio = grandTotal > 0 ? Math.round((group1Sum / grandTotal) * 100) : 0;
+  const group2Ratio = grandTotal > 0 ? Math.round((group2Sum / grandTotal) * 100) : 0;
+
+  let totalFemale = 0;
+  let totalSecondSbu = 0;
+  let totalThirdSbu = 0;
+  let totalFourthSbu = 0;
+  for (const [_, m] of yearMetricsMap.entries()) {
+    totalFemale += m.female;
+    totalSecondSbu += m.secondSbu;
+    totalThirdSbu += m.thirdSbu;
+    totalFourthSbu += m.fourthSbu;
+  }
+
+  const summaryBorder: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FF000000' } },
+    left: { style: 'thin', color: { argb: 'FF000000' } },
+    bottom: { style: 'thin', color: { argb: 'FF000000' } },
+    right: { style: 'thin', color: { argb: 'FF000000' } },
+  };
+
+  // Row 1: Report Date
+  const reportDateRow = wsSummary.addRow([`Report Date: ${formattedDate}`]);
+  reportDateRow.height = 24;
+  wsSummary.mergeCells('A1:H1');
+  const reportDateCell = reportDateRow.getCell(1);
+  reportDateCell.font = {
+    name: 'Calibri',
+    size: 11,
+    bold: true,
+    color: { argb: 'FF26105B' },
+  };
+  reportDateCell.alignment = {
+    vertical: 'middle',
+    horizontal: 'center',
+  };
+
+  // Row 2: Table 1 Headers
+  const t1Headers = [
+    'Last_Served_Year',
+    'Cohort',
+    'Ratio',
+    'Subtotal',
+    'Female',
+    'Second_Main_SBU',
+    'Third_Main_SBU',
+    'Fourth_Main_SBU',
+  ];
+  const headerRowT1 = wsSummary.addRow(t1Headers);
+  headerRowT1.height = 28;
+  for (let c = 1; c <= 8; c++) {
+    const cell = headerRowT1.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF26105B' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FFFFFFFF' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+    };
+    cell.border = summaryBorder;
+  }
+
+  // Group 1 Rows (2022 to 2026/2027)
+  const g1StartRowNum = wsSummary.rowCount + 1;
+  for (const y of group1Years) {
+    const m = yearMetricsMap.get(y) ?? {
+      cohort: 0,
+      female: 0,
+      secondSbu: 0,
+      thirdSbu: 0,
+      fourthSbu: 0,
+    };
+    const ratioStr =
+      grandTotal > 0 ? `${Math.round((m.cohort / grandTotal) * 100)}%` : '0%';
+    const row = wsSummary.addRow([
+      y,
+      m.cohort,
+      ratioStr,
+      '',
+      m.female,
+      m.secondSbu,
+      m.thirdSbu,
+      m.fourthSbu,
+    ]);
+    row.height = 20;
+    for (let c = 1; c <= 8; c++) {
+      const cell = row.getCell(c);
+      cell.font = { name: 'Calibri', size: 10.5 };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = summaryBorder;
+    }
+  }
+  const g1EndRowNum = wsSummary.rowCount;
+
+  if (g1EndRowNum >= g1StartRowNum) {
+    wsSummary.mergeCells(`D${g1StartRowNum}:D${g1EndRowNum}`);
+    const g1SubtotalCell = wsSummary.getCell(`D${g1StartRowNum}`);
+    g1SubtotalCell.value = `${group1Sum.toLocaleString()}\n(${group1Ratio}%)`;
+    g1SubtotalCell.font = { name: 'Calibri', size: 10.5, bold: true };
+    g1SubtotalCell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+      wrapText: true,
+    };
+    g1SubtotalCell.border = summaryBorder;
+  }
+
+  // Group 2 Rows (2021 to 2017)
+  const g2StartRowNum = wsSummary.rowCount + 1;
+  for (const y of group2Years) {
+    const m = yearMetricsMap.get(y) ?? {
+      cohort: 0,
+      female: 0,
+      secondSbu: 0,
+      thirdSbu: 0,
+      fourthSbu: 0,
+    };
+    const ratioStr =
+      grandTotal > 0 ? `${Math.round((m.cohort / grandTotal) * 100)}%` : '0%';
+    const row = wsSummary.addRow([
+      y,
+      m.cohort,
+      ratioStr,
+      '',
+      m.female,
+      m.secondSbu,
+      m.thirdSbu,
+      m.fourthSbu,
+    ]);
+    row.height = 20;
+    for (let c = 1; c <= 8; c++) {
+      const cell = row.getCell(c);
+      cell.font = { name: 'Calibri', size: 10.5 };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = summaryBorder;
+    }
+  }
+  const g2EndRowNum = wsSummary.rowCount;
+
+  if (g2EndRowNum >= g2StartRowNum) {
+    wsSummary.mergeCells(`D${g2StartRowNum}:D${g2EndRowNum}`);
+    const g2SubtotalCell = wsSummary.getCell(`D${g2StartRowNum}`);
+    g2SubtotalCell.value = `${group2Sum.toLocaleString()}\n(${group2Ratio}%)`;
+    g2SubtotalCell.font = { name: 'Calibri', size: 10.5, bold: true };
+    g2SubtotalCell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+      wrapText: true,
+    };
+    g2SubtotalCell.border = summaryBorder;
+  }
+
+  // Table 1 Total Row
+  const t1TotalRow = wsSummary.addRow([
+    'Total',
+    grandTotal.toLocaleString(),
+    '100%',
+    '',
+    totalFemale.toLocaleString(),
+    totalSecondSbu.toLocaleString(),
+    totalThirdSbu.toLocaleString(),
+    totalFourthSbu.toLocaleString(),
+  ]);
+  t1TotalRow.height = 22;
+  for (let c = 1; c <= 8; c++) {
+    const cell = t1TotalRow.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFD9E1F2' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FF000000' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+    };
+    cell.border = summaryBorder;
+  }
+
+  // Spacer row
+  const blankRow = wsSummary.addRow([]);
+  blankRow.height = 14;
+
+  // Table 2 Headers
+  const group1HeaderLabel = maxGroup1Year >= 2027 ? '2022 - 2027' : '2022 - 2026';
+  const t2Headers = ['CLM_Mapping', '2017 - 2021', group1HeaderLabel, 'Total'];
+  const headerRowT2 = wsSummary.addRow(t2Headers);
+  headerRowT2.height = 24;
+  for (let c = 1; c <= 4; c++) {
+    const cell = headerRowT2.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFD9E1F2' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FF000000' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+    };
+    cell.border = summaryBorder;
+  }
+
+  const allClmKeys = [...STANDARD_CLM_KEYS];
+  for (const k of clmMetricsMap.keys()) {
+    if (!allClmKeys.includes(k)) {
+      allClmKeys.push(k);
+    }
+  }
+
+  let t2Sum17_21 = 0;
+  let t2Sum22_27 = 0;
+
+  for (const k of allClmKeys) {
+    const met = clmMetricsMap.get(k) ?? { count17_21: 0, count22_27: 0 };
+    const rowTotal = met.count17_21 + met.count22_27;
+    t2Sum17_21 += met.count17_21;
+    t2Sum22_27 += met.count22_27;
+
+    const row = wsSummary.addRow([k, met.count17_21, met.count22_27, rowTotal]);
+    row.height = 20;
+
+    const cell1 = row.getCell(1);
+    cell1.font = { name: 'Calibri', size: 10.5 };
+    cell1.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell1.border = summaryBorder;
+
+    for (let c = 2; c <= 4; c++) {
+      const cell = row.getCell(c);
+      cell.font = { name: 'Calibri', size: 10.5 };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = summaryBorder;
+    }
+  }
+
+  // Table 2 Total Row
+  const t2TotalRow = wsSummary.addRow([
+    'Total',
+    t2Sum17_21.toLocaleString(),
+    t2Sum22_27.toLocaleString(),
+    (t2Sum17_21 + t2Sum22_27).toLocaleString(),
+  ]);
+  t2TotalRow.height = 22;
+  for (let c = 1; c <= 4; c++) {
+    const cell = t2TotalRow.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFD9E1F2' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FF000000' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+    };
+    cell.border = summaryBorder;
+  }
+
+  // 3. DND worksheet
+  wb.addWorksheet('DND');
+
+  // Trigger browser download
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Main Cohort On (${formattedDate}).xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
+
 
 function tupleToRecord(columns: string[], tuple: string[]): Record<string, string> {
   const rec: Record<string, string> = {};
