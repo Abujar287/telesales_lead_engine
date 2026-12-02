@@ -143,7 +143,19 @@ interface HeaderMapping {
   keptIndices: number[];
   totalCols: number;
   forcePlus45Idx: number;
+  statusColIdx: number;
   fixedColPairs: Array<{ idx: number; value: string }>;
+}
+
+function computePlus80Clm(rawStatus: string): string {
+  const s = (rawStatus || '').trim().toLowerCase();
+  if (s.includes('new reg')) {
+    return 'plus_80_sec_new_reg_lead';
+  }
+  if (s.replace(/\s+/g, '').includes('80+saqncreated=0')) {
+    return 'plus_80_sec_internal_lead';
+  }
+  return 'plus_80_sec_external_lead';
 }
 
 function buildHeaderMapping(
@@ -171,9 +183,14 @@ function buildHeaderMapping(
   }
 
   let forcePlus45Idx = -1;
+  let statusColIdx = -1;
   if (options.forcePlus45) {
     forcePlus45Idx = columns.length;
     columns.push('CLM_Mapping');
+    statusColIdx = columns.findIndex((c) => {
+      const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return n === 'customerstatusdetails' || n === 'customerstatus';
+    });
   }
 
   const fixedColPairs: Array<{ idx: number; value: string }> = [];
@@ -189,6 +206,7 @@ function buildHeaderMapping(
     keptIndices,
     totalCols: columns.length,
     forcePlus45Idx,
+    statusColIdx,
     fixedColPairs,
   };
 }
@@ -239,7 +257,7 @@ function matrixToTuplesWithProgress(
   }
 
   const mapping = buildHeaderMapping(matrix[headerIdx], options);
-  const { columns, keptIndices, totalCols, forcePlus45Idx, fixedColPairs } = mapping;
+  const { columns, keptIndices, totalCols, forcePlus45Idx, statusColIdx, fixedColPairs } = mapping;
   const dataStart = headerIdx + 1;
   const totalData = Math.max(0, matrix.length - dataStart);
   if (totalData === 0) {
@@ -268,7 +286,8 @@ function matrixToTuplesWithProgress(
       if (!nonEmpty) continue;
 
       if (forcePlus45Idx >= 0) {
-        tuple[forcePlus45Idx] = 'plus_80_sec_lead';
+        const statusVal = statusColIdx >= 0 ? tuple[statusColIdx] || '' : '';
+        tuple[forcePlus45Idx] = computePlus80Clm(statusVal);
       }
       for (let f = 0; f < fixedColPairs.length; f++) {
         tuple[fixedColPairs[f].idx] = fixedColPairs[f].value;
@@ -355,7 +374,7 @@ function denseSheetToTuplesWithProgress(
   }
 
   const mapping = buildHeaderMapping(headerStrings, options);
-  const { columns, keptIndices, totalCols, forcePlus45Idx, fixedColPairs } = mapping;
+  const { columns, keptIndices, totalCols, forcePlus45Idx, statusColIdx, fixedColPairs } = mapping;
   const dataStart = headerIdx + 1;
   const totalData = Math.max(0, totalRows - dataStart);
 
@@ -387,7 +406,8 @@ function denseSheetToTuplesWithProgress(
       if (!nonEmpty) continue;
 
       if (forcePlus45Idx >= 0) {
-        tuple[forcePlus45Idx] = 'plus_80_sec_lead';
+        const statusVal = statusColIdx >= 0 ? tuple[statusColIdx] || '' : '';
+        tuple[forcePlus45Idx] = computePlus80Clm(statusVal);
       }
       for (let f = 0; f < fixedColPairs.length; f++) {
         tuple[fixedColPairs[f].idx] = fixedColPairs[f].value;
@@ -518,7 +538,7 @@ async function streamParseCsv(
           continue;
         }
 
-        const { keptIndices, totalCols, forcePlus45Idx } = mapping;
+        const { keptIndices, totalCols, forcePlus45Idx, statusColIdx } = mapping;
         const keptLen = keptIndices.length;
         const tuple = new Array<string>(totalCols);
         let nonEmpty = false;
@@ -530,7 +550,8 @@ async function streamParseCsv(
         }
         if (!nonEmpty) continue;
         if (forcePlus45Idx >= 0) {
-          tuple[forcePlus45Idx] = 'plus_80_sec_lead';
+          const statusVal = statusColIdx >= 0 ? tuple[statusColIdx] || '' : '';
+          tuple[forcePlus45Idx] = computePlus80Clm(statusVal);
         }
         rowTuples.push(tuple);
       }

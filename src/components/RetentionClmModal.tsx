@@ -39,8 +39,11 @@ export function RetentionClmModal({
   if (!isOpen) return null;
 
   const clmTotal = items.reduce((sum, item) => sum + item.rowCount, 0);
-  const outsideYearCount = Math.max(0, totalAfterExclude - clmTotal);
-  const sourceName = items[0] ? formatCleanSourceName(items[0].sourceLabel) : 'Main Cohort';
+  const outsideYearCount =
+    leadId === 'retention_lead' || leadId === 'zero_served_lead'
+      ? Math.max(0, totalAfterExclude - clmTotal)
+      : 0;
+  const sourceName = items[0] ? formatCleanSourceName(items[0].sourceLabel) : 'Dataset';
 
   return (
     <div

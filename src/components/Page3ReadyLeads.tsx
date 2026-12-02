@@ -8,6 +8,8 @@ import {
 } from '../lib/defaultPaths';
 import {
   getAvailableDndOptionGroups,
+  getExternalAqnClmSummaries,
+  getPlus80ClmSummaries,
   getReadyLeadSummaries,
   getRetentionClmSummaries,
   getZeroServedClmSummaries,
@@ -89,6 +91,16 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   const zeroServedClmItems = useMemo(() => {
     void dataVersion;
     return getZeroServedClmSummaries(dndMappings, filters, customDndSources, customPaths);
+  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+
+  const externalAqnClmItems = useMemo(() => {
+    void dataVersion;
+    return getExternalAqnClmSummaries(dndMappings, filters, customDndSources, customPaths);
+  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+
+  const plus80ClmItems = useMemo(() => {
+    void dataVersion;
+    return getPlus80ClmSummaries(dndMappings, filters, customDndSources, customPaths);
   }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
 
   const retentionLeadSummary = useMemo(
@@ -376,7 +388,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
 
                 return (
                   <tr key={item.id} className="hover:bg-slate-50/70">
-                    {/* 1. List Name (retention_lead & zero_served_lead open CLM breakdown popup) */}
+                    {/* 1. List Name (retention_lead, zero_served_lead, external_aqn_lead, plus_80_sec_lead open CLM breakdown popup) */}
                     <td className="py-2.5 pl-5 pr-3 align-middle whitespace-nowrap">
                       {item.id === 'retention_lead' ? (
                         <button
@@ -400,6 +412,30 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                           <span>{item.id}</span>
                           <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
                             2 CLM
+                          </span>
+                        </button>
+                      ) : item.id === 'external_aqn_lead' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveClmModalLeadId('external_aqn_lead')}
+                          title="View 7 City clm_mapping segments"
+                          className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                        >
+                          <span>{item.id}</span>
+                          <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
+                            7 CLM
+                          </span>
+                        </button>
+                      ) : item.id === 'plus_80_sec_lead' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveClmModalLeadId('plus_80_sec_lead')}
+                          title="View 3 Customer_Status_Details clm_mapping segments"
+                          className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                        >
+                          <span>{item.id}</span>
+                          <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
+                            3 CLM
                           </span>
                         </button>
                       ) : (
@@ -653,13 +689,15 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
         isProcessing={isProcessing}
         suspendEscape={Boolean(previewTarget)}
         totalAfterExclude={
-          activeClmModalLeadId === 'zero_served_lead'
-            ? zeroServedLeadSummary?.rowCount ?? 0
-            : retentionLeadSummary?.rowCount ?? 0
+          leads.find((l) => l.id === activeClmModalLeadId)?.rowCount ?? 0
         }
         items={
           activeClmModalLeadId === 'zero_served_lead'
             ? zeroServedClmItems
+            : activeClmModalLeadId === 'external_aqn_lead'
+            ? externalAqnClmItems
+            : activeClmModalLeadId === 'plus_80_sec_lead'
+            ? plus80ClmItems
             : retentionClmItems
         }
         onClose={() => setActiveClmModalLeadId(null)}

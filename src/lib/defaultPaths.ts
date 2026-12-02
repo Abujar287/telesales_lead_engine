@@ -359,23 +359,75 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
     sourceLabel: 'Internal Cold Call Raw.xlsx',
     ruleNote: 'Internal cold calls',
   },
+  // 7 external_aqn_lead rows (City based)
   {
-    id: 'external_aqn_lead',
+    id: 'external_lead_DHK Daraz',
     listName: 'external_aqn_lead',
     sourceLabel: 'All City Cold.csv',
-    ruleNote: 'External cold calls',
+    ruleNote: 'City = DHK Daraz',
   },
+  {
+    id: 'external_lead_CTG',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'City = CTG',
+  },
+  {
+    id: 'external_lead_DHK',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'City = DHK',
+  },
+  {
+    id: 'external_lead_DHK Pathao',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'City = DHK Pathao',
+  },
+  {
+    id: 'external_lead_DHK H&C',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'City = DHK H&C',
+  },
+  {
+    id: 'external_lead_DHK H&C Female',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'City = DHK H&C Female',
+  },
+  {
+    id: 'external_lead_DHK gp star',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'City = DHK gp star',
+  },
+
   {
     id: 'ib_call_lead',
     listName: 'ib_called_non_ordered_lead',
     sourceLabel: 'ib_called_non_ordered_lead.csv',
     ruleNote: 'Inbound called non-ordered',
   },
+
+  // 3 plus_80_sec_lead rows (Customer_Status_Details based)
   {
-    id: 'plus_80_sec_lead',
+    id: 'plus_80_sec_new_reg_lead',
     listName: 'plus_80_sec_lead',
     sourceLabel: 'plus_45.csv',
-    ruleNote: 'Duration >= 80s',
+    ruleNote: 'Customer_Status_Details like "New Reg"',
+  },
+  {
+    id: 'plus_80_sec_internal_lead',
+    listName: 'plus_80_sec_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details in 80+ S AQN Created=0',
+  },
+  {
+    id: 'plus_80_sec_external_lead',
+    listName: 'plus_80_sec_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Customer_Status_Details else external',
   },
 ];
 
@@ -385,6 +437,14 @@ export const RETENTION_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEF
 
 export const ZERO_SERVED_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
   (d) => d.listName === 'zero_served_lead'
+);
+
+export const EXTERNAL_AQN_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
+  (d) => d.listName === 'external_aqn_lead'
+);
+
+export const PLUS_80_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
+  (d) => d.listName === 'plus_80_sec_lead'
 );
 
 export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [

@@ -553,8 +553,30 @@ function applyPostProcessingRules(
       clmIdx = columns.length - 1;
       dataset.columns = columns;
     }
+    const statusColIdx = columns.findIndex((c) => {
+      const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return n === 'customerstatusdetails' || n === 'customerstatus';
+    });
+
+    const bucketCodes = new Uint8Array(dataset.rowTuples.length);
     for (let i = 0; i < dataset.rowTuples.length; i++) {
-      dataset.rowTuples[i][clmIdx] = 'plus_80_sec_lead';
+      const tuple = dataset.rowTuples[i];
+      const statusVal = statusColIdx >= 0 ? tuple[statusColIdx] || '' : '';
+      const s = statusVal.trim().toLowerCase();
+      let clmVal: ClmMappingId;
+      let code: number;
+      if (s.includes('new reg')) {
+        clmVal = 'plus_80_sec_new_reg_lead';
+        code = 111;
+      } else if (s.replace(/\s+/g, '').includes('80+saqncreated=0')) {
+        clmVal = 'plus_80_sec_internal_lead';
+        code = 112;
+      } else {
+        clmVal = 'plus_80_sec_external_lead';
+        code = 113;
+      }
+      tuple[clmIdx] = clmVal;
+      bucketCodes[i] = code;
     }
 
     const mappedTuples = dataset.rowTuples;
@@ -565,6 +587,71 @@ function applyPostProcessingRules(
       rowMsisdns:
         precomputed?.rowMsisdns ??
         extractRowNormalizedMsisdns(columns, mappedTuples),
+      rowBucketCodes: bucketCodes,
+    };
+    return dataset;
+  }
+
+  if (def.key === 'external_cold_main_raw') {
+    let columns = dataset.columns;
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    if (clmIdx < 0) {
+      columns = [...columns, 'clm_mapping'];
+      clmIdx = columns.length - 1;
+      dataset.columns = columns;
+    }
+    const cityColIdx = columns.findIndex((c) => {
+      const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return n === 'city' || n === 'cityname' || n === 'district';
+    });
+
+    const bucketCodes = new Uint8Array(dataset.rowTuples.length);
+    for (let i = 0; i < dataset.rowTuples.length; i++) {
+      const tuple = dataset.rowTuples[i];
+      const cityVal = cityColIdx >= 0 ? (tuple[cityColIdx] || '').trim() : '';
+      const lower = cityVal.toLowerCase().replace(/\s+/g, ' ');
+      let clmVal: ClmMappingId;
+      let code: number;
+
+      if (lower === 'dhk daraz' || lower.includes('daraz')) {
+        clmVal = 'external_lead_DHK Daraz';
+        code = 121;
+      } else if (lower === 'dhk pathao' || lower.includes('pathao')) {
+        clmVal = 'external_lead_DHK Pathao';
+        code = 124;
+      } else if (lower === 'dhk h&c female' || lower.includes('female')) {
+        clmVal = 'external_lead_DHK H&C Female';
+        code = 126;
+      } else if (lower === 'dhk h&c' || lower === 'dhk h & c' || lower.includes('h&c')) {
+        clmVal = 'external_lead_DHK H&C';
+        code = 125;
+      } else if (lower === 'dhk gp star' || lower.includes('gp star') || lower.includes('gpstar')) {
+        clmVal = 'external_lead_DHK gp star';
+        code = 127;
+      } else if (lower === 'ctg' || lower === 'chittagong' || lower.includes('ctg')) {
+        clmVal = 'external_lead_CTG';
+        code = 122;
+      } else if (lower === 'dhk' || lower === 'dhaka' || lower.includes('dhk')) {
+        clmVal = 'external_lead_DHK';
+        code = 123;
+      } else {
+        clmVal = 'external_lead_DHK';
+        code = 123;
+      }
+
+      tuple[clmIdx] = clmVal;
+      bucketCodes[i] = code;
+    }
+
+    const mappedTuples = dataset.rowTuples;
+    cachedLeadDatasets.external_aqn_lead = {
+      id: 'external_aqn_lead',
+      columns,
+      rowTuples: mappedTuples,
+      rowMsisdns:
+        precomputed?.rowMsisdns ??
+        extractRowNormalizedMsisdns(columns, mappedTuples),
+      rowBucketCodes: bucketCodes,
     };
     return dataset;
   }
@@ -576,7 +663,6 @@ function applyPostProcessingRules(
     new_reg: { leadId: 'new_reg_lead', clmValue: 'reg_this_month' },
     info_call: { leadId: 'info_call_lead', clmValue: 'info_call_lead' },
     internal_cold_raw: { leadId: 'internal_aqn_lead', clmValue: 'internal_aqn_lead' },
-    external_cold_main_raw: { leadId: 'external_aqn_lead', clmValue: 'external_aqn_lead' },
     ib_call: { leadId: 'ib_called_non_ordered_lead', clmValue: 'ib_call_lead' },
   };
 
@@ -1889,6 +1975,80 @@ export function getClmMappingSummaries(
     cachedRetentionClmCountsCache.set(zeroCacheKey, zeroBucketCounts);
   }
 
+  // Plus 80 sec lead CLM counts (111 = new reg, 112 = internal, 113 = external)
+  const plus80Lead = cachedLeadDatasets.plus_80_sec_lead;
+  const plus80DndIds = (dndMappings?.plus_80_sec_lead ?? []).filter(Boolean);
+  const plus80CacheKey = `plus80_clm|${plus80DndIds.join(',')}|${filtersKey}`;
+  let plus80BucketCounts = plus80Lead ? cachedRetentionClmCountsCache.get(plus80CacheKey) : undefined;
+  if (plus80Lead && !plus80BucketCounts) {
+    plus80BucketCounts = [0, 0, 0];
+    const codes = plus80Lead.rowBucketCodes;
+    if (codes) {
+      const filtered = getFilteredLeadDataset('plus_80_sec_lead', plus80DndIds, filters);
+      if (filtered) {
+        if (filtered.indices) {
+          const idxs = filtered.indices;
+          for (let i = 0; i < idxs.length; i++) {
+            const code = codes[idxs[i]];
+            if (code === 111) plus80BucketCounts[0]++;
+            else if (code === 112) plus80BucketCounts[1]++;
+            else if (code === 113) plus80BucketCounts[2]++;
+          }
+        } else {
+          for (let i = 0; i < codes.length; i++) {
+            const code = codes[i];
+            if (code === 111) plus80BucketCounts[0]++;
+            else if (code === 112) plus80BucketCounts[1]++;
+            else if (code === 113) plus80BucketCounts[2]++;
+          }
+        }
+      }
+    }
+    cachedRetentionClmCountsCache.set(plus80CacheKey, plus80BucketCounts);
+  }
+
+  // External AQN lead CLM counts (121..127)
+  const extLead = cachedLeadDatasets.external_aqn_lead;
+  const extDndIds = (dndMappings?.external_aqn_lead ?? []).filter(Boolean);
+  const extCacheKey = `ext_clm|${extDndIds.join(',')}|${filtersKey}`;
+  let extBucketCounts = extLead ? cachedRetentionClmCountsCache.get(extCacheKey) : undefined;
+  if (extLead && !extBucketCounts) {
+    extBucketCounts = [0, 0, 0, 0, 0, 0, 0];
+    const codes = extLead.rowBucketCodes;
+    if (codes) {
+      const filtered = getFilteredLeadDataset('external_aqn_lead', extDndIds, filters);
+      if (filtered) {
+        if (filtered.indices) {
+          const idxs = filtered.indices;
+          for (let i = 0; i < idxs.length; i++) {
+            const code = codes[idxs[i]];
+            if (code >= 121 && code <= 127) {
+              extBucketCounts[code - 121]++;
+            }
+          }
+        } else {
+          for (let i = 0; i < codes.length; i++) {
+            const code = codes[i];
+            if (code >= 121 && code <= 127) {
+              extBucketCounts[code - 121]++;
+            }
+          }
+        }
+      }
+    }
+    cachedRetentionClmCountsCache.set(extCacheKey, extBucketCounts);
+  }
+
+  const extIdsOrder = [
+    'external_lead_DHK Daraz',
+    'external_lead_CTG',
+    'external_lead_DHK',
+    'external_lead_DHK Pathao',
+    'external_lead_DHK H&C',
+    'external_lead_DHK H&C Female',
+    'external_lead_DHK gp star',
+  ];
+
   return CLM_MAPPING_DEFINITIONS.map((def) => {
     if (def.listName === 'retention_lead') {
       const idx = RETENTION_CLM_LIST_IDS.indexOf(def.id as any);
@@ -1910,6 +2070,33 @@ export function getClmMappingSummaries(
         ruleNote: def.ruleNote,
         rowCount: zeroBucketCounts ? zeroBucketCounts[idx] : 0,
         isLoaded: Boolean(zeroLead),
+      };
+    }
+    if (def.listName === 'plus_80_sec_lead') {
+      const idx =
+        def.id === 'plus_80_sec_new_reg_lead'
+          ? 0
+          : def.id === 'plus_80_sec_internal_lead'
+          ? 1
+          : 2;
+      return {
+        id: def.id,
+        listName: def.listName,
+        sourceLabel: def.sourceLabel,
+        ruleNote: def.ruleNote,
+        rowCount: plus80BucketCounts ? plus80BucketCounts[idx] : 0,
+        isLoaded: Boolean(plus80Lead),
+      };
+    }
+    if (def.listName === 'external_aqn_lead') {
+      const idx = extIdsOrder.indexOf(def.id);
+      return {
+        id: def.id,
+        listName: def.listName,
+        sourceLabel: def.sourceLabel,
+        ruleNote: def.ruleNote,
+        rowCount: extBucketCounts && idx >= 0 ? extBucketCounts[idx] : 0,
+        isLoaded: Boolean(extLead),
       };
     }
 
@@ -1945,6 +2132,28 @@ export function getZeroServedClmSummaries(
 ): ClmMappingSummary[] {
   return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
     (s) => s.listName === 'zero_served_lead'
+  );
+}
+
+export function getPlus80ClmSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): ClmMappingSummary[] {
+  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+    (s) => s.listName === 'plus_80_sec_lead'
+  );
+}
+
+export function getExternalAqnClmSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): ClmMappingSummary[] {
+  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+    (s) => s.listName === 'external_aqn_lead'
   );
 }
 
@@ -2025,6 +2234,78 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
     if (!filtered) return null;
     const targetCode = target.clmId === 'zero_served_lead_17_to_21' ? 101 : 102;
     const codes = zeroLead.rowBucketCodes;
+    if (!codes) {
+      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+    }
+    const matched: number[] = [];
+    if (filtered.indices) {
+      const idxs = filtered.indices;
+      for (let i = 0; i < idxs.length; i++) {
+        const rIdx = idxs[i];
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    } else {
+      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    }
+    return {
+      columns: filtered.columns,
+      rowTuples: filtered.rowTuples,
+      indices: Int32Array.from(matched),
+    };
+  }
+  if (target.kind === 'clm_mapping' && target.listName === 'plus_80_sec_lead') {
+    const plusLead = cachedLeadDatasets.plus_80_sec_lead;
+    if (!plusLead) return null;
+    const filtered = getFilteredLeadDataset('plus_80_sec_lead', target.dndIds ?? [], target.filters);
+    if (!filtered) return null;
+    const targetCode =
+      target.clmId === 'plus_80_sec_new_reg_lead'
+        ? 111
+        : target.clmId === 'plus_80_sec_internal_lead'
+        ? 112
+        : 113;
+    const codes = plusLead.rowBucketCodes;
+    if (!codes) {
+      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+    }
+    const matched: number[] = [];
+    if (filtered.indices) {
+      const idxs = filtered.indices;
+      for (let i = 0; i < idxs.length; i++) {
+        const rIdx = idxs[i];
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    } else {
+      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    }
+    return {
+      columns: filtered.columns,
+      rowTuples: filtered.rowTuples,
+      indices: Int32Array.from(matched),
+    };
+  }
+
+  if (target.kind === 'clm_mapping' && target.listName === 'external_aqn_lead') {
+    const extLead = cachedLeadDatasets.external_aqn_lead;
+    if (!extLead) return null;
+    const filtered = getFilteredLeadDataset('external_aqn_lead', target.dndIds ?? [], target.filters);
+    if (!filtered) return null;
+    const extIds = [
+      'external_lead_DHK Daraz',
+      'external_lead_CTG',
+      'external_lead_DHK',
+      'external_lead_DHK Pathao',
+      'external_lead_DHK H&C',
+      'external_lead_DHK H&C Female',
+      'external_lead_DHK gp star',
+    ];
+    const idx = extIds.indexOf(target.clmId);
+    const targetCode = idx >= 0 ? 121 + idx : 123;
+    const codes = extLead.rowBucketCodes;
     if (!codes) {
       return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
     }

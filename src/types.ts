@@ -172,8 +172,18 @@ export type ClmMappingId =
   | 'info_call_lead'
   | 'internal_aqn_lead'
   | 'external_aqn_lead'
+  | 'external_lead_DHK Daraz'
+  | 'external_lead_CTG'
+  | 'external_lead_DHK'
+  | 'external_lead_DHK Pathao'
+  | 'external_lead_DHK H&C'
+  | 'external_lead_DHK H&C Female'
+  | 'external_lead_DHK gp star'
   | 'ib_call_lead'
-  | 'plus_80_sec_lead';
+  | 'plus_80_sec_lead'
+  | 'plus_80_sec_new_reg_lead'
+  | 'plus_80_sec_internal_lead'
+  | 'plus_80_sec_external_lead';
 
 export type RetentionClmBucketId = ClmMappingId;
 

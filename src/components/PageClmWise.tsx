@@ -52,7 +52,7 @@ export const PageClmWise = memo(function PageClmWise({
           <div>
             <h2 className="text-xs font-bold text-slate-900">CLM Wise</h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              After-exclude leads breakdown by clm_mapping (all 20 segments across ready lead lists)
+              After-exclude leads breakdown by clm_mapping (all 28 segments across ready lead lists)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
