@@ -252,13 +252,6 @@ export interface ReadyLeadSummary {
 
 export type LeadDndMappingMap = Record<ReadyLeadListId, MsisdnListId[]>;
 
-export interface CustomDndSource {
-  id: string;
-  label: string;
-  path: string;
-  fileType: 'XLSX' | 'CSV' | 'URL';
-}
-
 export interface DatasetPreviewResponse {
   title: string;
   subtitle: string;
@@ -379,7 +372,6 @@ export interface GitHubRestoreResponse {
     paths: PathMap;
     customPaths?: CustomPathDefinition[];
     dndMappings?: Partial<LeadDndMappingMap>;
-    customDndSources?: CustomDndSource[];
     callDetailsFilters?: CallDetailsFilterConfig;
     selectedLeadCounts?: SelectedLeadCountMap;
     finalLeadColumns?: FinalLeadColumnRule[];

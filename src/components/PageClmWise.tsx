@@ -6,7 +6,6 @@ import {
 } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
-  CustomDndSource,
   CustomPathDefinition,
   LeadDndMappingMap,
 } from '../types';
@@ -17,7 +16,6 @@ interface PageClmWiseProps {
   isProcessing: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   customPaths?: CustomPathDefinition[];
 }
 
@@ -30,15 +28,14 @@ export const PageClmWise = memo(function PageClmWise({
   isProcessing,
   filters,
   dndMappings,
-  customDndSources = [],
   customPaths = [],
 }: PageClmWiseProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
 
   const clmRows = useMemo(() => {
     void dataVersion;
-    return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+    return getClmMappingSummaries(dndMappings, filters, customPaths);
+  }, [dataVersion, dndMappings, filters, customPaths]);
 
   const groupedRows = useMemo(() => {
     return clmRows.map((item, idx) => {

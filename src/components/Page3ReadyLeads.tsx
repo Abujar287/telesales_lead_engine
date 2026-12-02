@@ -8,17 +8,12 @@ import {
 } from '../lib/defaultPaths';
 import {
   getAvailableDndOptionGroups,
-  getExternalAqnClmSummaries,
-  getInternalAqnClmSummaries,
-  getPlus80ClmSummaries,
+  getClmMappingSummaries,
   getReadyLeadSummaries,
-  getRetentionClmSummaries,
-  getZeroServedClmSummaries,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
-  CustomDndSource,
   CustomPathDefinition,
   LeadDndMappingMap,
   MsisdnListId,
@@ -33,7 +28,6 @@ interface Page3ReadyLeadsProps {
   isActivePage?: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   customPaths?: CustomPathDefinition[];
   onChangeDndMapping: (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => void;
 }
@@ -55,7 +49,6 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   isActivePage = true,
   filters,
   dndMappings,
-  customDndSources = [],
   customPaths = [],
   onChangeDndMapping,
 }: Page3ReadyLeadsProps) {
@@ -75,48 +68,43 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   }, [isActivePage, menuAnchor, activeClmModalLeadId]);
 
   const optionGroups = useMemo(
-    () => getAvailableDndOptionGroups(customDndSources, customPaths),
-    [customDndSources, customPaths]
+    () => getAvailableDndOptionGroups(customPaths),
+    [customPaths]
   );
 
   const leads = useMemo(() => {
     void dataVersion;
-    return getReadyLeadSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+    return getReadyLeadSummaries(dndMappings, filters, customPaths);
+  }, [dataVersion, dndMappings, filters, customPaths]);
 
-  const retentionClmItems = useMemo(() => {
+  const allClmItems = useMemo(() => {
     void dataVersion;
-    return getRetentionClmSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+    return getClmMappingSummaries(dndMappings, filters, customPaths);
+  }, [dataVersion, dndMappings, filters, customPaths]);
 
-  const zeroServedClmItems = useMemo(() => {
-    void dataVersion;
-    return getZeroServedClmSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
-
-  const internalAqnClmItems = useMemo(() => {
-    void dataVersion;
-    return getInternalAqnClmSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
-
-  const externalAqnClmItems = useMemo(() => {
-    void dataVersion;
-    return getExternalAqnClmSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
-
-  const plus80ClmItems = useMemo(() => {
-    void dataVersion;
-    return getPlus80ClmSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
-
-  const retentionLeadSummary = useMemo(
-    () => leads.find((l) => l.id === 'retention_lead') ?? null,
-    [leads]
+  const retentionClmItems = useMemo(
+    () => allClmItems.filter((item) => item.listName === 'retention_lead'),
+    [allClmItems]
   );
 
-  const zeroServedLeadSummary = useMemo(
-    () => leads.find((l) => l.id === 'zero_served_lead') ?? null,
-    [leads]
+  const zeroServedClmItems = useMemo(
+    () => allClmItems.filter((item) => item.listName === 'zero_served_lead'),
+    [allClmItems]
+  );
+
+  const internalAqnClmItems = useMemo(
+    () => allClmItems.filter((item) => item.listName === 'internal_aqn_lead'),
+    [allClmItems]
+  );
+
+  const externalAqnClmItems = useMemo(
+    () => allClmItems.filter((item) => item.listName === 'external_aqn_lead'),
+    [allClmItems]
+  );
+
+  const plus80ClmItems = useMemo(
+    () => allClmItems.filter((item) => item.listName === 'plus_80_sec_lead'),
+    [allClmItems]
   );
 
   const totalRawRows = useMemo(
@@ -231,16 +219,8 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
         category: 'custom',
       });
     }
-    for (const c of customDndSources) {
-      map.set(c.id.toLowerCase(), {
-        displayKey: c.id,
-        label: c.label || c.id,
-        badge: c.fileType,
-        category: 'custom',
-      });
-    }
     return map;
-  }, [customPaths, customDndSources]);
+  }, [customPaths]);
 
   const getDndDisplayMeta = useCallback(
     (id: MsisdnListId) => {
@@ -280,7 +260,6 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
     ...DND_SOURCE_DEFINITIONS.filter((d) => d.category === 'acquisition').map((d) => d.id),
     ...customPaths.filter((cp) => cp.segment === 'acquisition_excludes').map((cp) => cp.key),
   ].filter(matchesSearch);
-  const customOptions = customDndSources.map((s) => s.id).filter(matchesSearch);
   const filteredReadyOptions = optionGroups.readyMsisdnLists.filter(matchesSearch);
 
   const renderPopoverGroup = (
@@ -666,12 +645,6 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
               activeLead.mappedDndIds
             )}
             {renderPopoverGroup(
-              'Custom DND',
-              customOptions,
-              activeLead.id,
-              activeLead.mappedDndIds
-            )}
-            {renderPopoverGroup(
               'Lead MSISDN List',
               filteredReadyOptions,
               activeLead.id,
@@ -681,7 +654,6 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
             {systemDndOptions.length === 0 &&
               callDetailsOptions.length === 0 &&
               acqExcludeOptions.length === 0 &&
-              customOptions.length === 0 &&
               filteredReadyOptions.length === 0 && (
                 <div className="py-6 text-center text-[11px] text-slate-400">
                   No matching lists

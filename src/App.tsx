@@ -16,7 +16,6 @@ import {
 import {
   CLM_MAPPING_DEFINITIONS,
   customPathsToFieldDefinitions,
-  DEFAULT_CUSTOM_DND_SOURCES,
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_FINAL_LEAD_COLUMNS,
@@ -25,7 +24,6 @@ import {
   DND_SOURCE_DEFINITIONS,
   INITIAL_DEFAULT_DND_MAPPINGS,
   LOCAL_STORAGE_COLUMN_MAPPINGS_KEY,
-  LOCAL_STORAGE_CUSTOM_DND_KEY,
   LOCAL_STORAGE_CUSTOM_PATHS_KEY,
   LOCAL_STORAGE_DND_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
@@ -40,7 +38,6 @@ import {
   getTotalStepsForPathKey,
   getWorkerConcurrency,
   isAbortError,
-  processCustomDndSourceClient,
   processGoogleSheetClient,
   processLocalFileClient,
   resetClientDatasets,
@@ -51,7 +48,6 @@ import type {
   AppPage,
   CallDetailsFilterConfig,
   ClmMappingId,
-  CustomDndSource,
   CustomPathDefinition,
   FinalLeadColumnRule,
   GitHubBackupResponse,
@@ -167,11 +163,9 @@ function saveDndMappings(mappings: Partial<LeadDndMappingMap>): void {
 const BUILT_IN_KEY_LOWER_SET = new Set(PATH_DEFINITIONS.map((d) => d.key.toLowerCase()));
 
 function normalizeCustomConfigEntries(
-  rawCustomPaths: CustomPathDefinition[],
-  rawCustomDndSources: CustomDndSource[]
+  rawCustomPaths: CustomPathDefinition[]
 ): {
   customPaths: CustomPathDefinition[];
-  customDndSources: CustomDndSource[];
   changed: boolean;
 } {
   let changed = false;
@@ -188,54 +182,18 @@ function normalizeCustomConfigEntries(
     customPaths.push(cp);
   }
 
-  const customDndSources: CustomDndSource[] = [];
-  for (const src of rawCustomDndSources) {
-    const idLower = (src.id || '').trim().toLowerCase();
-    if (!idLower || BUILT_IN_KEY_LOWER_SET.has(idLower)) {
-      changed = true;
-      continue;
-    }
-    customDndSources.push(src);
-  }
-
-  return { customPaths, customDndSources, changed };
-}
-
-function loadCustomDndSources(): CustomDndSource[] {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY);
-    if (!raw) return [...DEFAULT_CUSTOM_DND_SOURCES];
-    const parsed = JSON.parse(raw);
-    const arr = Array.isArray(parsed)
-      ? (parsed as CustomDndSource[])
-      : [...DEFAULT_CUSTOM_DND_SOURCES];
-    return arr.filter((src) => !BUILT_IN_KEY_LOWER_SET.has((src.id || '').trim().toLowerCase()));
-  } catch {
-    return [...DEFAULT_CUSTOM_DND_SOURCES];
-  }
-}
-
-function saveCustomDndSources(sources: CustomDndSource[]): void {
-  try {
-    window.localStorage.setItem(LOCAL_STORAGE_CUSTOM_DND_KEY, JSON.stringify(sources));
-  } catch {
-    // Ignore storage quota errors
-  }
+  return { customPaths, changed };
 }
 
 function loadCustomPaths(): CustomPathDefinition[] {
   try {
     const rawPaths = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY);
     const parsedPaths = rawPaths ? JSON.parse(rawPaths) : DEFAULT_CUSTOM_PATHS;
-    const rawDnd = window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY);
-    const parsedDnd = rawDnd ? JSON.parse(rawDnd) : DEFAULT_CUSTOM_DND_SOURCES;
     const normalized = normalizeCustomConfigEntries(
-      Array.isArray(parsedPaths) ? (parsedPaths as CustomPathDefinition[]) : [...DEFAULT_CUSTOM_PATHS],
-      Array.isArray(parsedDnd) ? (parsedDnd as CustomDndSource[]) : [...DEFAULT_CUSTOM_DND_SOURCES]
+      Array.isArray(parsedPaths) ? (parsedPaths as CustomPathDefinition[]) : [...DEFAULT_CUSTOM_PATHS]
     );
     if (normalized.changed) {
       saveCustomPaths(normalized.customPaths);
-      saveCustomDndSources(normalized.customDndSources);
     }
     return normalized.customPaths;
   } catch {
@@ -358,7 +316,6 @@ async function persistConfigToServer(payload: {
   paths?: PathMap;
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
@@ -535,9 +492,6 @@ export default function App() {
   const [dndMappings, setDndMappings] = useState<Partial<LeadDndMappingMap>>(() =>
     loadDndMappings()
   );
-  const [customDndSources, setCustomDndSources] = useState<CustomDndSource[]>(() =>
-    loadCustomDndSources()
-  );
   const [selectedLeadCounts, setSelectedLeadCounts] = useState<SelectedLeadCountMap>(() =>
     loadSelectedLeadCounts()
   );
@@ -561,7 +515,6 @@ export default function App() {
     paths: PathMap;
     customPaths: CustomPathDefinition[];
     dndMappings: Partial<LeadDndMappingMap>;
-    customDndSources: CustomDndSource[];
     callDetailsFilters: CallDetailsFilterConfig;
     selectedLeadCounts: SelectedLeadCountMap;
     finalLeadColumns: FinalLeadColumnRule[];
@@ -569,7 +522,6 @@ export default function App() {
     paths,
     customPaths,
     dndMappings,
-    customDndSources,
     callDetailsFilters,
     selectedLeadCounts,
     finalLeadColumns,
@@ -580,7 +532,6 @@ export default function App() {
       paths,
       customPaths,
       dndMappings,
-      customDndSources,
       callDetailsFilters,
       selectedLeadCounts,
       finalLeadColumns,
@@ -589,7 +540,6 @@ export default function App() {
     paths,
     customPaths,
     dndMappings,
-    customDndSources,
     callDetailsFilters,
     selectedLeadCounts,
     finalLeadColumns,
@@ -606,7 +556,6 @@ export default function App() {
           paths?: PathMap;
           customPaths?: CustomPathDefinition[];
           dndMappings?: Partial<LeadDndMappingMap>;
-          customDndSources?: CustomDndSource[];
           selectedLeadCounts?: SelectedLeadCountMap;
           finalLeadColumns?: FinalLeadColumnRule[];
         };
@@ -628,25 +577,13 @@ export default function App() {
         const hasLocalCustomPaths = Boolean(
           window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_PATHS_KEY)
         );
-        const hasLocalCustom = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CUSTOM_DND_KEY));
-        if (!hasLocalCustomPaths || !hasLocalCustom) {
-          const normalized = normalizeCustomConfigEntries(
-            !hasLocalCustomPaths && Array.isArray(data.customPaths)
-              ? data.customPaths
-              : customPaths,
-            !hasLocalCustom && Array.isArray(data.customDndSources)
-              ? data.customDndSources
-              : customDndSources
-          );
-          if (!hasLocalCustomPaths && normalized.customPaths.length > 0) {
+        if (!hasLocalCustomPaths && Array.isArray(data.customPaths)) {
+          const normalized = normalizeCustomConfigEntries(data.customPaths);
+          if (normalized.customPaths.length > 0) {
             loadedCustomPaths = normalized.customPaths;
             pathsChanged = true;
             setCustomPaths(normalized.customPaths);
             saveCustomPaths(normalized.customPaths);
-          }
-          if (!hasLocalCustom && normalized.customDndSources.length > 0) {
-            setCustomDndSources(normalized.customDndSources);
-            saveCustomDndSources(normalized.customDndSources);
           }
         }
 
@@ -727,7 +664,6 @@ export default function App() {
       paths?: PathMap;
       customPaths?: CustomPathDefinition[];
       dndMappings?: Partial<LeadDndMappingMap>;
-      customDndSources?: CustomDndSource[];
       callDetailsFilters?: CallDetailsFilterConfig;
       selectedLeadCounts?: SelectedLeadCountMap;
       finalLeadColumns?: FinalLeadColumnRule[];
@@ -845,49 +781,6 @@ export default function App() {
     void persistConfigToServer({ dndMappings: defaults });
     scheduleAutoGitHubBackup({ dndMappings: defaults });
   }, [scheduleAutoGitHubBackup]);
-
-  const handleAddCustomDndSource = useCallback(
-    (source: CustomDndSource) => {
-      setCustomDndSources((prev) => {
-        const next = [...prev.filter((s) => s.id !== source.id), source];
-        saveCustomDndSources(next);
-        void persistConfigToServer({ customDndSources: next });
-        scheduleAutoGitHubBackup({ customDndSources: next });
-        return next;
-      });
-    },
-    [scheduleAutoGitHubBackup]
-  );
-
-  const handleRemoveCustomDndSource = useCallback(
-    (id: string) => {
-      let nextSourcesSnapshot: CustomDndSource[] = [];
-      setCustomDndSources((prev) => {
-        const next = prev.filter((s) => s.id !== id);
-        nextSourcesSnapshot = next;
-        saveCustomDndSources(next);
-        void persistConfigToServer({ customDndSources: next });
-        return next;
-      });
-      setDndMappings((prev) => {
-        const next: Partial<LeadDndMappingMap> = { ...prev };
-        for (const def of READY_LEAD_DEFINITIONS) {
-          const arr = next[def.id];
-          if (arr && arr.includes(id)) {
-            next[def.id] = arr.filter((item) => item !== id);
-          }
-        }
-        saveDndMappings(next);
-        void persistConfigToServer({ dndMappings: next });
-        scheduleAutoGitHubBackup({
-          dndMappings: next,
-          customDndSources: nextSourcesSnapshot,
-        });
-        return next;
-      });
-    },
-    [scheduleAutoGitHubBackup]
-  );
 
   useEffect(() => {
     return () => {
@@ -1078,9 +971,8 @@ export default function App() {
       ...cp,
       path: stripWrappingQuotes(cp.path),
     }));
-    const normalizedCustom = normalizeCustomConfigEntries(rawNextCustomPaths, customDndSources);
+    const normalizedCustom = normalizeCustomConfigEntries(rawNextCustomPaths);
     const nextCustomPaths = normalizedCustom.customPaths;
-    const nextCustomDndSources = normalizedCustom.customDndSources;
 
     // Clean any DND mappings referencing deleted custom paths
     const removedKeys = customPaths
@@ -1119,22 +1011,16 @@ export default function App() {
       saveLocalPaths(nextPaths);
       setCustomPaths(nextCustomPaths);
       saveCustomPaths(nextCustomPaths);
-      if (normalizedCustom.changed) {
-        setCustomDndSources(nextCustomDndSources);
-        saveCustomDndSources(nextCustomDndSources);
-      }
 
       await persistConfigToServer({
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDndSources,
       });
       scheduleAutoGitHubBackup({
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDndSources,
       });
 
       if (lastScannedFiles.length > 0) {
@@ -1199,7 +1085,6 @@ export default function App() {
         paths: overridePaths ?? paths,
         customPaths: overrideCustomPaths ?? customPaths,
         dndMappings,
-        customDndSources,
         callDetailsFilters,
         selectedLeadCounts,
         finalLeadColumns,
@@ -1210,7 +1095,6 @@ export default function App() {
       paths,
       customPaths,
       dndMappings,
-      customDndSources,
       callDetailsFilters,
       selectedLeadCounts,
       finalLeadColumns,
@@ -1225,10 +1109,8 @@ export default function App() {
 
       const nextPaths = parsed.paths ?? paths;
       const rawNextCustomPaths = parsed.customPaths ?? customPaths;
-      const rawNextCustomDnd = parsed.customDndSources ?? customDndSources;
-      const normalizedCustom = normalizeCustomConfigEntries(rawNextCustomPaths, rawNextCustomDnd);
+      const normalizedCustom = normalizeCustomConfigEntries(rawNextCustomPaths);
       const nextCustomPaths = normalizedCustom.customPaths;
-      const nextCustomDnd = normalizedCustom.customDndSources;
       const nextDndMappings = parsed.dndMappings
         ? { ...dndMappings, ...normalizeDndMappings(parsed.dndMappings) }
         : dndMappings;
@@ -1247,10 +1129,6 @@ export default function App() {
       if (parsed.customPaths) {
         setCustomPaths(nextCustomPaths);
         saveCustomPaths(nextCustomPaths);
-      }
-      if (parsed.customDndSources || normalizedCustom.changed) {
-        setCustomDndSources(nextCustomDnd);
-        saveCustomDndSources(nextCustomDnd);
       }
       if (parsed.dndMappings) {
         setDndMappings(nextDndMappings);
@@ -1272,7 +1150,6 @@ export default function App() {
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDnd,
         callDetailsFilters: nextCallFilters,
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
@@ -1281,7 +1158,6 @@ export default function App() {
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDnd,
         callDetailsFilters: nextCallFilters,
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
@@ -1318,9 +1194,6 @@ export default function App() {
       if (parsed.summary.dndLeadsCount > 0) {
         parts.push(`${parsed.summary.dndLeadsCount} lead DND rules`);
       }
-      if (parsed.summary.customDndCount > 0) {
-        parts.push(`${parsed.summary.customDndCount} custom DND sources`);
-      }
       if (parsed.summary.hasCallFilters) {
         parts.push('call filters');
       }
@@ -1340,7 +1213,6 @@ export default function App() {
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDnd,
         finalLeadColumns: nextFinalLeadColumns,
         summaryText,
       };
@@ -1348,7 +1220,6 @@ export default function App() {
     [
       paths,
       customPaths,
-      customDndSources,
       dndMappings,
       callDetailsFilters,
       selectedLeadCounts,
@@ -1421,7 +1292,6 @@ export default function App() {
               paths: nextPaths,
               customPaths: nextCustomPaths,
               dndMappings,
-              customDndSources,
               callDetailsFilters,
               selectedLeadCounts,
               finalLeadColumns,
@@ -1455,7 +1325,6 @@ export default function App() {
         paths,
         customPaths,
         dndMappings,
-        customDndSources,
         callDetailsFilters,
         selectedLeadCounts,
         finalLeadColumns,
@@ -1483,12 +1352,8 @@ export default function App() {
       }
 
       const nextPaths = { ...DEFAULT_PATHS, ...data.config.paths };
-      const normalizedCustom = normalizeCustomConfigEntries(
-        data.config.customPaths ?? [],
-        data.config.customDndSources ?? []
-      );
+      const normalizedCustom = normalizeCustomConfigEntries(data.config.customPaths ?? []);
       const nextCustomPaths = normalizedCustom.customPaths;
-      const nextCustomDnd = normalizedCustom.customDndSources;
       const nextDndMappings = data.config.dndMappings
         ? { ...clonePersistedDndMappings(), ...normalizeDndMappings(data.config.dndMappings) }
         : dndMappings;
@@ -1497,8 +1362,6 @@ export default function App() {
       saveLocalPaths(nextPaths);
       setCustomPaths(nextCustomPaths);
       saveCustomPaths(nextCustomPaths);
-      setCustomDndSources(nextCustomDnd);
-      saveCustomDndSources(nextCustomDnd);
       setDndMappings(nextDndMappings);
       saveDndMappings(nextDndMappings);
       if (data.config.callDetailsFilters) {
@@ -1546,7 +1409,6 @@ export default function App() {
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDnd,
         finalLeadColumns: nextFinalCols,
         summaryText,
       };
@@ -1858,56 +1720,22 @@ export default function App() {
         }
       });
 
-      const customDndTask =
-        customDndSources.length > 0
-          ? Promise.all(
-              customDndSources.map(async (customSrc) => {
-                if (abortController.signal.aborted) return;
-                const expectedName = getBaseFilename(customSrc.path);
-                const expectedTail = getTailPath(customSrc.path);
-                const matchedFile =
-                  manualMatchesRef.current[customSrc.id]?.file ||
-                  lastScannedFiles.find(
-                    (e) =>
-                      e.relPath &&
-                      expectedTail &&
-                      (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
-                  )?.file ||
-                  lastScannedFiles.find((e) => e.file.name.trim().toLowerCase() === expectedName)
-                    ?.file;
-
-                if (
-                  customSrc.fileType === 'URL' ||
-                  /^https?:\/\//i.test(customSrc.path) ||
-                  matchedFile
-                ) {
-                  await processCustomDndSourceClient(
-                    customSrc,
-                    matchedFile,
-                    undefined,
-                    abortController.signal
-                  );
-                }
-              })
-            )
-          : Promise.resolve();
-
-      await Promise.all([...runners, customDndTask]);
+      await Promise.all(runners);
       flushQueuePatches();
 
       if (abortController.signal.aborted) {
         setIsCancelled(true);
-        computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
+        computeClientMsisdnLists(callDetailsFilters, customPaths);
         setDataVersion((v) => v + 1);
         return;
       }
 
-      computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
+      computeClientMsisdnLists(callDetailsFilters, customPaths);
       setIsCompletedForSelection(true);
       setDataVersion((v) => v + 1);
 
       window.setTimeout(() => {
-        getReadyLeadSummaries(dndMappings, callDetailsFilters, customDndSources, customPaths);
+        getReadyLeadSummaries(dndMappings, callDetailsFilters, customPaths);
       }, 0);
     } catch (err) {
       if (isAbortError(err) || abortController.signal.aborted) {
@@ -2140,12 +1968,11 @@ export default function App() {
                 void persistConfigToServer({ callDetailsFilters: nextFilters });
                 scheduleAutoGitHubBackup({ callDetailsFilters: nextFilters });
                 window.setTimeout(() => {
-                  getReadyLeadSummaries(dndMappings, nextFilters, customDndSources, customPaths);
+                  getReadyLeadSummaries(dndMappings, nextFilters, customPaths);
                 }, 0);
               }}
               dataVersion={dataVersion}
               isProcessing={isProcessing}
-              customDndSources={customDndSources}
               customPaths={customPaths}
             />
           </div>
@@ -2159,7 +1986,6 @@ export default function App() {
               isActivePage={activePage === 'ready_leads'}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
-              customDndSources={customDndSources}
               customPaths={customPaths}
               onChangeDndMapping={handleChangeLeadDnd}
             />
@@ -2173,7 +1999,6 @@ export default function App() {
               isProcessing={isProcessing}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
-              customDndSources={customDndSources}
               customPaths={customPaths}
             />
           </div>
@@ -2187,7 +2012,6 @@ export default function App() {
               isActivePage={activePage === 'selected_lead'}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
-              customDndSources={customDndSources}
               customPaths={customPaths}
               selectedLeadCounts={selectedLeadCounts}
               onChangeSelectedLeadCount={handleChangeSelectedLeadCount}
@@ -2203,7 +2027,6 @@ export default function App() {
               isProcessing={isProcessing}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
-              customDndSources={customDndSources}
               customPaths={customPaths}
               selectedLeadCounts={selectedLeadCounts}
               finalLeadColumns={finalLeadColumns}
@@ -2241,7 +2064,6 @@ export default function App() {
         paths={paths}
         customPaths={customPaths}
         dndMappings={dndMappings}
-        customDndSources={customDndSources}
         selectedLeadCounts={selectedLeadCounts}
         finalLeadColumns={finalLeadColumns}
         filters={callDetailsFilters}
@@ -2258,8 +2080,6 @@ export default function App() {
         onBulkChangeSelectedLeadCounts={handleBulkChangeSelectedLeadCounts}
         onChangeFinalLeadColumns={handleChangeFinalLeadColumns}
         onResetFinalLeadColumns={handleResetFinalLeadColumns}
-        onAddCustomDndSource={handleAddCustomDndSource}
-        onRemoveCustomDndSource={handleRemoveCustomDndSource}
         onExportMappings={handleExportMappingsXlsx}
         onImportMappings={handleImportMappingsXlsx}
         githubStatus={githubStatus}

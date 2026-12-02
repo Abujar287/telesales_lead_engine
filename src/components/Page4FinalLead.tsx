@@ -4,13 +4,13 @@ import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 import {
   buildFinalLeadCombinedRows,
   exportFinalLeadToXlsx,
+  getClmMappingSummaries,
   getDatasetExportBlob,
   getFinalLeadSummaries,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
-  CustomDndSource,
   CustomPathDefinition,
   FinalLeadColumnRule,
   LeadDndMappingMap,
@@ -23,7 +23,6 @@ interface Page4FinalLeadProps {
   isProcessing: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   customPaths?: CustomPathDefinition[];
   selectedLeadCounts: SelectedLeadCountMap;
   finalLeadColumns: FinalLeadColumnRule[];
@@ -46,13 +45,17 @@ export const Page4FinalLead = memo(function Page4FinalLead({
   isProcessing,
   filters,
   dndMappings,
-  customDndSources = [],
   customPaths = [],
   selectedLeadCounts,
   finalLeadColumns,
   onOpenColumnManagement,
 }: Page4FinalLeadProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
+
+  const clmSummaries = useMemo(() => {
+    void dataVersion;
+    return getClmMappingSummaries(dndMappings, filters, customPaths);
+  }, [dataVersion, dndMappings, filters, customPaths]);
 
   const summaries = useMemo(() => {
     void dataVersion;
@@ -61,7 +64,6 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       filters,
       selectedLeadCounts,
       finalLeadColumns,
-      customDndSources,
       customPaths
     );
   }, [
@@ -70,7 +72,6 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     filters,
     selectedLeadCounts,
     finalLeadColumns,
-    customDndSources,
     customPaths,
   ]);
 
@@ -109,13 +110,14 @@ export const Page4FinalLead = memo(function Page4FinalLead({
             filters,
             selectedLeadCounts,
             finalLeadColumns,
-            10
+            10,
+            clmSummaries
           )
         );
       }
     }
     return map;
-  }, [dataVersion, summaries, dndMappings, filters, selectedLeadCounts, finalLeadColumns]);
+  }, [dataVersion, summaries, dndMappings, filters, selectedLeadCounts, finalLeadColumns, clmSummaries]);
 
   const handleDownloadCsv = (listName: ReadyLeadListId | 'all') => {
     const blob = getDatasetExportBlob({

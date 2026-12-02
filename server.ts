@@ -8,7 +8,6 @@ import * as XLSX from 'xlsx';
 import { createServer as createViteServer } from 'vite';
 import {
   CLM_MAPPING_DEFINITIONS,
-  DEFAULT_CUSTOM_DND_SOURCES,
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_FINAL_LEAD_COLUMNS,
@@ -20,7 +19,6 @@ import type {
   BuiltInPathFieldDefinition,
   CallDetailsFilterConfig,
   ClmMappingId,
-  CustomDndSource,
   CustomPathDefinition,
   DashboardSummary,
   FileLoadResult,
@@ -78,7 +76,6 @@ interface FullConfigFileData {
   paths: PathMap;
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
@@ -177,27 +174,6 @@ function sanitizeDndMappings(input: unknown): Partial<LeadDndMappingMap> | undef
     );
   }
   return hasAny ? out : undefined;
-}
-
-function sanitizeCustomDndSources(input: unknown): CustomDndSource[] | undefined {
-  if (!Array.isArray(input)) return undefined;
-  const seen = new Set<string>();
-  const out: CustomDndSource[] = [];
-  for (const item of input) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-    const label = typeof rec.label === 'string' ? rec.label.trim() : id;
-    const sourcePath = typeof rec.path === 'string' ? rec.path.trim() : '';
-    const rawType = typeof rec.fileType === 'string' ? rec.fileType.toUpperCase() : 'XLSX';
-    const fileType: CustomDndSource['fileType'] =
-      rawType === 'CSV' || rawType === 'URL' ? rawType : 'XLSX';
-    if (id && sourcePath && !seen.has(id)) {
-      seen.add(id);
-      out.push({ id, label: label || id, path: sourcePath, fileType });
-    }
-  }
-  return out;
 }
 
 const DEFAULT_GITHUB_REPO = (process.env.GITHUB_REPO || 'Abujar287/telesales_lead_engine').trim();
@@ -310,8 +286,6 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
           paths: sanitizePaths(parsed.paths),
           customPaths: sanitizeCustomPaths(parsed.customPaths) ?? [...DEFAULT_CUSTOM_PATHS],
           dndMappings: sanitizeDndMappings(parsed.dndMappings) ?? { ...DEFAULT_DND_MAPPINGS },
-          customDndSources:
-            sanitizeCustomDndSources(parsed.customDndSources) ?? [...DEFAULT_CUSTOM_DND_SOURCES],
           callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
           selectedLeadCounts:
             sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
@@ -326,7 +300,6 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
         paths: sanitizePaths(parsed),
         customPaths: [...DEFAULT_CUSTOM_PATHS],
         dndMappings: { ...DEFAULT_DND_MAPPINGS },
-        customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
         selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
         finalLeadColumns: [...DEFAULT_FINAL_LEAD_COLUMNS],
         githubSync: sanitizeGitHubSettings(undefined),
@@ -339,7 +312,6 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
     paths: { ...DEFAULT_PATHS },
     customPaths: [...DEFAULT_CUSTOM_PATHS],
     dndMappings: { ...DEFAULT_DND_MAPPINGS },
-    customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
     selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
     finalLeadColumns: [...DEFAULT_FINAL_LEAD_COLUMNS],
     githubSync: sanitizeGitHubSettings(undefined),
@@ -411,23 +383,6 @@ async function syncPersistedDefaultsToCode(data: FullConfigFileData): Promise<vo
       }
     }
 
-    if (data.customDndSources !== undefined) {
-      const nextCode = replaceMarkerSection(
-        code,
-        '// [PERSISTED_CUSTOM_DND_SOURCES_START]',
-        '// [PERSISTED_CUSTOM_DND_SOURCES_END]',
-        `export const DEFAULT_CUSTOM_DND_SOURCES: CustomDndSource[] = ${JSON.stringify(
-          data.customDndSources,
-          null,
-          2
-        )};`
-      );
-      if (nextCode !== code) {
-        code = nextCode;
-        changed = true;
-      }
-    }
-
     if (data.selectedLeadCounts !== undefined) {
       const nextCode = replaceMarkerSection(
         code,
@@ -480,9 +435,6 @@ async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
   if (data.dndMappings !== undefined) {
     payload.dndMappings = data.dndMappings;
   }
-  if (data.customDndSources !== undefined) {
-    payload.customDndSources = data.customDndSources;
-  }
   if (data.callDetailsFilters !== undefined) {
     payload.callDetailsFilters = data.callDetailsFilters;
   }
@@ -514,7 +466,6 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
           paths: sanitizePaths(parsed.paths),
           customPaths: sanitizeCustomPaths(parsed.customPaths),
           dndMappings: sanitizeDndMappings(parsed.dndMappings),
-          customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
           callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
           selectedLeadCounts: sanitizeSelectedLeadCounts(parsed.selectedLeadCounts),
           finalLeadColumns: sanitizeFinalLeadColumns(parsed.finalLeadColumns),
@@ -530,7 +481,6 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
     existing &&
     (existing.customPaths !== undefined ||
       existing.dndMappings !== undefined ||
-      existing.customDndSources !== undefined ||
       existing.callDetailsFilters !== undefined ||
       existing.selectedLeadCounts !== undefined ||
       existing.githubSync !== undefined)
@@ -539,7 +489,6 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
       paths,
       customPaths: existing.customPaths,
       dndMappings: existing.dndMappings,
-      customDndSources: existing.customDndSources,
       callDetailsFilters: existing.callDetailsFilters,
       selectedLeadCounts: existing.selectedLeadCounts,
       githubSync: existing.githubSync,
@@ -1462,7 +1411,6 @@ async function startServer() {
         ? req.body.paths
         : req.body?.customPaths === undefined &&
           req.body?.dndMappings === undefined &&
-          req.body?.customDndSources === undefined &&
           req.body?.callDetailsFilters === undefined &&
           req.body?.selectedLeadCounts === undefined &&
           req.body?.finalLeadColumns === undefined &&
@@ -1478,10 +1426,6 @@ async function startServer() {
       req.body?.dndMappings !== undefined
         ? sanitizeDndMappings(req.body.dndMappings) ?? {}
         : existing.dndMappings;
-    const nextCustomDndSources =
-      req.body?.customDndSources !== undefined
-        ? sanitizeCustomDndSources(req.body.customDndSources) ?? []
-        : existing.customDndSources;
     const nextCallFilters =
       req.body?.callDetailsFilters !== undefined
         ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
@@ -1503,7 +1447,6 @@ async function startServer() {
       paths: nextPaths,
       customPaths: nextCustomPaths,
       dndMappings: nextDndMappings,
-      customDndSources: nextCustomDndSources,
       ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
       ...(nextSelectedLeadCounts ? { selectedLeadCounts: nextSelectedLeadCounts } : {}),
       ...(nextFinalLeadColumns ? { finalLeadColumns: nextFinalLeadColumns } : {}),
@@ -1704,10 +1647,6 @@ async function startServer() {
         req.body?.dndMappings !== undefined
           ? sanitizeDndMappings(req.body.dndMappings) ?? {}
           : existing.dndMappings ?? {};
-      const nextCustomDndSources =
-        req.body?.customDndSources !== undefined
-          ? sanitizeCustomDndSources(req.body.customDndSources) ?? []
-          : existing.customDndSources ?? [];
       const nextCallFilters =
         req.body?.callDetailsFilters !== undefined
           ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
@@ -1731,7 +1670,6 @@ async function startServer() {
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDndSources,
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
@@ -1776,7 +1714,6 @@ async function startServer() {
         paths: nextPaths,
         customPaths: nextCustomPaths,
         dndMappings: nextDndMappings,
-        customDndSources: nextCustomDndSources,
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
@@ -1919,8 +1856,6 @@ async function startServer() {
               paths: sanitizePaths(parsed.paths),
               customPaths: sanitizeCustomPaths(parsed.customPaths) ?? [...DEFAULT_CUSTOM_PATHS],
               dndMappings: sanitizeDndMappings(parsed.dndMappings) ?? { ...DEFAULT_DND_MAPPINGS },
-              customDndSources:
-                sanitizeCustomDndSources(parsed.customDndSources) ?? [...DEFAULT_CUSTOM_DND_SOURCES],
               ...(sanitizeCallDetailsFilters(parsed.callDetailsFilters)
                 ? { callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters) }
                 : {}),
@@ -1938,7 +1873,6 @@ async function startServer() {
               paths: sanitizePaths(parsed),
               customPaths: existing.customPaths ?? [...DEFAULT_CUSTOM_PATHS],
               dndMappings: existing.dndMappings ?? { ...DEFAULT_DND_MAPPINGS },
-              customDndSources: existing.customDndSources ?? [...DEFAULT_CUSTOM_DND_SOURCES],
               ...(existing.callDetailsFilters
                 ? { callDetailsFilters: existing.callDetailsFilters }
                 : {}),

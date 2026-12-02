@@ -4,7 +4,6 @@ import type {
   CallDetailsFilterConfig,
   ClmMappingId,
   ClmMappingSummary,
-  CustomDndSource,
   CustomPathDefinition,
   DatasetPreviewResponse,
   DndListId,
@@ -381,6 +380,37 @@ interface PrecomputedWorkerData {
   plus45Canonicalized?: boolean;
 }
 
+function buildNormColMap(columns: string[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (let i = 0; i < columns.length; i++) {
+    const norm = columns[i].trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (norm && !map.has(norm)) map.set(norm, i);
+  }
+  return map;
+}
+
+function ensureLeadMappingCol(dataset: CachedSourceDataset): {
+  columns: string[];
+  clmColIdx: number;
+} {
+  let columns = dataset.columns;
+  let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
+  if (clmColIdx < 0) {
+    clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    if (clmColIdx >= 0) {
+      columns = [...columns];
+      columns[clmColIdx] = 'lead_mapping';
+      dataset.columns = columns;
+    }
+  }
+  if (clmColIdx < 0) {
+    columns = [...columns, 'lead_mapping'];
+    clmColIdx = columns.length - 1;
+    dataset.columns = columns;
+  }
+  return { columns, clmColIdx };
+}
+
 function applyPostProcessingRules(
   def: PathFieldDefinition,
   rawDataset: CachedSourceDataset,
@@ -465,35 +495,14 @@ function applyPostProcessingRules(
     let bucketCodes = precomputed?.mainCohortBucketCodes;
 
     if (!precomputed?.mainCohortClmApplied || !bucketCodes) {
-      let statusColIdx = columns.indexOf('Customer_Status_Details');
-      if (statusColIdx < 0) {
-        statusColIdx = columns.findIndex(
-          (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'customerstatusdetails'
-        );
-      }
-      const sbuColIdx = columns.findIndex(
-        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'mainsbu'
-      );
-      const yearColIdx = columns.findIndex(
-        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
-      );
-      const maxPlacedColIdx = columns.findIndex(
-        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'maxplaceddate'
-      );
-      let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
-      if (clmColIdx < 0) {
-        clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
-        if (clmColIdx >= 0) {
-          columns = [...columns];
-          columns[clmColIdx] = 'lead_mapping';
-          dataset.columns = columns;
-        }
-      }
-      if (clmColIdx < 0) {
-        columns = [...columns, 'lead_mapping'];
-        clmColIdx = columns.length - 1;
-        dataset.columns = columns;
-      }
+      const colMap = buildNormColMap(columns);
+      const statusColIdx = colMap.get('customerstatusdetails') ?? -1;
+      const sbuColIdx = colMap.get('mainsbu') ?? -1;
+      const yearColIdx = colMap.get('lastservedyear') ?? -1;
+      const maxPlacedColIdx = colMap.get('maxplaceddate') ?? -1;
+      const ensured = ensureLeadMappingCol(dataset);
+      columns = ensured.columns;
+      const clmColIdx = ensured.clmColIdx;
 
       bucketCodes = new Uint8Array(dataset.rowTuples.length);
       for (let i = 0; i < dataset.rowTuples.length; i++) {
@@ -567,25 +576,11 @@ function applyPostProcessingRules(
   }
 
   if (def.key === 'plus_45') {
-    let columns = dataset.columns;
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
-    if (clmIdx < 0) {
-      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
-      if (clmIdx >= 0) {
-        columns = [...columns];
-        columns[clmIdx] = 'lead_mapping';
-        dataset.columns = columns;
-      }
-    }
-    if (clmIdx < 0) {
-      columns = [...columns, 'lead_mapping'];
-      clmIdx = columns.length - 1;
-      dataset.columns = columns;
-    }
-    const statusColIdx = columns.findIndex((c) => {
-      const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
-      return n === 'customerstatusdetails' || n === 'customerstatus';
-    });
+    const ensured = ensureLeadMappingCol(dataset);
+    const columns = ensured.columns;
+    const clmIdx = ensured.clmColIdx;
+    const colMap = buildNormColMap(columns);
+    const statusColIdx = colMap.get('customerstatusdetails') ?? colMap.get('customerstatus') ?? -1;
 
     const bucketCodes = new Uint8Array(dataset.rowTuples.length);
     for (let i = 0; i < dataset.rowTuples.length; i++) {
@@ -622,31 +617,13 @@ function applyPostProcessingRules(
   }
 
   if (def.key === 'external_cold_main_raw') {
-    let columns = dataset.columns;
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
-    if (clmIdx < 0) {
-      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
-      if (clmIdx >= 0) {
-        columns = [...columns];
-        columns[clmIdx] = 'lead_mapping';
-        dataset.columns = columns;
-      }
-    }
-    if (clmIdx < 0) {
-      columns = [...columns, 'lead_mapping'];
-      clmIdx = columns.length - 1;
-      dataset.columns = columns;
-    }
-    const cityColIdx = columns.findIndex((c) => {
-      const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
-      return n === 'city' || n === 'cityname' || n === 'district';
-    });
-    const leadSourceColIdx = columns.findIndex(
-      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'leadsource'
-    );
-    const usedColIdx = columns.findIndex(
-      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'usedornotused'
-    );
+    const ensured = ensureLeadMappingCol(dataset);
+    const columns = ensured.columns;
+    const clmIdx = ensured.clmColIdx;
+    const colMap = buildNormColMap(columns);
+    const cityColIdx = colMap.get('city') ?? colMap.get('cityname') ?? colMap.get('district') ?? -1;
+    const leadSourceColIdx = colMap.get('leadsource') ?? -1;
+    const usedColIdx = colMap.get('usedornotused') ?? -1;
 
     const allMsisdns =
       precomputed?.rowMsisdns ?? extractRowNormalizedMsisdns(columns, dataset.rowTuples);
@@ -747,24 +724,11 @@ function applyPostProcessingRules(
       mainLeadColIdx = columns.length - 1;
       dataset.columns = columns;
     }
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
-    if (clmIdx < 0) {
-      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
-      if (clmIdx >= 0) {
-        columns = [...columns];
-        columns[clmIdx] = 'lead_mapping';
-        dataset.columns = columns;
-      }
-    }
-    if (clmIdx < 0) {
-      columns = [...columns, 'lead_mapping'];
-      clmIdx = columns.length - 1;
-      dataset.columns = columns;
-    }
+    const ensured = ensureLeadMappingCol(dataset);
+    columns = ensured.columns;
+    const clmIdx = ensured.clmColIdx;
 
-    const regYearColIdx = columns.findIndex(
-      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'regyear'
-    );
+    const regYearColIdx = buildNormColMap(columns).get('regyear') ?? -1;
 
     const bucketCodes = new Uint8Array(dataset.rowTuples.length);
     for (let i = 0; i < dataset.rowTuples.length; i++) {
@@ -809,21 +773,9 @@ function applyPostProcessingRules(
 
   const leadEntry = sourceToLeadMap[def.key];
   if (leadEntry) {
-    let columns = dataset.columns;
-    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'lead_mapping');
-    if (clmIdx < 0) {
-      clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
-      if (clmIdx >= 0) {
-        columns = [...columns];
-        columns[clmIdx] = 'lead_mapping';
-        dataset.columns = columns;
-      }
-    }
-    if (clmIdx < 0) {
-      columns = [...columns, 'lead_mapping'];
-      clmIdx = columns.length - 1;
-      dataset.columns = columns;
-    }
+    const ensured = ensureLeadMappingCol(dataset);
+    const columns = ensured.columns;
+    const clmIdx = ensured.clmColIdx;
     for (let i = 0; i < dataset.rowTuples.length; i++) {
       dataset.rowTuples[i][clmIdx] = leadEntry.clmValue;
     }
@@ -1812,7 +1764,6 @@ const READY_LEAD_SPECS: Array<{
 ];
 
 export function getAvailableDndOptionGroups(
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): {
   dndLists: MsisdnListId[];
@@ -1841,7 +1792,6 @@ export function getAvailableDndOptionGroups(
       'retention_ans',
       'never_ans_list',
       ...customExcludePathIds,
-      ...customDndSources.map((s) => s.id),
     ],
     readyMsisdnLists: [
       'main_cohort',
@@ -1977,10 +1927,17 @@ function getFilteredLeadCountsFast(
   return summary;
 }
 
-function getFilteredLeadDataset(
+function buildFiltersKey(filters?: CallDetailsFilterConfig): string {
+  if (!filters) return 'static';
+  const a = filters.acquisition;
+  const r = filters.retention;
+  return `${a.acquisition_dial.startDate}:${a.acquisition_dial.endDate}|${a.acquisition_ans.startDate}:${a.acquisition_ans.endDate}|${r.dial.startDate}:${r.dial.endDate}|${r.answer.startDate}:${r.answer.endDate}`;
+}
+
+function getFilteredLeadDatasetInternal(
   leadId: ReadyLeadListId,
   mappedDndIds: MsisdnListId[],
-  filters?: CallDetailsFilterConfig
+  filtersKey: string
 ): FilteredLeadEntry | null {
   const lead = cachedLeadDatasets[leadId];
   if (!lead) return null;
@@ -1997,11 +1954,6 @@ function getFilteredLeadDataset(
     };
   }
 
-  if (filters) {
-    computeClientMsisdnLists(filters);
-  }
-
-  const filtersKey = filters ? JSON.stringify(filters) : 'static';
   const cacheKey = `${leadId}|${cleanIds.join(',')}|${filtersKey}`;
   const cached = cachedLeadFilteredRowsCache.get(cacheKey);
   if (cached) return cached;
@@ -2060,16 +2012,26 @@ function getFilteredLeadDataset(
   return out;
 }
 
+function getFilteredLeadDataset(
+  leadId: ReadyLeadListId,
+  mappedDndIds: MsisdnListId[],
+  filters?: CallDetailsFilterConfig
+): FilteredLeadEntry | null {
+  if (filters) {
+    computeClientMsisdnLists(filters);
+  }
+  return getFilteredLeadDatasetInternal(leadId, mappedDndIds, buildFiltersKey(filters));
+}
+
 export function getReadyLeadSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ReadyLeadSummary[] {
   if (filters) {
-    computeClientMsisdnLists(filters, customDndSources, customPaths);
+    computeClientMsisdnLists(filters, customPaths);
   }
-  const filtersKey = filters ? JSON.stringify(filters) : 'static';
+  const filtersKey = buildFiltersKey(filters);
   return READY_LEAD_SPECS.map((spec) => {
     const mappedDndIds = dndMappings?.[spec.id] ?? [];
     const counts = getFilteredLeadCountsFast(spec.id, mappedDndIds, filtersKey);
@@ -2089,17 +2051,16 @@ export function getReadyLeadSummaries(
 export function getClmMappingSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ClmMappingSummary[] {
   if (filters) {
-    computeClientMsisdnLists(filters, customDndSources, customPaths);
+    computeClientMsisdnLists(filters, customPaths);
   }
 
   // Retention lead CLM counts
   const retentionLead = cachedLeadDatasets.retention_lead;
   const retentionDndIds = (dndMappings?.retention_lead ?? []).filter(Boolean);
-  const filtersKey = filters ? JSON.stringify(filters) : 'static';
+  const filtersKey = buildFiltersKey(filters);
   const retCacheKey = `retention_clm|${retentionDndIds.join(',')}|${filtersKey}`;
 
   let retBucketCounts = retentionLead ? cachedRetentionClmCountsCache.get(retCacheKey) : undefined;
@@ -2107,7 +2068,7 @@ export function getClmMappingSummaries(
     retBucketCounts = new Array<number>(RETENTION_CLM_LIST_IDS.length).fill(0);
     const codes = retentionLead.rowBucketCodes;
     if (codes) {
-      const filtered = getFilteredLeadDataset('retention_lead', retentionDndIds, filters);
+      const filtered = getFilteredLeadDatasetInternal('retention_lead', retentionDndIds, filtersKey);
       if (filtered) {
         if (filtered.indices) {
           const idxs = filtered.indices;
@@ -2139,7 +2100,7 @@ export function getClmMappingSummaries(
     zeroBucketCounts = [0, 0];
     const codes = zeroLead.rowBucketCodes;
     if (codes) {
-      const filtered = getFilteredLeadDataset('zero_served_lead', zeroDndIds, filters);
+      const filtered = getFilteredLeadDatasetInternal('zero_served_lead', zeroDndIds, filtersKey);
       if (filtered) {
         if (filtered.indices) {
           const idxs = filtered.indices;
@@ -2171,7 +2132,7 @@ export function getClmMappingSummaries(
     internalBucketCounts = [0, 0];
     const codes = internalLead.rowBucketCodes;
     if (codes) {
-      const filtered = getFilteredLeadDataset('internal_aqn_lead', internalDndIds, filters);
+      const filtered = getFilteredLeadDatasetInternal('internal_aqn_lead', internalDndIds, filtersKey);
       if (filtered) {
         if (filtered.indices) {
           const idxs = filtered.indices;
@@ -2201,7 +2162,7 @@ export function getClmMappingSummaries(
     plus80BucketCounts = [0, 0, 0];
     const codes = plus80Lead.rowBucketCodes;
     if (codes) {
-      const filtered = getFilteredLeadDataset('plus_80_sec_lead', plus80DndIds, filters);
+      const filtered = getFilteredLeadDatasetInternal('plus_80_sec_lead', plus80DndIds, filtersKey);
       if (filtered) {
         if (filtered.indices) {
           const idxs = filtered.indices;
@@ -2233,7 +2194,7 @@ export function getClmMappingSummaries(
     extBucketCounts = [0, 0, 0, 0, 0, 0, 0];
     const codes = extLead.rowBucketCodes;
     if (codes) {
-      const filtered = getFilteredLeadDataset('external_aqn_lead', extDndIds, filters);
+      const filtered = getFilteredLeadDatasetInternal('external_aqn_lead', extDndIds, filtersKey);
       if (filtered) {
         if (filtered.indices) {
           const idxs = filtered.indices;
@@ -2350,10 +2311,9 @@ export function getClmMappingSummaries(
 export function getRetentionClmSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
     (s) => s.listName === 'retention_lead'
   );
 }
@@ -2361,10 +2321,9 @@ export function getRetentionClmSummaries(
 export function getZeroServedClmSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
     (s) => s.listName === 'zero_served_lead'
   );
 }
@@ -2372,10 +2331,9 @@ export function getZeroServedClmSummaries(
 export function getInternalAqnClmSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
     (s) => s.listName === 'internal_aqn_lead'
   );
 }
@@ -2383,10 +2341,9 @@ export function getInternalAqnClmSummaries(
 export function getPlus80ClmSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
     (s) => s.listName === 'plus_80_sec_lead'
   );
 }
@@ -2394,10 +2351,9 @@ export function getPlus80ClmSummaries(
 export function getExternalAqnClmSummaries(
   dndMappings?: Partial<LeadDndMappingMap>,
   filters?: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
     (s) => s.listName === 'external_aqn_lead'
   );
 }
@@ -2821,9 +2777,10 @@ export function buildFinalLeadCombinedRows(
   filters: CallDetailsFilterConfig | undefined,
   selectedLeadCounts: SelectedLeadCountMap,
   columnRules: FinalLeadColumnRule[] = [],
-  maxRows?: number
+  maxRows?: number,
+  precomputedSummaries?: ClmMappingSummary[]
 ): FinalLeadCombinedResult {
-  const summaries = getClmMappingSummaries(dndMappings, filters);
+  const summaries = precomputedSummaries ?? getClmMappingSummaries(dndMappings, filters);
   const targetDefs =
     listName === 'all'
       ? summaries
@@ -2848,30 +2805,6 @@ export function buildFinalLeadCombinedRows(
   const activeSegments = segments.filter((seg) => seg.selectedCount > 0);
 
   const unionCols = getSourceColumnsUnionForList(listName);
-  // Also include columns discovered from active segments in case cache differed
-  const resolvedCache = new Map<
-    ClmMappingId,
-    { columns: string[]; rowTuples: string[][]; indices: Int32Array | null }
-  >();
-  for (const seg of activeSegments) {
-    const ds = resolveDatasetForTarget({
-      kind: 'clm_mapping',
-      clmId: seg.clmId,
-      listName: seg.listName,
-      title: seg.clmId,
-      subtitle: '',
-      dndIds: dndMappings[seg.listName] ?? [],
-      filters,
-      limit: seg.selectedCount,
-    });
-    if (ds) {
-      resolvedCache.set(seg.clmId, ds);
-      for (const col of ds.columns) {
-        if (col && !unionCols.includes(col)) unionCols.push(col);
-      }
-    }
-  }
-
   const effectiveRules = resolveEffectiveProjectionRules(unionCols, columnRules);
   const outputColumns = effectiveRules.map((r) => r.outputName.trim());
 
@@ -2890,7 +2823,16 @@ export function buildFinalLeadCombinedRows(
 
   for (const seg of activeSegments) {
     if (rowTuples.length >= capTotal) break;
-    const ds = resolvedCache.get(seg.clmId);
+    const ds = resolveDatasetForTarget({
+      kind: 'clm_mapping',
+      clmId: seg.clmId,
+      listName: seg.listName,
+      title: seg.clmId,
+      subtitle: '',
+      dndIds: dndMappings[seg.listName] ?? [],
+      filters,
+      limit: Math.min(seg.selectedCount, capTotal - rowTuples.length),
+    });
     if (!ds) continue;
 
     const srcCount = ds.indices ? ds.indices.length : ds.rowTuples.length;
@@ -2961,15 +2903,9 @@ export function getFinalLeadSummaries(
   filters: CallDetailsFilterConfig | undefined,
   selectedLeadCounts: SelectedLeadCountMap,
   columnRules: FinalLeadColumnRule[] = [],
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): FinalLeadListSummary[] {
-  const clmSummaries = getClmMappingSummaries(
-    dndMappings,
-    filters,
-    customDndSources,
-    customPaths
-  );
+  const clmSummaries = getClmMappingSummaries(dndMappings, filters, customPaths);
 
   const orderedListNames: ReadyLeadListId[] = [];
   const listSet = new Set<ReadyLeadListId>();
@@ -3024,6 +2960,8 @@ export function exportFinalLeadToXlsx(
     today.getDate()
   ).padStart(2, '0')}`;
 
+  const clmSummaries = getClmMappingSummaries(dndMappings, filters);
+
   if (listName === 'all') {
     const summaries = getFinalLeadSummaries(
       dndMappings,
@@ -3057,7 +2995,9 @@ export function exportFinalLeadToXlsx(
         dndMappings,
         filters,
         selectedLeadCounts,
-        columnRules
+        columnRules,
+        undefined,
+        clmSummaries
       );
       if (combined.columns.length === 0) continue;
       const aoa: string[][] = [combined.columns, ...combined.rowTuples];
@@ -3075,7 +3015,9 @@ export function exportFinalLeadToXlsx(
     dndMappings,
     filters,
     selectedLeadCounts,
-    columnRules
+    columnRules,
+    undefined,
+    clmSummaries
   );
   if (combined.columns.length === 0 || combined.rowTuples.length === 0) return;
   const aoa: string[][] = [combined.columns, ...combined.rowTuples];
@@ -3302,163 +3244,13 @@ const LEAD_SOURCE_SPECS: Array<{
   { id: 'info_call', sourceKey: 'info_call', sourceLabel: 'info_calls.xlsx' },
 ];
 
-export async function processCustomDndSourceClient(
-  source: CustomDndSource,
-  file?: File,
-  onProgress?: ProgressCallback,
-  signal?: AbortSignal
-): Promise<{ rowCount: number; error?: string }> {
-  const virtualDef: PathFieldDefinition = {
-    key: 'manual_exclude',
-    segment: 'system_excludes',
-    fileType: source.fileType === 'URL' ? 'GOOGLE SHEET - AUTO' : source.fileType,
-    label: source.label,
-    defaultPath: source.path,
-  };
-
-  try {
-    if (signal?.aborted) {
-      throw new DOMException('Cancelled', 'AbortError');
-    }
-
-    let msisdns: string[] = [];
-
-    if (source.fileType === 'URL' || /^https?:\/\//i.test(source.path.trim())) {
-      onProgress?.(10, 'Fetching custom DND URL');
-      const csvFile = await fetchCsvUrlAsFile(
-        source.path.trim(),
-        onProgress,
-        signal,
-        'Downloading custom DND CSV'
-      );
-      if (typeof Worker !== 'undefined') {
-        const out = await runParseWorkerTask(
-          { kind: 'csv_standard', file: csvFile, computeUniqueMsisdns: true },
-          55,
-          'Streaming CSV',
-          onProgress,
-          signal
-        );
-        msisdns = out.uniqueMsisdns ?? [];
-      } else {
-        const csvText = await csvFile.text();
-        const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: true });
-        const normalized = await normalizeRecordsToTuplesIncremental(
-          parsedRaw.rawRows,
-          60,
-          95,
-          onProgress,
-          'Extracting MSISDNs'
-        );
-        msisdns = extractUniqueMsisdns({
-          key: virtualDef.key,
-          segment: 'system_excludes',
-          columns: normalized.columns,
-          rowTuples: normalized.rowTuples,
-        });
-      }
-    } else if (file) {
-      const lower = file.name.toLowerCase();
-      const isExcelExt =
-        lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.xlsb');
-      const isCsv =
-        !isExcelExt &&
-        (source.fileType === 'CSV' || lower.endsWith('.csv') || lower.endsWith('.txt'));
-      if (typeof Worker !== 'undefined') {
-        const out = await runParseWorkerTask(
-          {
-            kind: isCsv ? 'csv_standard' : 'xlsx_single',
-            file,
-            computeUniqueMsisdns: true,
-          },
-          10,
-          isCsv ? 'Streaming CSV' : 'Decoding XLSX',
-          onProgress,
-          signal
-        );
-        msisdns = out.uniqueMsisdns ?? [];
-      } else {
-        const bytes = await readFileBytesFast(file, onProgress, 'Reading file', signal);
-        let columns: string[] = [];
-        let rowTuples: string[][] = [];
-        if (isCsv) {
-          const text = new TextDecoder('utf-8').decode(bytes);
-          const parsedRaw = parseCsvRawWithPapa(text, { autoSep: true });
-          const normalized = await normalizeRecordsToTuplesIncremental(
-            parsedRaw.rawRows,
-            45,
-            95,
-            onProgress,
-            'Extracting MSISDNs'
-          );
-          columns = normalized.columns;
-          rowTuples = normalized.rowTuples;
-        } else {
-          const workbook = XLSX.read(bytes, {
-            type: 'array',
-            dense: true,
-            cellDates: true,
-            cellStyles: false,
-            cellFormula: false,
-            cellHTML: false,
-          });
-          const firstSheet = workbook.SheetNames[0];
-          if (!firstSheet) throw new Error(`No worksheets found in ${file.name}`);
-          const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-            workbook.Sheets[firstSheet],
-            {
-              defval: '',
-              raw: false,
-            }
-          );
-          const normalized = await normalizeRecordsToTuplesIncremental(
-            rawRows,
-            65,
-            95,
-            onProgress,
-            'Extracting MSISDNs'
-          );
-          columns = normalized.columns;
-          rowTuples = normalized.rowTuples;
-        }
-        msisdns = extractUniqueMsisdns({
-          key: virtualDef.key,
-          segment: 'system_excludes',
-          columns,
-          rowTuples,
-        });
-      }
-    } else {
-      return { rowCount: 0, error: 'Select the local folder containing this file first.' };
-    }
-
-    cachedStaticMsisdnLists[source.id] = msisdns;
-    cachedStaticMsisdnSets[source.id] = new Set(msisdns);
-    cachedFilterCache = null;
-    cachedLeadCountsCache.clear();
-    cachedLeadFilteredRowsCache.clear();
-    cachedRetentionClmCountsCache.clear();
-    onProgress?.(100, 'Done');
-    return { rowCount: msisdns.length };
-  } catch (err) {
-    if (isAbortError(err)) {
-      throw err;
-    }
-    const msg = err instanceof Error ? err.message : 'Failed to load custom DND source';
-    return { rowCount: 0, error: msg };
-  }
-}
-
 export function computeClientMsisdnLists(
   filters: CallDetailsFilterConfig,
-  customDndSources: CustomDndSource[] = [],
   customPaths: CustomPathDefinition[] = []
 ): MsisdnListsResponse {
-  const cacheKey = JSON.stringify({
-    filters,
-    customIds: customDndSources.map((s) => s.id),
-    customPathKeys: customPaths.map((p) => `${p.key}:${p.segment}`),
-  });
+  const customPathKeyStr =
+    customPaths.length > 0 ? customPaths.map((p) => `${p.key}:${p.segment}`).join(',') : '';
+  const cacheKey = `${buildFiltersKey(filters)}||${customPathKeyStr}`;
   if (cachedFilterCache && cachedFilterCache.key === cacheKey) {
     return cachedFilterCache.response;
   }
@@ -3490,18 +3282,6 @@ export function computeClientMsisdnLists(
       sourceLabel: cp.path.replace(/\\/g, '/').split('/').pop() || cp.label || cp.key,
       rowCount: list.length,
       isLoaded: Boolean(ds),
-    });
-  }
-
-  for (const custom of customDndSources) {
-    const list = cachedStaticMsisdnLists[custom.id] ?? [];
-    nextLists[custom.id] = list;
-    dndLists.push({
-      id: custom.id,
-      group: 'dnd',
-      sourceLabel: custom.label || custom.path,
-      rowCount: list.length,
-      isLoaded: custom.id in cachedStaticMsisdnLists,
     });
   }
 

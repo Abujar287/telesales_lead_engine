@@ -11,7 +11,6 @@ import {
 import type {
   CallDetailsFilterConfig,
   ClmMappingId,
-  CustomDndSource,
   CustomPathDefinition,
   FinalLeadColumnRule,
   LeadDndMappingMap,
@@ -27,7 +26,6 @@ export interface ExportMappingPayload {
   paths: PathMap;
   customPaths: CustomPathDefinition[];
   dndMappings: Partial<LeadDndMappingMap>;
-  customDndSources: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
@@ -37,7 +35,6 @@ export interface ImportedMappingResult {
   paths?: PathMap;
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
@@ -45,7 +42,6 @@ export interface ImportedMappingResult {
     builtInPathsCount: number;
     customPathsCount: number;
     dndLeadsCount: number;
-    customDndCount: number;
     hasCallFilters: boolean;
     selectedLeadsCount: number;
     finalLeadColumnsCount: number;
@@ -152,20 +148,7 @@ export function exportAllMappingsToXlsx(payload: ExportMappingPayload): void {
   wsDnd['!cols'] = [{ wch: 28 }, { wch: 90 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(wb, wsDnd, 'DND_Mapping');
 
-  // Sheet 3: Custom_DND_Sources
-  const customDndRows = payload.customDndSources.map((src) => ({
-    id: src.id,
-    label: src.label,
-    fileType: src.fileType,
-    path: src.path,
-  }));
-  const wsCustomDnd = XLSX.utils.json_to_sheet(customDndRows, {
-    header: ['id', 'label', 'fileType', 'path'],
-  });
-  wsCustomDnd['!cols'] = [{ wch: 26 }, { wch: 30 }, { wch: 12 }, { wch: 64 }];
-  XLSX.utils.book_append_sheet(wb, wsCustomDnd, 'Custom_DND_Sources');
-
-  // Sheet 4: Call_Filters
+  // Sheet 3: Call_Filters
   if (payload.callDetailsFilters) {
     const f = payload.callDetailsFilters;
     const filterRows = [
@@ -282,7 +265,6 @@ export async function parseMappingsFromXlsxFile(
 
   const pathsSheet = findSheetByNames(wb, ['source_paths', 'paths', 'path_settings']);
   const dndSheet = findSheetByNames(wb, ['dnd_mapping', 'dnd_mappings', 'dnd']);
-  const customDndSheet = findSheetByNames(wb, ['custom_dnd_sources', 'custom_dnd']);
   const filtersSheet = findSheetByNames(wb, ['call_filters', 'call_details_filters']);
   const selectedLeadSheet = findSheetByNames(wb, [
     'selected_lead',
@@ -299,7 +281,6 @@ export async function parseMappingsFromXlsxFile(
   if (
     !pathsSheet &&
     !dndSheet &&
-    !customDndSheet &&
     !filtersSheet &&
     !selectedLeadSheet &&
     !finalColsSheet
@@ -410,37 +391,6 @@ export async function parseMappingsFromXlsxFile(
     if (dndLeadsCount > 0) {
       nextDndMappings = parsedMap;
     }
-  }
-
-  let nextCustomDndSources: CustomDndSource[] | undefined;
-  let customDndCount = 0;
-
-  if (customDndSheet) {
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(customDndSheet, {
-      defval: '',
-      raw: false,
-    });
-    const parsedSources: CustomDndSource[] = [];
-    const seen = new Set<string>();
-    for (const row of rows) {
-      const id = readRowField(row, ['id', 'key']);
-      const label = readRowField(row, ['label']) || id;
-      const sourcePath = stripWrappingQuotes(readRowField(row, ['path', 'url']));
-      const rawType = readRowField(row, ['fileType', 'file_type']).toUpperCase();
-      const fileType: CustomDndSource['fileType'] =
-        rawType === 'CSV' || rawType === 'URL'
-          ? rawType
-          : /^https?:\/\//i.test(sourcePath)
-          ? 'URL'
-          : sourcePath.toLowerCase().endsWith('.csv')
-          ? 'CSV'
-          : 'XLSX';
-      if (!id || !sourcePath || seen.has(id.toLowerCase())) continue;
-      seen.add(id.toLowerCase());
-      parsedSources.push({ id, label, fileType, path: sourcePath });
-      customDndCount++;
-    }
-    nextCustomDndSources = parsedSources;
   }
 
   let nextCallFilters: CallDetailsFilterConfig | undefined;
@@ -554,7 +504,6 @@ export async function parseMappingsFromXlsxFile(
     paths: nextPaths,
     customPaths: nextCustomPaths,
     dndMappings: nextDndMappings,
-    customDndSources: nextCustomDndSources,
     callDetailsFilters: nextCallFilters,
     selectedLeadCounts: nextSelectedLeadCounts,
     finalLeadColumns: nextFinalLeadColumns,
@@ -562,7 +511,6 @@ export async function parseMappingsFromXlsxFile(
       builtInPathsCount,
       customPathsCount,
       dndLeadsCount,
-      customDndCount,
       hasCallFilters,
       selectedLeadsCount,
       finalLeadColumnsCount,

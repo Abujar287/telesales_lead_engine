@@ -3,7 +3,6 @@ import { Check, Eye, Plus, X } from 'lucide-react';
 import { computeClientMsisdnLists } from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
-  CustomDndSource,
   CustomPathDefinition,
   DateRangeRule,
   MsisdnListId,
@@ -16,7 +15,6 @@ interface Page2DndListsProps {
   onChangeFilters: (next: CallDetailsFilterConfig) => void;
   dataVersion: number;
   isProcessing: boolean;
-  customDndSources?: CustomDndSource[];
   customPaths?: CustomPathDefinition[];
 }
 
@@ -223,7 +221,6 @@ export const Page2DndLists = memo(function Page2DndLists({
   onChangeFilters,
   dataVersion,
   isProcessing,
-  customDndSources = [],
   customPaths = [],
 }: Page2DndListsProps) {
   const [acqDraft, setAcqDraft] = useState(filters.acquisition);
@@ -247,8 +244,8 @@ export const Page2DndLists = memo(function Page2DndLists({
 
   const listsData = useMemo(() => {
     void dataVersion;
-    return computeClientMsisdnLists(filters, customDndSources, customPaths);
-  }, [filters, dataVersion, customDndSources, customPaths]);
+    return computeClientMsisdnLists(filters, customPaths);
+  }, [filters, dataVersion, customPaths]);
 
   const isAcqDirty =
     !rulesEqual(acqDraft.acquisition_dial, filters.acquisition.acquisition_dial) ||

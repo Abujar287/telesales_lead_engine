@@ -7,7 +7,6 @@ import {
 import type {
   CallDetailsFilterConfig,
   ClmMappingId,
-  CustomDndSource,
   CustomPathDefinition,
   LeadDndMappingMap,
   SelectedLeadCountMap,
@@ -20,7 +19,6 @@ interface PageSelectedLeadProps {
   isActivePage?: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   customPaths?: CustomPathDefinition[];
   selectedLeadCounts: SelectedLeadCountMap;
   onChangeSelectedLeadCount: (clmId: ClmMappingId, count: number) => void;
@@ -42,7 +40,6 @@ export const PageSelectedLead = memo(function PageSelectedLead({
   isActivePage = true,
   filters,
   dndMappings,
-  customDndSources = [],
   customPaths = [],
   selectedLeadCounts,
   onChangeSelectedLeadCount,
@@ -61,8 +58,8 @@ export const PageSelectedLead = memo(function PageSelectedLead({
 
   const clmRows = useMemo(() => {
     void dataVersion;
-    return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths);
-  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+    return getClmMappingSummaries(dndMappings, filters, customPaths);
+  }, [dataVersion, dndMappings, filters, customPaths]);
 
   const getEffectiveSelected = (clmId: ClmMappingId, rowCount: number, isLoaded: boolean): number => {
     const raw = selectedLeadCounts[clmId];
@@ -79,11 +76,13 @@ export const PageSelectedLead = memo(function PageSelectedLead({
       const isListStart = !prev || prev.listName !== item.listName;
       const isListEnd = !next || next.listName !== item.listName;
       let listSpan = 0;
+      let listLimitTotal = 0;
       let listGrandTotal = 0;
       if (isListStart) {
         let j = idx;
         while (j < clmRows.length && clmRows[j].listName === item.listName) {
           listSpan++;
+          listLimitTotal += Math.max(0, Math.floor(selectedLeadCounts[clmRows[j].id] ?? 0));
           listGrandTotal += getEffectiveSelected(
             clmRows[j].id,
             clmRows[j].rowCount,
@@ -101,6 +100,7 @@ export const PageSelectedLead = memo(function PageSelectedLead({
         isListStart,
         isListEnd,
         listSpan,
+        listLimitTotal,
         listGrandTotal,
         effectiveSelected,
         rawConfigured,
@@ -283,6 +283,9 @@ export const PageSelectedLead = memo(function PageSelectedLead({
                   lead_limit
                 </th>
                 <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-right whitespace-nowrap w-36">
+                  lead_limit_total
+                </th>
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-right whitespace-nowrap w-36">
                   selected_lead
                 </th>
                 <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-right whitespace-nowrap w-32">
@@ -300,6 +303,7 @@ export const PageSelectedLead = memo(function PageSelectedLead({
                   isListStart,
                   isListEnd,
                   listSpan,
+                  listLimitTotal,
                   listGrandTotal,
                   effectiveSelected,
                   rawConfigured,
@@ -379,7 +383,23 @@ export const PageSelectedLead = memo(function PageSelectedLead({
                         />
                       </td>
 
-                      {/* 5. selected_lead (effective min(lead_limit, after_exclude)) */}
+                      {/* 5. lead_limit_total (grouped by List Name) */}
+                      {isListStart && (
+                        <td
+                          rowSpan={listSpan}
+                          className="border-r border-b border-slate-300 bg-blue-50/35 py-2 px-3 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap"
+                        >
+                          <span
+                            className={
+                              listLimitTotal > 0 ? 'text-blue-700' : 'text-slate-400'
+                            }
+                          >
+                            {listLimitTotal.toLocaleString()}
+                          </span>
+                        </td>
+                      )}
+
+                      {/* 6. selected_lead (effective min(lead_limit, after_exclude)) */}
                       <td className="border-r border-slate-100 py-2 px-3 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap">
                         <span
                           className={

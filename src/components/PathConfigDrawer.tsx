@@ -35,7 +35,6 @@ import {
 import type {
   CallDetailsFilterConfig,
   ClmMappingId,
-  CustomDndSource,
   CustomPathDefinition,
   FinalLeadColumnRule,
   GitHubStatusResponse,
@@ -62,7 +61,6 @@ export interface DrawerImportMappingResult {
   paths?: PathMap;
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
-  customDndSources?: CustomDndSource[];
   finalLeadColumns?: FinalLeadColumnRule[];
   summaryText: string;
 }
@@ -73,7 +71,6 @@ interface PathConfigDrawerProps {
   paths: PathMap;
   customPaths: CustomPathDefinition[];
   dndMappings: Partial<LeadDndMappingMap>;
-  customDndSources: CustomDndSource[];
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
   filters?: CallDetailsFilterConfig;
@@ -94,8 +91,6 @@ interface PathConfigDrawerProps {
   onBulkChangeSelectedLeadCounts?: (nextCounts: SelectedLeadCountMap) => void;
   onChangeFinalLeadColumns?: (nextCols: FinalLeadColumnRule[]) => void;
   onResetFinalLeadColumns?: () => void;
-  onAddCustomDndSource?: (source: CustomDndSource) => void;
-  onRemoveCustomDndSource?: (id: string) => void;
   onExportMappings?: (draftPaths?: PathMap, draftCustomPaths?: CustomPathDefinition[]) => void;
   onImportMappings?: (file: File) => Promise<DrawerImportMappingResult | void>;
   githubStatus?: GitHubStatusResponse | null;
@@ -180,8 +175,7 @@ const READY_MSISDN_KEY_LIST = [
 
 function formatDndIdsToText(
   ids: MsisdnListId[] | undefined,
-  customPaths: CustomPathDefinition[] = [],
-  customDndSources: CustomDndSource[] = []
+  customPaths: CustomPathDefinition[] = []
 ): string {
   if (!ids || ids.length === 0) return '';
   return ids
@@ -193,8 +187,6 @@ function formatDndIdsToText(
       if (def) return def.displayKey;
       const cp = customPaths.find((c) => c.key.toLowerCase() === canonical.toLowerCase());
       if (cp) return cp.key;
-      const cs = customDndSources.find((c) => c.id.toLowerCase() === canonical.toLowerCase());
-      if (cs) return cs.id;
       return canonical;
     })
     .join(',');
@@ -203,12 +195,11 @@ function formatDndIdsToText(
 
 function buildDndTextMap(
   mappings: Partial<LeadDndMappingMap>,
-  customPaths: CustomPathDefinition[],
-  customDndSources: CustomDndSource[]
+  customPaths: CustomPathDefinition[]
 ): Record<ReadyLeadListId, string> {
   const out = {} as Record<ReadyLeadListId, string>;
   for (const def of READY_LEAD_DEFINITIONS) {
-    out[def.id] = formatDndIdsToText(mappings[def.id], customPaths, customDndSources);
+    out[def.id] = formatDndIdsToText(mappings[def.id], customPaths);
   }
   return out;
 }
@@ -224,7 +215,6 @@ function PathConfigDrawerInner({
   paths,
   customPaths,
   dndMappings,
-  customDndSources,
   selectedLeadCounts = {},
   finalLeadColumns = [],
   filters,
@@ -254,7 +244,7 @@ function PathConfigDrawerInner({
   const [draftPaths, setDraftPaths] = useState<PathMap>(paths);
   const [draftCustomPaths, setDraftCustomPaths] = useState<CustomPathDefinition[]>(customPaths);
   const [draftDndTexts, setDraftDndTexts] = useState<Record<ReadyLeadListId, string>>(() =>
-    buildDndTextMap(dndMappings, customPaths, customDndSources)
+    buildDndTextMap(dndMappings, customPaths)
   );
   const [activeTab, setActiveTab] = useState<
     'paths' | 'dnd' | 'selected_lead' | 'column_management'
@@ -299,7 +289,7 @@ function PathConfigDrawerInner({
     if (isOpen) {
       setDraftPaths(paths);
       setDraftCustomPaths(customPaths);
-      setDraftDndTexts(buildDndTextMap(dndMappings, customPaths, customDndSources));
+      setDraftDndTexts(buildDndTextMap(dndMappings, customPaths));
       setActiveTab(initialSection);
       setDndPopupLeadId(null);
       setPopupDraftIds([]);
@@ -349,7 +339,7 @@ function PathConfigDrawerInner({
   const clmLeadRows = useMemo(() => {
     void dataVersion;
     if (filters) {
-      return getClmMappingSummaries(dndMappings, filters, customDndSources, draftCustomPaths);
+      return getClmMappingSummaries(dndMappings, filters, draftCustomPaths);
     }
     return CLM_MAPPING_DEFINITIONS.map((def) => ({
       id: def.id,
@@ -360,7 +350,7 @@ function PathConfigDrawerInner({
       rowCount: 0,
       isLoaded: false,
     }));
-  }, [dataVersion, filters, dndMappings, customDndSources, draftCustomPaths]);
+  }, [dataVersion, filters, dndMappings, draftCustomPaths]);
 
   const configuredLeadLimitsCount = useMemo(
     () =>
@@ -369,6 +359,15 @@ function PathConfigDrawerInner({
       ).length,
     [selectedLeadCounts]
   );
+
+  const clmListLimitTotals = useMemo(() => {
+    const totals = new Map<ReadyLeadListId, number>();
+    for (const r of clmLeadRows) {
+      const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[r.id] ?? 0));
+      totals.set(r.listName, (totals.get(r.listName) ?? 0) + rawLimit);
+    }
+    return totals;
+  }, [clmLeadRows, selectedLeadCounts]);
 
   const clmListGrandTotals = useMemo(() => {
     const totals = new Map<ReadyLeadListId, number>();
@@ -406,9 +405,8 @@ function PathConfigDrawerInner({
       ...draftCustomPaths
         .filter((cp) => cp.segment === 'system_excludes' || cp.segment === 'acquisition_excludes')
         .map((cp) => cp.key),
-      ...customDndSources.map((s) => s.id),
     ],
-    [draftCustomPaths, customDndSources]
+    [draftCustomPaths]
   );
 
   const getOptionMeta = (id: MsisdnListId) => {
@@ -437,17 +435,6 @@ function PathConfigDrawerInner({
         label: customPath.label || customPath.key,
         badge:
           customPath.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : customPath.fileType,
-      };
-    }
-    const customSrc = customDndSources.find(
-      (cs) => cs.id.toLowerCase() === canonical.toLowerCase()
-    );
-    if (customSrc) {
-      return {
-        id: customSrc.id,
-        displayKey: customSrc.id,
-        label: customSrc.label || customSrc.id,
-        badge: customSrc.fileType,
       };
     }
     return {
@@ -483,7 +470,7 @@ function PathConfigDrawerInner({
       seen.add(lower);
       deduped.push(canonical);
     }
-    const formatted = formatDndIdsToText(deduped, draftCustomPaths, customDndSources);
+    const formatted = formatDndIdsToText(deduped, draftCustomPaths);
     setDraftDndTexts((prev) => ({ ...prev, [leadId]: formatted }));
     onChangeDndMapping(leadId, deduped);
     flashSaved('Stored in code & config');
@@ -513,7 +500,7 @@ function PathConfigDrawerInner({
   const handleResetAllDefault = () => {
     onResetAllDndMappings();
     setDraftDndTexts(
-      buildDndTextMap(INITIAL_DEFAULT_DND_MAPPINGS, draftCustomPaths, customDndSources)
+      buildDndTextMap(INITIAL_DEFAULT_DND_MAPPINGS, draftCustomPaths)
     );
     flashSaved('Default restored & saved to code');
   };
@@ -679,7 +666,6 @@ function PathConfigDrawerInner({
       ...draftCustomPaths
         .filter((cp) => cp.segment === 'system_excludes' || cp.segment === 'acquisition_excludes')
         .map((cp) => cp.key),
-      ...customDndSources.map((s) => s.id),
     ])
   );
 
@@ -752,8 +738,7 @@ function PathConfigDrawerInner({
                     setDraftDndTexts(
                       buildDndTextMap(
                         res.dndMappings,
-                        res.customPaths ?? draftCustomPaths,
-                        res.customDndSources ?? customDndSources
+                        res.customPaths ?? draftCustomPaths
                       )
                     );
                   }
@@ -934,8 +919,7 @@ function PathConfigDrawerInner({
                           setDraftDndTexts(
                             buildDndTextMap(
                               res.dndMappings,
-                              res.customPaths ?? draftCustomPaths,
-                              res.customDndSources ?? customDndSources
+                              res.customPaths ?? draftCustomPaths
                             )
                           );
                         }
@@ -1830,7 +1814,7 @@ function PathConfigDrawerInner({
                           activeRowLeadId === leadDef.id;
                         const mappedIds = dndMappings[leadDef.id] ?? [];
                         const displayText =
-                          formatDndIdsToText(mappedIds, draftCustomPaths, customDndSources) ||
+                          formatDndIdsToText(mappedIds, draftCustomPaths) ||
                           draftDndTexts[leadDef.id] ||
                           '';
 
@@ -1964,6 +1948,9 @@ function PathConfigDrawerInner({
                           lead_limit
                         </th>
                         <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
+                          lead_limit_total
+                        </th>
+                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
                           selected_lead
                         </th>
                         <th className="py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
@@ -1989,6 +1976,7 @@ function PathConfigDrawerInner({
                         const effectiveSelected = row.isLoaded
                           ? Math.min(rawLimit, row.rowCount)
                           : 0;
+                        const listLimitTotal = clmListLimitTotals.get(row.listName) ?? 0;
                         const listGrandTotal = clmListGrandTotals.get(row.listName) ?? 0;
 
                         return (
@@ -2038,6 +2026,20 @@ function PathConfigDrawerInner({
                                 className="w-28 rounded border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                               />
                             </td>
+                            {isListStart && (
+                              <td
+                                rowSpan={listSpan}
+                                className="border-r border-b border-slate-300 bg-blue-50/35 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap"
+                              >
+                                <span
+                                  className={
+                                    listLimitTotal > 0 ? 'text-blue-700' : 'text-slate-400'
+                                  }
+                                >
+                                  {listLimitTotal.toLocaleString()}
+                                </span>
+                              </td>
+                            )}
                             <td className="border-r border-slate-200 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap">
                               <span
                                 className={

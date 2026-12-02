@@ -2,7 +2,6 @@ import type {
   BuiltInPathFieldDefinition,
   ClmMappingDefinition,
   ClmMappingId,
-  CustomDndSource,
   CustomPathDefinition,
   DndListId,
   FileTypeTag,
@@ -226,7 +225,6 @@ export const LOCAL_STORAGE_CUSTOM_PATHS_KEY = 'telesales_lead_engine_custom_path
 export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mappings_v1';
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
 export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
-export const LOCAL_STORAGE_CUSTOM_DND_KEY = 'telesales_lead_engine_custom_dnd_v1';
 export const LOCAL_STORAGE_SELECTED_LEAD_KEY = 'telesales_lead_engine_selected_lead_v1';
 
 export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
@@ -840,10 +838,6 @@ export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
 // [PERSISTED_CUSTOM_PATHS_START]
 export const DEFAULT_CUSTOM_PATHS: CustomPathDefinition[] = [];
 // [PERSISTED_CUSTOM_PATHS_END]
-
-// [PERSISTED_CUSTOM_DND_SOURCES_START]
-export const DEFAULT_CUSTOM_DND_SOURCES: CustomDndSource[] = [];
-// [PERSISTED_CUSTOM_DND_SOURCES_END]
 
 // [PERSISTED_SELECTED_LEAD_COUNTS_START]
 export const DEFAULT_SELECTED_LEAD_COUNTS: SelectedLeadCountMap = {};
