@@ -6,6 +6,7 @@ import type {
   CustomPathDefinition,
   DndListId,
   FileTypeTag,
+  FinalLeadColumnRule,
   LeadDndMappingMap,
   MsisdnListId,
   PathFieldDefinition,
@@ -847,6 +848,10 @@ export const DEFAULT_CUSTOM_DND_SOURCES: CustomDndSource[] = [];
 // [PERSISTED_SELECTED_LEAD_COUNTS_START]
 export const DEFAULT_SELECTED_LEAD_COUNTS: SelectedLeadCountMap = {};
 // [PERSISTED_SELECTED_LEAD_COUNTS_END]
+
+// [PERSISTED_FINAL_LEAD_COLUMNS_START]
+export const DEFAULT_FINAL_LEAD_COLUMNS: FinalLeadColumnRule[] = [];
+// [PERSISTED_FINAL_LEAD_COLUMNS_END]
 
 export function canonicalizeDndId(raw: string): MsisdnListId {
   const clean = raw.trim();

@@ -106,17 +106,28 @@ export function parseCellDateToIso(rawVal: string): string | null {
   return parseCellDateToIsoRaw(s);
 }
 
+function isValidBdOpDigit(ch: number): boolean {
+  // '3'..'9' -> prefixes 13, 14, 15, 16, 17, 18, 19
+  return ch >= 51 && ch <= 57;
+}
+
 /**
- * Fast char-code MSISDN normalizer (no regex allocations on common paths).
+ * Fast char-code BD MSISDN normalizer.
+ * Only accepts valid Bangladesh mobile prefixes (013..019 / 13..19 -> 11-digit "01[3-9]XXXXXXXX").
  */
 export function normalizeMsisdn11(rawVal: string): string {
   if (!rawVal) return '';
   const len = rawVal.length;
 
-  // Fast path for already clean 11-digit "01XXXXXXXXX"
-  if (len === 11 && rawVal.charCodeAt(0) === 48 && rawVal.charCodeAt(1) === 49) {
+  // Fast path for already clean 11-digit "01[3-9]XXXXXXXX"
+  if (
+    len === 11 &&
+    rawVal.charCodeAt(0) === 48 &&
+    rawVal.charCodeAt(1) === 49 &&
+    isValidBdOpDigit(rawVal.charCodeAt(2))
+  ) {
     let allDigits = true;
-    for (let i = 2; i < 11; i++) {
+    for (let i = 3; i < 11; i++) {
       const ch = rawVal.charCodeAt(i);
       if (ch < 48 || ch > 57) {
         allDigits = false;
@@ -151,26 +162,48 @@ export function normalizeMsisdn11(rawVal: string): string {
 
   const dLen = digits.length;
   if (dLen === 0) return '';
-  if (dLen === 11 && digits.charCodeAt(0) === 48 && digits.charCodeAt(1) === 49) {
+  if (
+    dLen === 11 &&
+    digits.charCodeAt(0) === 48 &&
+    digits.charCodeAt(1) === 49 &&
+    isValidBdOpDigit(digits.charCodeAt(2))
+  ) {
     return digits;
   }
-  if (dLen === 13 && digits.startsWith('8801')) {
-    return '0' + digits.slice(3);
-  }
-  if (dLen === 10 && digits.charCodeAt(0) === 49) {
+  if (
+    dLen === 10 &&
+    digits.charCodeAt(0) === 49 &&
+    isValidBdOpDigit(digits.charCodeAt(1))
+  ) {
     return '0' + digits;
   }
-  if (dLen === 15 && digits.startsWith('008801')) {
+  if (
+    dLen === 13 &&
+    digits.startsWith('8801') &&
+    isValidBdOpDigit(digits.charCodeAt(4))
+  ) {
+    return '0' + digits.slice(3);
+  }
+  if (
+    dLen === 15 &&
+    digits.startsWith('008801') &&
+    isValidBdOpDigit(digits.charCodeAt(6))
+  ) {
     return '0' + digits.slice(5);
   }
-  if (dLen > 11) {
-    const tail = digits.slice(-11);
-    if (tail.charCodeAt(0) === 48 && tail.charCodeAt(1) === 49) {
-      return tail;
-    }
+  if (
+    dLen === 14 &&
+    digits.startsWith('88001') &&
+    isValidBdOpDigit(digits.charCodeAt(5))
+  ) {
+    return '0' + digits.slice(4);
   }
-  if (dLen === 11) {
-    return digits;
+  if (
+    dLen === 12 &&
+    digits.startsWith('881') &&
+    isValidBdOpDigit(digits.charCodeAt(3))
+  ) {
+    return '0' + digits.slice(2);
   }
   return '';
 }
@@ -338,6 +371,98 @@ export function detectPhoneColumnFromTuples(
   if (bestScore > 0) return bestIdx;
 
   return exactIndices[0] ?? fuzzyIndices[0] ?? 0;
+}
+
+/**
+ * Like detectPhoneColumnFromTuples, but returns -1 when neither phone column headers
+ * exist nor any sampled column contains valid 01[3-9] MSISDN numbers.
+ */
+export function detectStrictPhoneColumnFromTuples(
+  columns: string[],
+  rowTuples: string[][]
+): number {
+  if (columns.length === 0) return -1;
+  const sampleLen = Math.min(rowTuples.length, 500);
+
+  const exactIndices: number[] = [];
+  const fuzzyIndices: number[] = [];
+  for (let c = 0; c < columns.length; c++) {
+    const trimmed = columns[c].trim();
+    if (PHONE_COLUMN_PATTERN.test(trimmed)) exactIndices.push(c);
+    else if (PHONE_FUZZY_PATTERN.test(trimmed)) fuzzyIndices.push(c);
+  }
+
+  if (exactIndices.length === 1) {
+    if (sampleLen === 0 || countValidMsisdnHitsInTuples(exactIndices[0], rowTuples, sampleLen) > 0) {
+      return exactIndices[0];
+    }
+  } else if (exactIndices.length > 1) {
+    let bestIdx = exactIndices[0];
+    let bestHits = -1;
+    for (const c of exactIndices) {
+      const hits = countValidMsisdnHitsInTuples(c, rowTuples, sampleLen);
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestIdx = c;
+      }
+    }
+    if (bestHits > 0 || sampleLen === 0) return bestIdx;
+  }
+
+  if (fuzzyIndices.length > 0) {
+    let bestIdx = fuzzyIndices[0];
+    let bestHits = -1;
+    for (const c of fuzzyIndices) {
+      const hits = countValidMsisdnHitsInTuples(c, rowTuples, sampleLen);
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestIdx = c;
+      }
+    }
+    if (bestHits > 0 || sampleLen === 0) return bestIdx;
+  }
+
+  const deepSampleLen = Math.min(rowTuples.length, 2000);
+  let bestIdx = -1;
+  let bestScore = 0;
+  for (let c = 0; c < columns.length; c++) {
+    const hits = countValidMsisdnHitsInTuples(c, rowTuples, deepSampleLen);
+    if (hits > bestScore) {
+      bestScore = hits;
+      bestIdx = c;
+    }
+  }
+  if (bestScore > 0 && bestIdx >= 0) return bestIdx;
+
+  return exactIndices[0] ?? fuzzyIndices[0] ?? -1;
+}
+
+export function filterRowTuplesByValidMsisdn(
+  columns: string[],
+  rowTuples: string[][]
+): { rowTuples: string[][]; phoneColIdx: number; droppedCount: number } {
+  if (rowTuples.length === 0 || columns.length === 0) {
+    return { rowTuples, phoneColIdx: -1, droppedCount: 0 };
+  }
+  const phoneColIdx = detectStrictPhoneColumnFromTuples(columns, rowTuples);
+  if (phoneColIdx < 0) {
+    return { rowTuples, phoneColIdx: -1, droppedCount: 0 };
+  }
+  const filtered: string[][] = [];
+  let droppedCount = 0;
+  for (let i = 0; i < rowTuples.length; i++) {
+    const tuple = rowTuples[i];
+    if (normalizeMsisdn11(tuple[phoneColIdx] || '') !== '') {
+      filtered.push(tuple);
+    } else {
+      droppedCount++;
+    }
+  }
+  return {
+    rowTuples: droppedCount === 0 ? rowTuples : filtered,
+    phoneColIdx,
+    droppedCount,
+  };
 }
 
 export function detectDateColumnFromTuples(

@@ -13,6 +13,7 @@ import type {
   ClmMappingId,
   CustomDndSource,
   CustomPathDefinition,
+  FinalLeadColumnRule,
   LeadDndMappingMap,
   MsisdnListId,
   PathKey,
@@ -29,6 +30,7 @@ export interface ExportMappingPayload {
   customDndSources: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
+  finalLeadColumns?: FinalLeadColumnRule[];
 }
 
 export interface ImportedMappingResult {
@@ -38,6 +40,7 @@ export interface ImportedMappingResult {
   customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
+  finalLeadColumns?: FinalLeadColumnRule[];
   summary: {
     builtInPathsCount: number;
     customPathsCount: number;
@@ -45,6 +48,7 @@ export interface ImportedMappingResult {
     customDndCount: number;
     hasCallFilters: boolean;
     selectedLeadsCount: number;
+    finalLeadColumnsCount: number;
   };
 }
 
@@ -213,6 +217,28 @@ export function exportAllMappingsToXlsx(payload: ExportMappingPayload): void {
   wsSelected['!cols'] = [{ wch: 28 }, { wch: 46 }, { wch: 16 }];
   XLSX.utils.book_append_sheet(wb, wsSelected, 'Selected_Lead');
 
+  // Sheet 6: Limited_Lead_Columns
+  const colRows = (payload.finalLeadColumns ?? []).map((col) => ({
+    id: col.id,
+    output_name: col.outputName,
+    source_column: col.sourceColumn,
+    default_value: col.defaultValue,
+    enabled: col.enabled ? 'TRUE' : 'FALSE',
+    is_custom: col.isCustom ? 'TRUE' : 'FALSE',
+  }));
+  const wsCols = XLSX.utils.json_to_sheet(colRows, {
+    header: ['id', 'output_name', 'source_column', 'default_value', 'enabled', 'is_custom'],
+  });
+  wsCols['!cols'] = [
+    { wch: 24 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 30 },
+    { wch: 10 },
+    { wch: 12 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsCols, 'Limited_Lead_Columns');
+
   XLSX.writeFile(wb, `telesales_mappings_${getTodayIsoLocal()}.xlsx`);
 }
 
@@ -263,8 +289,21 @@ export async function parseMappingsFromXlsxFile(
     'selected_leads',
     'lead_limit',
   ]);
+  const finalColsSheet = findSheetByNames(wb, [
+    'limited_lead_columns',
+    'limited_lead_column_management',
+    'final_lead_columns',
+    'column_management',
+  ]);
 
-  if (!pathsSheet && !dndSheet && !customDndSheet && !filtersSheet && !selectedLeadSheet) {
+  if (
+    !pathsSheet &&
+    !dndSheet &&
+    !customDndSheet &&
+    !filtersSheet &&
+    !selectedLeadSheet &&
+    !finalColsSheet
+  ) {
     throw new Error(
       'Invalid mapping file. Expected sheets named "Source_Paths" and/or "DND_Mapping".'
     );
@@ -474,6 +513,43 @@ export async function parseMappingsFromXlsxFile(
     nextSelectedLeadCounts = parsedSelected;
   }
 
+  let nextFinalLeadColumns: FinalLeadColumnRule[] | undefined;
+  let finalLeadColumnsCount = 0;
+
+  if (finalColsSheet) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(finalColsSheet, {
+      defval: '',
+      raw: false,
+    });
+    const parsedCols: FinalLeadColumnRule[] = [];
+    const seenIds = new Set<string>();
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
+      const outputName = readRowField(row, ['output_name', 'column_name', 'name']);
+      if (!outputName) continue;
+      const rawId = readRowField(row, ['id']) || `col_${idx + 1}`;
+      const id = seenIds.has(rawId) ? `${rawId}_${idx + 1}` : rawId;
+      seenIds.add(id);
+      const sourceColumn = readRowField(row, ['source_column', 'source']);
+      const defaultValue = readRowField(row, ['default_value', 'value']);
+      const enabledStr = readRowField(row, ['enabled']).toLowerCase();
+      const customStr = readRowField(row, ['is_custom', 'custom']).toLowerCase();
+      const enabled = enabledStr !== 'false' && enabledStr !== '0' && enabledStr !== 'no';
+      const isCustom =
+        customStr === 'true' || customStr === '1' || customStr === 'yes' || !sourceColumn;
+      parsedCols.push({
+        id,
+        outputName,
+        sourceColumn,
+        defaultValue,
+        enabled,
+        isCustom,
+      });
+      finalLeadColumnsCount++;
+    }
+    nextFinalLeadColumns = parsedCols;
+  }
+
   return {
     paths: nextPaths,
     customPaths: nextCustomPaths,
@@ -481,6 +557,7 @@ export async function parseMappingsFromXlsxFile(
     customDndSources: nextCustomDndSources,
     callDetailsFilters: nextCallFilters,
     selectedLeadCounts: nextSelectedLeadCounts,
+    finalLeadColumns: nextFinalLeadColumns,
     summary: {
       builtInPathsCount,
       customPathsCount,
@@ -488,6 +565,7 @@ export async function parseMappingsFromXlsxFile(
       customDndCount,
       hasCallFilters,
       selectedLeadsCount,
+      finalLeadColumnsCount,
     },
   };
 }

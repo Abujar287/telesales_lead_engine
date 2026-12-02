@@ -79,10 +79,16 @@ export const PageSelectedLead = memo(function PageSelectedLead({
       const isListStart = !prev || prev.listName !== item.listName;
       const isListEnd = !next || next.listName !== item.listName;
       let listSpan = 0;
+      let listGrandTotal = 0;
       if (isListStart) {
         let j = idx;
         while (j < clmRows.length && clmRows[j].listName === item.listName) {
           listSpan++;
+          listGrandTotal += getEffectiveSelected(
+            clmRows[j].id,
+            clmRows[j].rowCount,
+            clmRows[j].isLoaded
+          );
           j++;
         }
       }
@@ -95,6 +101,7 @@ export const PageSelectedLead = memo(function PageSelectedLead({
         isListStart,
         isListEnd,
         listSpan,
+        listGrandTotal,
         effectiveSelected,
         rawConfigured,
       };
@@ -278,6 +285,9 @@ export const PageSelectedLead = memo(function PageSelectedLead({
                 <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-right whitespace-nowrap w-36">
                   selected_lead
                 </th>
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-right whitespace-nowrap w-32">
+                  Grand Total
+                </th>
                 <th className="py-2.5 pl-3 pr-5 font-semibold text-center whitespace-nowrap w-32">
                   preview
                 </th>
@@ -285,7 +295,15 @@ export const PageSelectedLead = memo(function PageSelectedLead({
             </thead>
             <tbody>
               {groupedRows.map(
-                ({ item, isListStart, isListEnd, listSpan, effectiveSelected, rawConfigured }) => {
+                ({
+                  item,
+                  isListStart,
+                  isListEnd,
+                  listSpan,
+                  listGrandTotal,
+                  effectiveSelected,
+                  rawConfigured,
+                }) => {
                   const locked = isProcessing || !item.isLoaded || effectiveSelected === 0;
                   const rowBorderClass = isListEnd
                     ? 'border-b border-slate-300'
@@ -372,7 +390,17 @@ export const PageSelectedLead = memo(function PageSelectedLead({
                         </span>
                       </td>
 
-                      {/* 6. Preview */}
+                      {/* 6. Grand Total (grouped by List Name after limit) */}
+                      {isListStart && (
+                        <td
+                          rowSpan={listSpan}
+                          className="border-r border-b border-slate-300 bg-emerald-50/35 py-2 px-3 align-middle text-right font-mono text-xs font-bold text-emerald-800 tabular-nums whitespace-nowrap"
+                        >
+                          {listGrandTotal.toLocaleString()}
+                        </td>
+                      )}
+
+                      {/* 7. Preview */}
                       <td className="py-2 pl-3 pr-5 align-middle text-center whitespace-nowrap">
                         <button
                           type="button"

@@ -254,7 +254,7 @@ export function SequentialProcessTable({
         </div>
       </div>
 
-      {/* 6-Column Table: File Name | File Type | Row Count | Size | Process & Ratio | Preview */}
+      {/* 7-Column Table: File Name | File Type | Row Count | Size | import_time | Process & Ratio | Preview */}
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
@@ -263,6 +263,7 @@ export function SequentialProcessTable({
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">File Type</th>
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Row Count</th>
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-24">Size</th>
+              <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-24">import_time</th>
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-64">
                 Process &amp; Ratio
               </th>
@@ -361,7 +362,20 @@ export function SequentialProcessTable({
                     {item.sizeLabel}
                   </td>
 
-                  {/* 5. Process & Ratio */}
+                  {/* 5. import_time */}
+                  <td className="py-2.5 px-3 align-middle font-mono text-[11px] tabular-nums whitespace-nowrap">
+                    {item.loadTimeMs !== undefined ? (
+                      <span className="font-medium text-slate-700">
+                        {(item.loadTimeMs / 1000).toFixed(2)}s
+                      </span>
+                    ) : isActive ? (
+                      <span className="text-blue-600">...</span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+
+                  {/* 6. Process & Ratio */}
                   <td className="py-2.5 px-3 align-middle whitespace-nowrap">
                     <div className="flex items-center gap-2.5">
                       <div className="h-1.5 w-32 overflow-hidden rounded-full bg-slate-200 shrink-0">

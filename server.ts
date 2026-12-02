@@ -11,6 +11,7 @@ import {
   DEFAULT_CUSTOM_DND_SOURCES,
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
+  DEFAULT_FINAL_LEAD_COLUMNS,
   DEFAULT_PATHS,
   DEFAULT_SELECTED_LEAD_COUNTS,
   PATH_DEFINITIONS,
@@ -24,6 +25,7 @@ import type {
   DashboardSummary,
   FileLoadResult,
   FileTypeTag,
+  FinalLeadColumnRule,
   GitHubStatusResponse,
   GitHubSyncSettings,
   LeadDndMappingMap,
@@ -79,6 +81,7 @@ interface FullConfigFileData {
   customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
+  finalLeadColumns?: FinalLeadColumnRule[];
   githubSync?: GitHubSyncSettings;
 }
 
@@ -266,6 +269,37 @@ function sanitizeSelectedLeadCounts(input: unknown): SelectedLeadCountMap | unde
   return out;
 }
 
+function sanitizeFinalLeadColumns(input: unknown): FinalLeadColumnRule[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const out: FinalLeadColumnRule[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < input.length; i++) {
+    const raw = input[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const outputName = typeof rec.outputName === 'string' ? rec.outputName.trim() : '';
+    const sourceColumn = typeof rec.sourceColumn === 'string' ? rec.sourceColumn.trim() : '';
+    const defaultValue = typeof rec.defaultValue === 'string' ? rec.defaultValue : '';
+    const enabled = typeof rec.enabled === 'boolean' ? rec.enabled : true;
+    const isCustom = typeof rec.isCustom === 'boolean' ? rec.isCustom : !sourceColumn;
+    if (!outputName && !sourceColumn) continue;
+    const id =
+      typeof rec.id === 'string' && rec.id.trim() && !seenIds.has(rec.id.trim())
+        ? rec.id.trim()
+        : `col_${i}_${outputName || sourceColumn}`;
+    seenIds.add(id);
+    out.push({
+      id,
+      outputName: outputName || sourceColumn,
+      sourceColumn,
+      defaultValue,
+      enabled,
+      isCustom,
+    });
+  }
+  return out;
+}
+
 async function readFullConfigFile(): Promise<FullConfigFileData> {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -283,6 +317,8 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
             sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
               ...DEFAULT_SELECTED_LEAD_COUNTS,
             },
+          finalLeadColumns:
+            sanitizeFinalLeadColumns(parsed.finalLeadColumns) ?? [...DEFAULT_FINAL_LEAD_COLUMNS],
           githubSync: sanitizeGitHubSettings(parsed.githubSync),
         };
       }
@@ -292,6 +328,7 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
         dndMappings: { ...DEFAULT_DND_MAPPINGS },
         customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
         selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
+        finalLeadColumns: [...DEFAULT_FINAL_LEAD_COLUMNS],
         githubSync: sanitizeGitHubSettings(undefined),
       };
     }
@@ -304,6 +341,7 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
     dndMappings: { ...DEFAULT_DND_MAPPINGS },
     customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
     selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
+    finalLeadColumns: [...DEFAULT_FINAL_LEAD_COLUMNS],
     githubSync: sanitizeGitHubSettings(undefined),
   };
   await writeFullConfigFile(defaults);
@@ -407,6 +445,23 @@ async function syncPersistedDefaultsToCode(data: FullConfigFileData): Promise<vo
       }
     }
 
+    if (data.finalLeadColumns !== undefined) {
+      const nextCode = replaceMarkerSection(
+        code,
+        '// [PERSISTED_FINAL_LEAD_COLUMNS_START]',
+        '// [PERSISTED_FINAL_LEAD_COLUMNS_END]',
+        `export const DEFAULT_FINAL_LEAD_COLUMNS: FinalLeadColumnRule[] = ${JSON.stringify(
+          data.finalLeadColumns,
+          null,
+          2
+        )};`
+      );
+      if (nextCode !== code) {
+        code = nextCode;
+        changed = true;
+      }
+    }
+
     if (changed) {
       await fs.promises.writeFile(DEFAULT_PATHS_CODE_FILE, code, 'utf-8');
     }
@@ -434,6 +489,9 @@ async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
   if (data.selectedLeadCounts !== undefined) {
     payload.selectedLeadCounts = data.selectedLeadCounts;
   }
+  if (data.finalLeadColumns !== undefined) {
+    payload.finalLeadColumns = data.finalLeadColumns;
+  }
   if (data.githubSync !== undefined) {
     payload.githubSync = data.githubSync;
   }
@@ -459,6 +517,7 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
           customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
           callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
           selectedLeadCounts: sanitizeSelectedLeadCounts(parsed.selectedLeadCounts),
+          finalLeadColumns: sanitizeFinalLeadColumns(parsed.finalLeadColumns),
           githubSync: sanitizeGitHubSettings(parsed.githubSync),
         };
       }
@@ -987,22 +1046,22 @@ function normalizeMsisdn11(rawVal: string): string {
   if (!cleaned) return '';
   const digits = cleaned.replace(/\D/g, '');
   if (!digits) return '';
-  if (digits.startsWith('008801') && digits.length === 15) {
+  if (digits.startsWith('008801') && digits.length === 15 && digits[6] >= '3' && digits[6] <= '9') {
     return '0' + digits.slice(5);
   }
-  if (digits.startsWith('8801') && digits.length === 13) {
+  if (digits.startsWith('8801') && digits.length === 13 && digits[4] >= '3' && digits[4] <= '9') {
     return '0' + digits.slice(3);
   }
-  if (digits.length === 10 && digits.startsWith('1')) {
+  if (digits.startsWith('88001') && digits.length === 14 && digits[5] >= '3' && digits[5] <= '9') {
+    return '0' + digits.slice(4);
+  }
+  if (digits.length === 12 && digits.startsWith('881') && digits[3] >= '3' && digits[3] <= '9') {
+    return '0' + digits.slice(2);
+  }
+  if (digits.length === 10 && digits.startsWith('1') && digits[1] >= '3' && digits[1] <= '9') {
     return '0' + digits;
   }
-  if (digits.length === 11 && digits.startsWith('01')) {
-    return digits;
-  }
-  if (digits.length > 11 && digits.slice(-11).startsWith('01')) {
-    return digits.slice(-11);
-  }
-  if (digits.length === 11) {
+  if (digits.length === 11 && digits.startsWith('01') && digits[2] >= '3' && digits[2] <= '9') {
     return digits;
   }
   return '';
@@ -1406,6 +1465,7 @@ async function startServer() {
           req.body?.customDndSources === undefined &&
           req.body?.callDetailsFilters === undefined &&
           req.body?.selectedLeadCounts === undefined &&
+          req.body?.finalLeadColumns === undefined &&
           req.body?.githubSync === undefined
         ? req.body
         : undefined;
@@ -1430,6 +1490,10 @@ async function startServer() {
       req.body?.selectedLeadCounts !== undefined
         ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
         : existing.selectedLeadCounts;
+    const nextFinalLeadColumns =
+      req.body?.finalLeadColumns !== undefined
+        ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
+        : existing.finalLeadColumns;
     const nextGitHubSync =
       req.body?.githubSync !== undefined
         ? sanitizeGitHubSettings(req.body.githubSync)
@@ -1442,6 +1506,7 @@ async function startServer() {
       customDndSources: nextCustomDndSources,
       ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
       ...(nextSelectedLeadCounts ? { selectedLeadCounts: nextSelectedLeadCounts } : {}),
+      ...(nextFinalLeadColumns ? { finalLeadColumns: nextFinalLeadColumns } : {}),
       ...(nextGitHubSync ? { githubSync: nextGitHubSync } : {}),
     };
     await writeFullConfigFile(payload);
@@ -1651,6 +1716,10 @@ async function startServer() {
         req.body?.selectedLeadCounts !== undefined
           ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
           : existing.selectedLeadCounts ?? {};
+      const nextFinalLeadColumns =
+        req.body?.finalLeadColumns !== undefined
+          ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
+          : existing.finalLeadColumns ?? [];
       const nextSettings: GitHubSyncSettings = {
         repo: target.repo,
         branch: target.branch,
@@ -1665,6 +1734,7 @@ async function startServer() {
         customDndSources: nextCustomDndSources,
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
         selectedLeadCounts: nextSelectedLeadCounts,
+        finalLeadColumns: nextFinalLeadColumns,
         githubSync: nextSettings,
       };
       await writeFullConfigFile(fullData);
@@ -1709,6 +1779,7 @@ async function startServer() {
         customDndSources: nextCustomDndSources,
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
         selectedLeadCounts: nextSelectedLeadCounts,
+        finalLeadColumns: nextFinalLeadColumns,
         githubSync: nextSettings,
         updatedAt: syncedAt,
       };
@@ -1857,6 +1928,10 @@ async function startServer() {
                 sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
                   ...DEFAULT_SELECTED_LEAD_COUNTS,
                 },
+              finalLeadColumns:
+                sanitizeFinalLeadColumns(parsed.finalLeadColumns) ?? [
+                  ...DEFAULT_FINAL_LEAD_COLUMNS,
+                ],
               githubSync: nextSettings,
             }
           : {

@@ -6,6 +6,7 @@ import {
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
   extractYearFromDateOrYear,
+  filterRowTuplesByValidMsisdn,
   getRetentionClmBucketIndex,
   normalizeMsisdn11,
 } from './msisdnUtils';
@@ -834,11 +835,17 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
       );
       delete workbook.Sheets[firstSheetName];
 
-      postProgress(jobId, 95, 'Indexing MSISDNs', 3);
+      postProgress(jobId, 95, 'Validating MSISDNs (13–19)', 3);
+      const validFiltered = filterRowTuplesByValidMsisdn(
+        normalized.columns,
+        normalized.rowTuples
+      );
+      const validTuples = validFiltered.rowTuples;
+
       const precomputed = buildPrecomputedOutputsFromTuples(
         req,
         normalized.columns,
-        normalized.rowTuples
+        validTuples
       );
       const transfer: Transferable[] = [];
       if (precomputed.zeroServedMask) transfer.push(precomputed.zeroServedMask.buffer);
@@ -849,7 +856,7 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
           type: 'done',
           jobId,
           columns: normalized.columns,
-          rowTuples: normalized.rowTuples,
+          rowTuples: validTuples,
           detectedSeparator: ',',
           ...precomputed,
         },
@@ -946,16 +953,28 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
         }
       }
 
-      postProgress(jobId, 95, 'Indexing Call Dates', 3);
-      const precomputed = buildPrecomputedOutputsFromTuples(req, columns, rowTuples);
+      postProgress(jobId, 95, 'Validating MSISDNs (13–19) & Call Dates', 3);
+      const validFiltered = filterRowTuplesByValidMsisdn(columns, rowTuples);
+      const validTuples = validFiltered.rowTuples;
+      const statusColIdx = columns.indexOf('call_status');
+      let validDialed = 0;
+      let validAnswered = 0;
+      if (statusColIdx >= 0) {
+        for (let i = 0; i < validTuples.length; i++) {
+          const st = validTuples[i][statusColIdx];
+          if (st === 'Dialed') validDialed++;
+          else if (st === 'Answered') validAnswered++;
+        }
+      }
+      const precomputed = buildPrecomputedOutputsFromTuples(req, columns, validTuples);
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
         columns,
-        rowTuples,
-        dialedCount: ds1.rowTuples.length,
-        answeredCount: ds2.rowTuples.length,
+        rowTuples: validTuples,
+        dialedCount: validDialed,
+        answeredCount: validAnswered,
         ...precomputed,
       });
       return;
@@ -1017,18 +1036,23 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
         delete workbook.Sheets[sName];
       }
 
-      postProgress(jobId, 95, 'Indexing MSISDNs');
+      postProgress(jobId, 95, 'Validating MSISDNs (13–19)');
+      const validFiltered = filterRowTuplesByValidMsisdn(
+        normalized.columns,
+        normalized.rowTuples
+      );
+      const validTuples = validFiltered.rowTuples;
       const precomputed = buildPrecomputedOutputsFromTuples(
         req,
         normalized.columns,
-        normalized.rowTuples
+        validTuples
       );
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
         columns: normalized.columns,
-        rowTuples: normalized.rowTuples,
+        rowTuples: validTuples,
         ...precomputed,
       });
       return;
@@ -1049,18 +1073,20 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
         }
       );
 
-      postProgress(jobId, 95, 'Indexing MSISDNs', 3);
+      postProgress(jobId, 95, 'Validating MSISDNs (13–19)', 3);
+      const validFiltered = filterRowTuplesByValidMsisdn(parsed.columns, parsed.rowTuples);
+      const validTuples = validFiltered.rowTuples;
       const precomputed = buildPrecomputedOutputsFromTuples(
         req,
         parsed.columns,
-        parsed.rowTuples
+        validTuples
       );
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
         columns: parsed.columns,
-        rowTuples: parsed.rowTuples,
+        rowTuples: validTuples,
         detectedSeparator: parsed.detectedSeparator,
         ...precomputed,
       });
@@ -1082,11 +1108,13 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
         }
       );
 
-      postProgress(jobId, 95, 'Indexing MSISDNs');
+      postProgress(jobId, 95, 'Validating MSISDNs (13–19)');
+      const validFiltered = filterRowTuplesByValidMsisdn(parsed.columns, parsed.rowTuples);
+      const validTuples = validFiltered.rowTuples;
       const precomputed = buildPrecomputedOutputsFromTuples(
         req,
         parsed.columns,
-        parsed.rowTuples
+        validTuples
       );
 
       const transfer: Transferable[] = [];
@@ -1098,7 +1126,7 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
           type: 'done',
           jobId,
           columns: parsed.columns,
-          rowTuples: parsed.rowTuples,
+          rowTuples: validTuples,
           detectedSeparator: parsed.detectedSeparator,
           ...precomputed,
         },

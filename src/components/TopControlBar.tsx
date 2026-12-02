@@ -3,6 +3,7 @@ import {
   Check,
   CloudDownload,
   CloudUpload,
+  Columns3,
   Download,
   FolderOpen,
   ListChecks,
@@ -22,6 +23,7 @@ interface TopControlBarProps {
   onOpenSettings: () => void;
   onOpenDndMapping?: () => void;
   onOpenSelectedLead?: () => void;
+  onOpenColumnManagement?: () => void;
   onExportMappings?: () => void;
   onImportMappings?: (file: File) => void | Promise<void>;
   onBackupToGitHub?: () => void | Promise<void>;
@@ -35,6 +37,7 @@ export function TopControlBar({
   onOpenSettings,
   onOpenDndMapping,
   onOpenSelectedLead,
+  onOpenColumnManagement,
   onExportMappings,
   onImportMappings,
   onBackupToGitHub,
@@ -174,6 +177,19 @@ export function TopControlBar({
                   >
                     <ListChecks className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
                     <span>Selected Lead</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenColumnManagement?.();
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    <Columns3 className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                    <span className="font-mono text-[11px]">limited_lead_column_management</span>
                   </button>
 
                   <div className="my-1 border-t border-slate-100" />

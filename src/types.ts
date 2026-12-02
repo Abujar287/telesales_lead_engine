@@ -143,6 +143,7 @@ export interface ProcessingQueueItem {
   completedSteps: number;
   totalSteps: number;
   rowCount?: number;
+  loadTimeMs?: number;
   error?: string;
 }
 
@@ -206,6 +207,15 @@ export type ReadyLeadListId =
   | 'plus_80_sec_lead';
 
 export type SelectedLeadCountMap = Partial<Record<ClmMappingId, number>>;
+
+export interface FinalLeadColumnRule {
+  id: string;
+  outputName: string;
+  sourceColumn: string;
+  defaultValue: string;
+  enabled: boolean;
+  isCustom: boolean;
+}
 
 export interface ClmMappingDefinition {
   id: ClmMappingId;
@@ -372,6 +382,7 @@ export interface GitHubRestoreResponse {
     customDndSources?: CustomDndSource[];
     callDetailsFilters?: CallDetailsFilterConfig;
     selectedLeadCounts?: SelectedLeadCountMap;
+    finalLeadColumns?: FinalLeadColumnRule[];
     githubSync?: GitHubSyncSettings;
   };
 }

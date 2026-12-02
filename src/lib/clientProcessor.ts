@@ -9,6 +9,7 @@ import type {
   DatasetPreviewResponse,
   DndListId,
   FileLoadResult,
+  FinalLeadColumnRule,
   LeadDndMappingMap,
   MsisdnListId,
   MsisdnListSummary,
@@ -22,6 +23,7 @@ import type {
   RetentionClmBucketId,
   RetentionClmSummary,
   SegmentId,
+  SelectedLeadCountMap,
 } from '../types';
 import {
   CLM_MAPPING_DEFINITIONS,
@@ -54,6 +56,7 @@ import {
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
   extractYearFromDateOrYear,
+  filterRowTuplesByValidMsisdn,
   getRetentionClmBucketIndex,
   normalizeMsisdn11,
   parseCellDateToIso,
@@ -927,17 +930,29 @@ async function parseExcelBytesIncremental(
     const columns = Array.from(colSet);
     const ds1Map = ds1.columns.map((c) => columns.indexOf(c));
     const ds2Map = ds2.columns.map((c) => columns.indexOf(c));
-    const rowTuples: string[][] = [];
+    const rawCombinedTuples: string[][] = [];
 
     for (const src of ds1.rowTuples) {
       const aligned = new Array<string>(columns.length).fill('');
       for (let i = 0; i < ds1Map.length; i++) aligned[ds1Map[i]] = src[i] ?? '';
-      rowTuples.push(aligned);
+      rawCombinedTuples.push(aligned);
     }
     for (const src of ds2.rowTuples) {
       const aligned = new Array<string>(columns.length).fill('');
       for (let i = 0; i < ds2Map.length; i++) aligned[ds2Map[i]] = src[i] ?? '';
-      rowTuples.push(aligned);
+      rawCombinedTuples.push(aligned);
+    }
+
+    const rowTuples = filterRowTuplesByValidMsisdn(columns, rawCombinedTuples).rowTuples;
+    const statusColIdx = columns.indexOf('call_status');
+    let validDialed = 0;
+    let validAnswered = 0;
+    if (statusColIdx >= 0) {
+      for (let i = 0; i < rowTuples.length; i++) {
+        const st = rowTuples[i][statusColIdx];
+        if (st === 'Dialed') validDialed++;
+        else if (st === 'Answered') validAnswered++;
+      }
     }
 
     const dataset: CachedSourceDataset = {
@@ -958,8 +973,8 @@ async function parseExcelBytesIncremental(
       rowCount: rowTuples.length,
       loadTimeMs: Math.round(performance.now() - startTime),
       columns,
-      dialedCount: ds1.rowTuples.length,
-      answeredCount: ds2.rowTuples.length,
+      dialedCount: validDialed,
+      answeredCount: validAnswered,
       sourceMode: 'browser_upload',
       uploadedFileName: fileName,
     };
@@ -1011,11 +1026,16 @@ async function parseExcelBytesIncremental(
     isPlus45
   );
 
+  const validTuples = filterRowTuplesByValidMsisdn(
+    normalized.columns,
+    normalized.rowTuples
+  ).rowTuples;
+
   const dataset: CachedSourceDataset = {
     key: def.key,
     segment: def.segment,
     columns: normalized.columns,
-    rowTuples: normalized.rowTuples,
+    rowTuples: validTuples,
   };
   const finalDataset = applyPostProcessingRules(def, dataset, {
     plus45Canonicalized: isPlus45,
@@ -1448,11 +1468,16 @@ export async function processLocalFileClient(
         isPlus45
       );
 
+      const validTuples = filterRowTuplesByValidMsisdn(
+        normalized.columns,
+        normalized.rowTuples
+      ).rowTuples;
+
       const dataset: CachedSourceDataset = {
         key: def.key,
         segment: def.segment,
         columns: normalized.columns,
-        rowTuples: normalized.rowTuples,
+        rowTuples: validTuples,
       };
       const finalDataset = applyPostProcessingRules(def, dataset, {
         plus45Canonicalized: isPlus45,
@@ -1687,7 +1712,7 @@ export async function processGoogleSheetClient(
         'Normalizing rows'
       );
       columns = normalized.columns;
-      rowTuples = normalized.rowTuples;
+      rowTuples = filterRowTuplesByValidMsisdn(normalized.columns, normalized.rowTuples).rowTuples;
     }
 
     if (signal?.aborted) {
@@ -2405,6 +2430,16 @@ export type DatasetPreviewTarget =
       subtitle: string;
       dndIds?: MsisdnListId[];
       filters?: CallDetailsFilterConfig;
+    }
+  | {
+      kind: 'final_lead';
+      listName: ReadyLeadListId | 'all';
+      title: string;
+      subtitle: string;
+      dndMappings: Partial<LeadDndMappingMap>;
+      filters?: CallDetailsFilterConfig;
+      selectedLeadCounts: SelectedLeadCountMap;
+      columnRules: FinalLeadColumnRule[];
     };
 
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
@@ -2620,6 +2655,21 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       : null;
   }
 
+  if (target.kind === 'final_lead') {
+    const combined = buildFinalLeadCombinedRows(
+      target.listName,
+      target.dndMappings,
+      target.filters,
+      target.selectedLeadCounts,
+      target.columnRules
+    );
+    return {
+      columns: combined.columns,
+      rowTuples: combined.rowTuples,
+      indices: null,
+    };
+  }
+
   const filtered = getFilteredLeadDataset(target.id, target.dndIds ?? [], target.filters);
   return filtered
     ? {
@@ -2628,6 +2678,410 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
         indices: filtered.indices,
       }
     : null;
+}
+
+export const FINAL_LEAD_META_COLUMNS = {
+  LIST_NAME: '__meta_list_name__',
+  MAIN_LEAD_MAPPING: '__meta_main_lead_mapping__',
+  SUB_LEAD_MAPPING: '__meta_sub_lead_mapping__',
+} as const;
+
+export interface FinalLeadSegmentBreakdown {
+  clmId: ClmMappingId;
+  listName: ReadyLeadListId;
+  mainLeadMapping: string;
+  sourceLabel: string;
+  afterExclude: number;
+  leadLimit: number;
+  selectedCount: number;
+  isLoaded: boolean;
+}
+
+export interface FinalLeadListSummary {
+  listName: ReadyLeadListId;
+  segments: FinalLeadSegmentBreakdown[];
+  totalAfterExclude: number;
+  totalLeadLimit: number;
+  totalSelected: number;
+  isLoaded: boolean;
+  outputColumns: string[];
+}
+
+export interface FinalLeadCombinedResult {
+  columns: string[];
+  rowTuples: string[][];
+  totalSelected: number;
+  segments: FinalLeadSegmentBreakdown[];
+}
+
+export function getAvailableLeadSourceColumns(): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  const pushCols = (cols: string[] | undefined) => {
+    if (!cols) return;
+    for (const c of cols) {
+      const clean = c.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  };
+
+  for (const spec of READY_LEAD_SPECS) {
+    pushCols(cachedLeadDatasets[spec.id]?.columns);
+  }
+  if (ordered.length === 0) {
+    const fallbackKeys: PathKey[] = [
+      'main_cohort',
+      'new_reg',
+      'internal_cold_raw',
+      'external_cold_main_raw',
+      'plus_45',
+      'ib_call',
+      'info_call',
+    ];
+    for (const k of fallbackKeys) {
+      pushCols(cachedDatasets[k]?.columns);
+    }
+  }
+  return ordered;
+}
+
+function getSourceColumnsUnionForList(listName: ReadyLeadListId | 'all'): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushCols = (cols: string[] | undefined) => {
+    if (!cols) return;
+    for (const c of cols) {
+      if (!c || seen.has(c)) continue;
+      seen.add(c);
+      out.push(c);
+    }
+  };
+
+  if (listName === 'all') {
+    for (const spec of READY_LEAD_SPECS) {
+      pushCols(cachedLeadDatasets[spec.id]?.columns);
+    }
+  } else {
+    pushCols(cachedLeadDatasets[listName]?.columns);
+  }
+  return out;
+}
+
+function resolveEffectiveProjectionRules(
+  sourceUnionCols: string[],
+  columnRules: FinalLeadColumnRule[]
+): FinalLeadColumnRule[] {
+  if (!columnRules || columnRules.length === 0) {
+    return sourceUnionCols.map((col, idx) => ({
+      id: `auto_${idx}_${col}`,
+      outputName: col,
+      sourceColumn: col,
+      defaultValue: '',
+      enabled: true,
+      isCustom: false,
+    }));
+  }
+
+  const hasNonCustomRules = columnRules.some((r) => !r.isCustom);
+  if (!hasNonCustomRules) {
+    const customEnabled = columnRules.filter(
+      (r) => r.enabled && r.outputName.trim().length > 0
+    );
+    const base: FinalLeadColumnRule[] = sourceUnionCols.map((col, idx) => ({
+      id: `auto_${idx}_${col}`,
+      outputName: col,
+      sourceColumn: col,
+      defaultValue: '',
+      enabled: true,
+      isCustom: false,
+    }));
+    return [...base, ...customEnabled];
+  }
+
+  return columnRules.filter((r) => r.enabled && r.outputName.trim().length > 0);
+}
+
+function resolveTemplateValue(
+  rawTemplate: string,
+  meta: { listName: ReadyLeadListId; mainLeadMapping: string; subLeadMapping: ClmMappingId }
+): string {
+  if (!rawTemplate) return '';
+  return rawTemplate
+    .replace(/\{list_name\}/gi, meta.listName)
+    .replace(/\{main_lead_mapping\}/gi, meta.mainLeadMapping)
+    .replace(/\{sub_lead_mapping\}/gi, meta.subLeadMapping);
+}
+
+export function buildFinalLeadCombinedRows(
+  listName: ReadyLeadListId | 'all',
+  dndMappings: Partial<LeadDndMappingMap>,
+  filters: CallDetailsFilterConfig | undefined,
+  selectedLeadCounts: SelectedLeadCountMap,
+  columnRules: FinalLeadColumnRule[] = [],
+  maxRows?: number
+): FinalLeadCombinedResult {
+  const summaries = getClmMappingSummaries(dndMappings, filters);
+  const targetDefs =
+    listName === 'all'
+      ? summaries
+      : summaries.filter((s) => s.listName === listName);
+
+  const segments: FinalLeadSegmentBreakdown[] = targetDefs.map((s) => {
+    const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
+    const selectedCount = s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+    return {
+      clmId: s.id,
+      listName: s.listName,
+      mainLeadMapping: s.mainLeadMapping,
+      sourceLabel: s.sourceLabel,
+      afterExclude: s.rowCount,
+      leadLimit: rawLimit,
+      selectedCount,
+      isLoaded: s.isLoaded,
+    };
+  });
+
+  const totalSelected = segments.reduce((sum, seg) => sum + seg.selectedCount, 0);
+  const activeSegments = segments.filter((seg) => seg.selectedCount > 0);
+
+  const unionCols = getSourceColumnsUnionForList(listName);
+  // Also include columns discovered from active segments in case cache differed
+  const resolvedCache = new Map<
+    ClmMappingId,
+    { columns: string[]; rowTuples: string[][]; indices: Int32Array | null }
+  >();
+  for (const seg of activeSegments) {
+    const ds = resolveDatasetForTarget({
+      kind: 'clm_mapping',
+      clmId: seg.clmId,
+      listName: seg.listName,
+      title: seg.clmId,
+      subtitle: '',
+      dndIds: dndMappings[seg.listName] ?? [],
+      filters,
+      limit: seg.selectedCount,
+    });
+    if (ds) {
+      resolvedCache.set(seg.clmId, ds);
+      for (const col of ds.columns) {
+        if (col && !unionCols.includes(col)) unionCols.push(col);
+      }
+    }
+  }
+
+  const effectiveRules = resolveEffectiveProjectionRules(unionCols, columnRules);
+  const outputColumns = effectiveRules.map((r) => r.outputName.trim());
+
+  if (effectiveRules.length === 0 || activeSegments.length === 0) {
+    return {
+      columns: outputColumns,
+      rowTuples: [],
+      totalSelected,
+      segments,
+    };
+  }
+
+  const rowTuples: string[][] = [];
+  const capTotal =
+    typeof maxRows === 'number' && Number.isFinite(maxRows) ? Math.max(0, Math.floor(maxRows)) : Infinity;
+
+  for (const seg of activeSegments) {
+    if (rowTuples.length >= capTotal) break;
+    const ds = resolvedCache.get(seg.clmId);
+    if (!ds) continue;
+
+    const srcCount = ds.indices ? ds.indices.length : ds.rowTuples.length;
+    const exactIndexMap = new Map<string, number>();
+    const lowerIndexMap = new Map<string, number>();
+    for (let c = 0; c < ds.columns.length; c++) {
+      const colName = ds.columns[c];
+      exactIndexMap.set(colName, c);
+      const lower = colName.trim().toLowerCase();
+      if (!lowerIndexMap.has(lower)) lowerIndexMap.set(lower, c);
+    }
+
+    const ruleColIndices = effectiveRules.map((rule) => {
+      const src = rule.sourceColumn.trim();
+      if (!src) return -1;
+      if (src === FINAL_LEAD_META_COLUMNS.LIST_NAME) return -2;
+      if (src === FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING) return -3;
+      if (src === FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING) return -4;
+      const exact = exactIndexMap.get(src);
+      if (exact !== undefined) return exact;
+      const lower = lowerIndexMap.get(src.toLowerCase());
+      return lower !== undefined ? lower : -1;
+    });
+
+    const ruleDefaults = effectiveRules.map((rule) =>
+      resolveTemplateValue(rule.defaultValue ?? '', {
+        listName: seg.listName,
+        mainLeadMapping: seg.mainLeadMapping,
+        subLeadMapping: seg.clmId,
+      })
+    );
+
+    const outColCount = effectiveRules.length;
+    for (let i = 0; i < srcCount; i++) {
+      if (rowTuples.length >= capTotal) break;
+      const srcTuple = ds.rowTuples[ds.indices ? ds.indices[i] : i];
+      const outTuple = new Array<string>(outColCount);
+
+      for (let c = 0; c < outColCount; c++) {
+        const srcIdx = ruleColIndices[c];
+        if (srcIdx === -2) {
+          outTuple[c] = seg.listName;
+        } else if (srcIdx === -3) {
+          outTuple[c] = seg.mainLeadMapping;
+        } else if (srcIdx === -4) {
+          outTuple[c] = seg.clmId;
+        } else if (srcIdx >= 0) {
+          const val = srcTuple[srcIdx] ?? '';
+          outTuple[c] = val !== '' ? val : ruleDefaults[c];
+        } else {
+          outTuple[c] = ruleDefaults[c];
+        }
+      }
+      rowTuples.push(outTuple);
+    }
+  }
+
+  return {
+    columns: outputColumns,
+    rowTuples,
+    totalSelected,
+    segments,
+  };
+}
+
+export function getFinalLeadSummaries(
+  dndMappings: Partial<LeadDndMappingMap>,
+  filters: CallDetailsFilterConfig | undefined,
+  selectedLeadCounts: SelectedLeadCountMap,
+  columnRules: FinalLeadColumnRule[] = [],
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): FinalLeadListSummary[] {
+  const clmSummaries = getClmMappingSummaries(
+    dndMappings,
+    filters,
+    customDndSources,
+    customPaths
+  );
+
+  const orderedListNames: ReadyLeadListId[] = [];
+  const listSet = new Set<ReadyLeadListId>();
+  for (const item of clmSummaries) {
+    if (!listSet.has(item.listName)) {
+      listSet.add(item.listName);
+      orderedListNames.push(item.listName);
+    }
+  }
+
+  return orderedListNames.map((listName) => {
+    const items = clmSummaries.filter((s) => s.listName === listName);
+    const segments: FinalLeadSegmentBreakdown[] = items.map((s) => {
+      const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
+      const selectedCount = s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+      return {
+        clmId: s.id,
+        listName: s.listName,
+        mainLeadMapping: s.mainLeadMapping,
+        sourceLabel: s.sourceLabel,
+        afterExclude: s.rowCount,
+        leadLimit: rawLimit,
+        selectedCount,
+        isLoaded: s.isLoaded,
+      };
+    });
+    const unionCols = getSourceColumnsUnionForList(listName);
+    const effectiveRules = resolveEffectiveProjectionRules(unionCols, columnRules);
+
+    return {
+      listName,
+      segments,
+      totalAfterExclude: segments.reduce((sum, s) => sum + s.afterExclude, 0),
+      totalLeadLimit: segments.reduce((sum, s) => sum + s.leadLimit, 0),
+      totalSelected: segments.reduce((sum, s) => sum + s.selectedCount, 0),
+      isLoaded: segments.some((s) => s.isLoaded),
+      outputColumns: effectiveRules.map((r) => r.outputName.trim()),
+    };
+  });
+}
+
+export function exportFinalLeadToXlsx(
+  listName: ReadyLeadListId | 'all',
+  dndMappings: Partial<LeadDndMappingMap>,
+  filters: CallDetailsFilterConfig | undefined,
+  selectedLeadCounts: SelectedLeadCountMap,
+  columnRules: FinalLeadColumnRule[] = []
+): void {
+  const wb = XLSX.utils.book_new();
+  const today = new Date();
+  const dateTag = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
+    today.getDate()
+  ).padStart(2, '0')}`;
+
+  if (listName === 'all') {
+    const summaries = getFinalLeadSummaries(
+      dndMappings,
+      filters,
+      selectedLeadCounts,
+      columnRules
+    );
+    const summaryRows = summaries.map((s) => ({
+      list_name: s.listName,
+      active_segments: s.segments.filter((seg) => seg.selectedCount > 0).length,
+      after_exclude: s.totalAfterExclude,
+      lead_limit: s.totalLeadLimit,
+      combined_selected_count: s.totalSelected,
+    }));
+    const wsSummary = XLSX.utils.json_to_sheet(summaryRows, {
+      header: [
+        'list_name',
+        'active_segments',
+        'after_exclude',
+        'lead_limit',
+        'combined_selected_count',
+      ],
+    });
+    wsSummary['!cols'] = [{ wch: 28 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 24 }];
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+
+    const activeLists = summaries.filter((s) => s.totalSelected > 0);
+    for (const s of activeLists) {
+      const combined = buildFinalLeadCombinedRows(
+        s.listName,
+        dndMappings,
+        filters,
+        selectedLeadCounts,
+        columnRules
+      );
+      if (combined.columns.length === 0) continue;
+      const aoa: string[][] = [combined.columns, ...combined.rowTuples];
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const sheetName = s.listName.slice(0, 31);
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    }
+
+    XLSX.writeFile(wb, `final_lead_all_combined_${dateTag}.xlsx`);
+    return;
+  }
+
+  const combined = buildFinalLeadCombinedRows(
+    listName,
+    dndMappings,
+    filters,
+    selectedLeadCounts,
+    columnRules
+  );
+  if (combined.columns.length === 0 || combined.rowTuples.length === 0) return;
+  const aoa: string[][] = [combined.columns, ...combined.rowTuples];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  XLSX.utils.book_append_sheet(wb, ws, listName.slice(0, 31));
+  XLSX.writeFile(wb, `final_lead_${listName}_${dateTag}.xlsx`);
 }
 
 function tupleToRecord(columns: string[], tuple: string[]): Record<string, string> {

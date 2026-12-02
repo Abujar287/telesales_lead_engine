@@ -58,6 +58,8 @@ export function LeadDatasetPreviewModal({ target, onClose }: LeadDatasetPreviewM
         ? target.id
         : target.kind === 'retention_clm' || target.kind === 'clm_mapping'
         ? target.clmId
+        : target.kind === 'final_lead'
+        ? `final_lead_${target.listName}`
         : target.key;
     link.href = url;
     link.download = `${safeName}.csv`;

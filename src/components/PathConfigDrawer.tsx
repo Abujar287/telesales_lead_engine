@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   CloudDownload,
   CloudUpload,
+  Columns3,
   Download,
   FolderOpen,
   GitBranch,
@@ -24,12 +27,17 @@ import {
   PATH_DEFINITIONS,
   READY_LEAD_DEFINITIONS,
 } from '../lib/defaultPaths';
-import { getClmMappingSummaries } from '../lib/clientProcessor';
+import {
+  FINAL_LEAD_META_COLUMNS,
+  getAvailableLeadSourceColumns,
+  getClmMappingSummaries,
+} from '../lib/clientProcessor';
 import type {
   CallDetailsFilterConfig,
   ClmMappingId,
   CustomDndSource,
   CustomPathDefinition,
+  FinalLeadColumnRule,
   GitHubStatusResponse,
   GitHubSyncSettings,
   LeadDndMappingMap,
@@ -55,17 +63,19 @@ export interface DrawerImportMappingResult {
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
+  finalLeadColumns?: FinalLeadColumnRule[];
   summaryText: string;
 }
 
 interface PathConfigDrawerProps {
   isOpen: boolean;
-  initialSection?: 'paths' | 'dnd' | 'selected_lead';
+  initialSection?: 'paths' | 'dnd' | 'selected_lead' | 'column_management';
   paths: PathMap;
   customPaths: CustomPathDefinition[];
   dndMappings: Partial<LeadDndMappingMap>;
   customDndSources: CustomDndSource[];
   selectedLeadCounts?: SelectedLeadCountMap;
+  finalLeadColumns?: FinalLeadColumnRule[];
   filters?: CallDetailsFilterConfig;
   dataVersion?: number;
   stagedMatches?: Partial<Record<string, StagedMatchInfo>>;
@@ -82,6 +92,8 @@ interface PathConfigDrawerProps {
   onResetAllDndMappings: () => void;
   onChangeSelectedLeadCount?: (clmId: ClmMappingId, count: number) => void;
   onBulkChangeSelectedLeadCounts?: (nextCounts: SelectedLeadCountMap) => void;
+  onChangeFinalLeadColumns?: (nextCols: FinalLeadColumnRule[]) => void;
+  onResetFinalLeadColumns?: () => void;
   onAddCustomDndSource?: (source: CustomDndSource) => void;
   onRemoveCustomDndSource?: (id: string) => void;
   onExportMappings?: (draftPaths?: PathMap, draftCustomPaths?: CustomPathDefinition[]) => void;
@@ -214,6 +226,7 @@ function PathConfigDrawerInner({
   dndMappings,
   customDndSources,
   selectedLeadCounts = {},
+  finalLeadColumns = [],
   filters,
   dataVersion = 0,
   stagedMatches = {},
@@ -226,6 +239,8 @@ function PathConfigDrawerInner({
   onResetAllDndMappings,
   onChangeSelectedLeadCount,
   onBulkChangeSelectedLeadCounts,
+  onChangeFinalLeadColumns,
+  onResetFinalLeadColumns,
   onExportMappings,
   onImportMappings,
   githubStatus = null,
@@ -241,7 +256,13 @@ function PathConfigDrawerInner({
   const [draftDndTexts, setDraftDndTexts] = useState<Record<ReadyLeadListId, string>>(() =>
     buildDndTextMap(dndMappings, customPaths, customDndSources)
   );
-  const [activeTab, setActiveTab] = useState<'paths' | 'dnd' | 'selected_lead'>(initialSection);
+  const [activeTab, setActiveTab] = useState<
+    'paths' | 'dnd' | 'selected_lead' | 'column_management'
+  >(initialSection);
+  const [newColName, setNewColName] = useState('');
+  const [newColSource, setNewColSource] = useState('');
+  const [newColDefault, setNewColDefault] = useState('');
+  const [colError, setColError] = useState<string | null>(null);
   const [activeRowLeadId, setActiveRowLeadId] = useState<ReadyLeadListId>('retention_lead');
   const [dndPopupLeadId, setDndPopupLeadId] = useState<ReadyLeadListId | null>(null);
   const [popupDraftIds, setPopupDraftIds] = useState<MsisdnListId[]>([]);
@@ -348,6 +369,36 @@ function PathConfigDrawerInner({
       ).length,
     [selectedLeadCounts]
   );
+
+  const clmListGrandTotals = useMemo(() => {
+    const totals = new Map<ReadyLeadListId, number>();
+    for (const r of clmLeadRows) {
+      const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[r.id] ?? 0));
+      const effectiveSelected = r.isLoaded ? Math.min(rawLimit, r.rowCount) : 0;
+      totals.set(r.listName, (totals.get(r.listName) ?? 0) + effectiveSelected);
+    }
+    return totals;
+  }, [clmLeadRows, selectedLeadCounts]);
+
+  const availableSourceCols = useMemo(() => {
+    void dataVersion;
+    return getAvailableLeadSourceColumns();
+  }, [dataVersion]);
+
+  const allSourceColumnOptions = useMemo(() => {
+    const set = new Set<string>(availableSourceCols);
+    for (const rule of finalLeadColumns) {
+      if (
+        rule.sourceColumn &&
+        rule.sourceColumn !== FINAL_LEAD_META_COLUMNS.LIST_NAME &&
+        rule.sourceColumn !== FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING &&
+        rule.sourceColumn !== FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING
+      ) {
+        set.add(rule.sourceColumn);
+      }
+    }
+    return Array.from(set);
+  }, [availableSourceCols, finalLeadColumns]);
 
   const allBuiltInDndIds = useMemo(
     () => [
@@ -780,6 +831,30 @@ function PathConfigDrawerInner({
                   }`}
                 >
                   {configuredLeadLimitsCount}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'column_management'}
+                onClick={() => setActiveTab('column_management')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  activeTab === 'column_management'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Columns3 className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                <span className="font-mono text-[11px]">limited_lead_column_management</span>
+                <span
+                  className={`rounded px-1.5 py-0 font-mono text-[10px] tabular-nums ${
+                    finalLeadColumns.length > 0
+                      ? 'bg-indigo-50 text-indigo-700'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {finalLeadColumns.length > 0 ? finalLeadColumns.length : 'Auto'}
                 </span>
               </button>
             </div>
@@ -1835,7 +1910,7 @@ function PathConfigDrawerInner({
                 </div>
               </section>
             </div>
-          ) : (
+          ) : activeTab === 'selected_lead' ? (
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-slate-600">
@@ -1888,8 +1963,11 @@ function PathConfigDrawerInner({
                         <th className="border-r border-slate-200 py-2.5 px-4 font-bold whitespace-nowrap w-40">
                           lead_limit
                         </th>
-                        <th className="py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
+                        <th className="border-r border-slate-200 py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
                           selected_lead
+                        </th>
+                        <th className="py-2.5 px-4 font-bold text-right whitespace-nowrap w-32">
+                          Grand Total
                         </th>
                       </tr>
                     </thead>
@@ -1911,6 +1989,7 @@ function PathConfigDrawerInner({
                         const effectiveSelected = row.isLoaded
                           ? Math.min(rawLimit, row.rowCount)
                           : 0;
+                        const listGrandTotal = clmListGrandTotals.get(row.listName) ?? 0;
 
                         return (
                           <tr
@@ -1959,7 +2038,7 @@ function PathConfigDrawerInner({
                                 className="w-28 rounded border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                               />
                             </td>
-                            <td className="px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap">
+                            <td className="border-r border-slate-200 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap">
                               <span
                                 className={
                                   effectiveSelected > 0 ? 'text-emerald-700' : 'text-slate-400'
@@ -1968,9 +2047,424 @@ function PathConfigDrawerInner({
                                 {effectiveSelected.toLocaleString()}
                               </span>
                             </td>
+                            {isListStart && (
+                              <td
+                                rowSpan={listSpan}
+                                className="border-b border-slate-300 bg-slate-50/40 px-4 py-2 align-middle text-right font-mono text-xs font-bold tabular-nums whitespace-nowrap"
+                              >
+                                <span
+                                  className={
+                                    listGrandTotal > 0 ? 'text-blue-700' : 'text-slate-400'
+                                  }
+                                >
+                                  {listGrandTotal.toLocaleString()}
+                                </span>
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-4 py-3">
+                <div className="text-xs text-slate-600">
+                  Configure which columns appear in <strong className="text-slate-900">Final Lead</strong> exports and previews. Leave empty to keep all source columns automatically, load source columns to select/rename/reorder, or add custom columns using static text or{' '}
+                  <code className="font-mono text-[11px] font-semibold text-indigo-700">{'{list_name}'}</code>,{' '}
+                  <code className="font-mono text-[11px] font-semibold text-indigo-700">{'{main_lead_mapping}'}</code>,{' '}
+                  <code className="font-mono text-[11px] font-semibold text-indigo-700">{'{sub_lead_mapping}'}</code>.
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (availableSourceCols.length === 0) {
+                        setColError('Process lead files first so source columns can be detected.');
+                        return;
+                      }
+                      setColError(null);
+                      const existingSources = new Set(
+                        finalLeadColumns.map((c) => c.sourceColumn.trim().toLowerCase()).filter(Boolean)
+                      );
+                      const newFromSource: FinalLeadColumnRule[] = [];
+                      for (let i = 0; i < availableSourceCols.length; i++) {
+                        const col = availableSourceCols[i];
+                        if (existingSources.has(col.toLowerCase())) continue;
+                        newFromSource.push({
+                          id: `src_${Date.now()}_${i}`,
+                          outputName: col,
+                          sourceColumn: col,
+                          defaultValue: '',
+                          enabled: true,
+                          isCustom: false,
+                        });
+                      }
+                      const existingCustom = finalLeadColumns.filter((c) => c.isCustom);
+                      const existingNonCustom = finalLeadColumns.filter((c) => !c.isCustom);
+                      onChangeFinalLeadColumns?.([...existingNonCustom, ...newFromSource, ...existingCustom]);
+                      flashSaved('Loaded source columns & saved');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                  >
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                    <span>Load Source Columns ({availableSourceCols.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColError(null);
+                      const metaPresets: Array<{
+                        outputName: string;
+                        sourceColumn: string;
+                      }> = [
+                        { outputName: 'list_name', sourceColumn: FINAL_LEAD_META_COLUMNS.LIST_NAME },
+                        {
+                          outputName: 'main_lead_mapping',
+                          sourceColumn: FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING,
+                        },
+                        {
+                          outputName: 'sub_lead_mapping',
+                          sourceColumn: FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING,
+                        },
+                      ];
+                      const existingSrc = new Set(finalLeadColumns.map((c) => c.sourceColumn));
+                      const toAdd: FinalLeadColumnRule[] = metaPresets
+                        .filter((m) => !existingSrc.has(m.sourceColumn))
+                        .map((m, idx) => ({
+                          id: `meta_${Date.now()}_${idx}`,
+                          outputName: m.outputName,
+                          sourceColumn: m.sourceColumn,
+                          defaultValue: '',
+                          enabled: true,
+                          isCustom: true,
+                        }));
+                      if (toAdd.length > 0) {
+                        onChangeFinalLeadColumns?.([...finalLeadColumns, ...toAdd]);
+                        flashSaved('Added mapping meta columns');
+                      }
+                    }}
+                    className="rounded-md border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                  >
+                    + Add Segment Meta Columns
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColError(null);
+                      onResetFinalLeadColumns?.();
+                      flashSaved('Reset to Auto All Columns');
+                    }}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                  >
+                    Reset (Auto All)
+                  </button>
+                </div>
+              </div>
+
+              {/* Add New Column Form */}
+              <section className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Add New Output / Custom Column
+                  </h3>
+                  {colError && <span className="text-[11px] font-medium text-rose-600">{colError}</span>}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      New / Output Column Name
+                    </label>
+                    <input
+                      type="text"
+                      value={newColName}
+                      onChange={(e) => setNewColName(e.target.value)}
+                      placeholder="e.g. campaign_name or Phone"
+                      className="w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Map From Source Column (Optional)
+                    </label>
+                    <select
+                      value={newColSource}
+                      onChange={(e) => setNewColSource(e.target.value)}
+                      className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    >
+                      <option value="">(Custom Static / Template Value Only)</option>
+                      <option value={FINAL_LEAD_META_COLUMNS.LIST_NAME}>
+                        [Meta] list_name (e.g. retention_lead)
+                      </option>
+                      <option value={FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING}>
+                        [Meta] main_lead_mapping (e.g. 17_to_21)
+                      </option>
+                      <option value={FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING}>
+                        [Meta] sub_lead_mapping (e.g. appliance_17_to_21)
+                      </option>
+                      {allSourceColumnOptions.map((col) => (
+                        <option key={col} value={col}>
+                          {col}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-700">
+                      Static / Default / Template Value
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newColDefault}
+                        onChange={(e) => setNewColDefault(e.target.value)}
+                        placeholder="e.g. Outbound or {list_name}"
+                        className="w-full rounded-md border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const trimmedName = newColName.trim();
+                          if (!trimmedName) {
+                            setColError('Enter an Output Column Name.');
+                            return;
+                          }
+                          setColError(null);
+                          const nextRule: FinalLeadColumnRule = {
+                            id: `col_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                            outputName: trimmedName,
+                            sourceColumn: newColSource.trim(),
+                            defaultValue: newColDefault,
+                            enabled: true,
+                            isCustom: !newColSource.trim() || newColSource.startsWith('__meta_'),
+                          };
+                          onChangeFinalLeadColumns?.([...finalLeadColumns, nextRule]);
+                          setNewColName('');
+                          setNewColSource('');
+                          setNewColDefault('');
+                          flashSaved('Column added & saved');
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                  <span>Quick tokens:</span>
+                  {(['{list_name}', '{main_lead_mapping}', '{sub_lead_mapping}'] as const).map(
+                    (tok) => (
+                      <button
+                        key={tok}
+                        type="button"
+                        onClick={() => setNewColDefault((prev) => (prev ? `${prev} ${tok}` : tok))}
+                        className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                      >
+                        {tok}
+                      </button>
+                    )
+                  )}
+                </div>
+              </section>
+
+              {/* Column Rules Table */}
+              <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-700">
+                        <th className="border-r border-slate-200 py-2 px-3 font-bold text-center w-14">
+                          Show
+                        </th>
+                        <th className="border-r border-slate-200 py-2 px-3 font-bold w-12 text-center">
+                          #
+                        </th>
+                        <th className="border-r border-slate-200 py-2 px-3 font-bold whitespace-nowrap">
+                          Output Column Name
+                        </th>
+                        <th className="border-r border-slate-200 py-2 px-3 font-bold whitespace-nowrap">
+                          Source Column Mapping
+                        </th>
+                        <th className="border-r border-slate-200 py-2 px-3 font-bold whitespace-nowrap">
+                          Static / Fallback Value
+                        </th>
+                        <th className="border-r border-slate-200 py-2 px-3 font-bold text-center w-20">
+                          Kind
+                        </th>
+                        <th className="py-2 px-3 font-bold text-right w-28">Order / Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {finalLeadColumns.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="px-4 py-8 text-center text-xs text-slate-500"
+                          >
+                            Auto Mode Active: All original columns from each loaded lead dataset will be included. Click{' '}
+                            <strong className="text-slate-800">Load Source Columns</strong> to pick/rename/reorder specific columns, or add a new column above.
+                          </td>
+                        </tr>
+                      ) : (
+                        finalLeadColumns.map((rule, idx) => (
+                          <tr
+                            key={rule.id}
+                            className={`border-b border-slate-100 ${
+                              rule.enabled ? 'bg-white' : 'bg-slate-50/70 opacity-70'
+                            }`}
+                          >
+                            <td className="border-r border-slate-200 px-3 py-1.5 text-center">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                aria-label={`Toggle ${rule.outputName}`}
+                                onChange={(e) => {
+                                  const next = finalLeadColumns.map((c) =>
+                                    c.id === rule.id ? { ...c, enabled: e.target.checked } : c
+                                  );
+                                  onChangeFinalLeadColumns?.(next);
+                                }}
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                              />
+                            </td>
+                            <td className="border-r border-slate-200 px-3 py-1.5 text-center font-mono text-[11px] text-slate-500 tabular-nums">
+                              {idx + 1}
+                            </td>
+                            <td className="border-r border-slate-200 px-2.5 py-1.5">
+                              <input
+                                type="text"
+                                value={rule.outputName}
+                                onChange={(e) => {
+                                  const next = finalLeadColumns.map((c) =>
+                                    c.id === rule.id ? { ...c, outputName: e.target.value } : c
+                                  );
+                                  onChangeFinalLeadColumns?.(next);
+                                }}
+                                className="w-full min-w-[150px] rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              />
+                            </td>
+                            <td className="border-r border-slate-200 px-2.5 py-1.5">
+                              <select
+                                value={rule.sourceColumn}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const next = finalLeadColumns.map((c) =>
+                                    c.id === rule.id
+                                      ? {
+                                          ...c,
+                                          sourceColumn: val,
+                                          isCustom: !val || val.startsWith('__meta_'),
+                                        }
+                                      : c
+                                  );
+                                  onChangeFinalLeadColumns?.(next);
+                                }}
+                                className="w-full min-w-[170px] rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="">(Custom Static / Template)</option>
+                                <option value={FINAL_LEAD_META_COLUMNS.LIST_NAME}>
+                                  [Meta] list_name
+                                </option>
+                                <option value={FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING}>
+                                  [Meta] main_lead_mapping
+                                </option>
+                                <option value={FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING}>
+                                  [Meta] sub_lead_mapping
+                                </option>
+                                {allSourceColumnOptions.map((col) => (
+                                  <option key={col} value={col}>
+                                    {col}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="border-r border-slate-200 px-2.5 py-1.5">
+                              <input
+                                type="text"
+                                value={rule.defaultValue}
+                                placeholder="(Optional default / template)"
+                                onChange={(e) => {
+                                  const next = finalLeadColumns.map((c) =>
+                                    c.id === rule.id ? { ...c, defaultValue: e.target.value } : c
+                                  );
+                                  onChangeFinalLeadColumns?.(next);
+                                }}
+                                className="w-full min-w-[150px] rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              />
+                            </td>
+                            <td className="border-r border-slate-200 px-2.5 py-1.5 text-center">
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  rule.isCustom
+                                    ? 'bg-indigo-50 text-indigo-700'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {rule.isCustom ? 'Custom' : 'Source'}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  title="Move up"
+                                  onClick={() => {
+                                    if (idx === 0) return;
+                                    const copy = [...finalLeadColumns];
+                                    const tmp = copy[idx - 1];
+                                    copy[idx - 1] = copy[idx];
+                                    copy[idx] = tmp;
+                                    onChangeFinalLeadColumns?.(copy);
+                                  }}
+                                  className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
+                                >
+                                  <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === finalLeadColumns.length - 1}
+                                  title="Move down"
+                                  onClick={() => {
+                                    if (idx >= finalLeadColumns.length - 1) return;
+                                    const copy = [...finalLeadColumns];
+                                    const tmp = copy[idx + 1];
+                                    copy[idx + 1] = copy[idx];
+                                    copy[idx] = tmp;
+                                    onChangeFinalLeadColumns?.(copy);
+                                  }}
+                                  className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
+                                >
+                                  <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Delete column rule"
+                                  onClick={() => {
+                                    onChangeFinalLeadColumns?.(
+                                      finalLeadColumns.filter((c) => c.id !== rule.id)
+                                    );
+                                  }}
+                                  className="rounded border border-rose-200 bg-white p-1 text-rose-600 hover:bg-rose-50"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
