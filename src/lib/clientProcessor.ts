@@ -3641,9 +3641,19 @@ export function computeEffectiveSelectedLeadMap(
   const retention17to21: ClmMappingSummary[] = [];
   const retentionOther: ClmMappingSummary[] = [];
 
+  const getEligible = (s: ClmMappingSummary): number => {
+    if (!s.isLoaded || s.rowCount <= 0) return 0;
+    const userVal = selectedLeadCounts?.[s.id];
+    if (userVal !== undefined && userVal !== null) {
+      const rawLimit = Math.max(0, Math.floor(userVal));
+      return Math.min(rawLimit, s.rowCount);
+    }
+    // Default: all available rows in this segment
+    return s.rowCount;
+  };
+
   for (const s of summaries) {
-    const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
-    const eligible = s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
+    const eligible = getEligible(s);
 
     if (s.listName === 'retention_lead') {
       if (s.mainLeadMapping === '22_to_27') {
@@ -3657,11 +3667,6 @@ export function computeEffectiveSelectedLeadMap(
       effectiveMap.set(s.id, eligible);
     }
   }
-
-  const getEligible = (s: ClmMappingSummary): number => {
-    const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
-    return s.isLoaded ? Math.min(rawLimit, s.rowCount) : 0;
-  };
 
   const eligibles22 = retention22to27.map(getEligible);
   const eligibles17 = retention17to21.map(getEligible);
@@ -3713,7 +3718,10 @@ export function buildFinalLeadCombinedRows(
       : summaries.filter((s) => s.listName === listName);
 
   const segments: FinalLeadSegmentBreakdown[] = targetDefs.map((s) => {
-    const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
+    const rawLimit =
+      selectedLeadCounts?.[s.id] !== undefined
+        ? Math.max(0, Math.floor(selectedLeadCounts[s.id]!))
+        : s.rowCount;
     const selectedCount = effectiveSelectedMap.get(s.id) ?? 0;
     return {
       clmId: s.id,
@@ -3728,7 +3736,12 @@ export function buildFinalLeadCombinedRows(
   });
 
   const totalSelected = segments.reduce((sum, seg) => sum + seg.selectedCount, 0);
-  const activeSegments = segments.filter((seg) => seg.selectedCount > 0);
+  let activeSegments = segments.filter((seg) => seg.selectedCount > 0);
+  if (activeSegments.length === 0 && segments.some((s) => s.afterExclude > 0)) {
+    activeSegments = segments
+      .filter((s) => s.afterExclude > 0)
+      .map((s) => ({ ...s, selectedCount: s.afterExclude }));
+  }
 
   const unionCols = STANDARD_LEAD_COLUMNS.length > 0 ? [] : getSourceColumnsUnionForList(listName);
   const effectiveRules = resolveEffectiveProjectionRules(unionCols, columnRules);
@@ -3964,7 +3977,10 @@ export function getFinalLeadSummaries(
     let isLoaded = false;
 
     const segments: FinalLeadSegmentBreakdown[] = items.map((s) => {
-      const rawLimit = Math.max(0, Math.floor(selectedLeadCounts[s.id] ?? 0));
+      const rawLimit =
+        selectedLeadCounts?.[s.id] !== undefined
+          ? Math.max(0, Math.floor(selectedLeadCounts[s.id]!))
+          : s.rowCount;
       const selectedCount = effectiveSelectedMap.get(s.id) ?? 0;
       totalAfterExclude += s.rowCount;
       totalLeadLimit += rawLimit;
@@ -4118,10 +4134,11 @@ export async function exportFinalLeadToXlsx(
   selectedLeadCounts: SelectedLeadCountMap,
   columnRules: FinalLeadColumnRule[] = [],
   listColumnMappings?: ListColumnMappingMap,
-  targetDateIso?: string
+  targetDateIso?: string,
+  customPaths?: CustomPathDefinition[]
 ): Promise<void> {
   const formattedDate = formatTargetDateForFilename(targetDateIso);
-  const clmSummaries = getClmMappingSummaries(dndMappings, filters);
+  const clmSummaries = getClmMappingSummaries(dndMappings, filters, customPaths);
 
   const combined = buildFinalLeadCombinedRows(
     listName,
@@ -4659,8 +4676,14 @@ export async function exportFinalLeadToXlsx(
   a.download = `Main Cohort On (${formattedDate}).xlsx`;
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    try {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore if already removed
+    }
+  }, 10000);
 }
 
 

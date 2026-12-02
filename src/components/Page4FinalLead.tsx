@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useState } from 'react';
-import { Calendar, Eye, FileSpreadsheet } from 'lucide-react';
+import { Calendar, Eye, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 import {
   exportFinalLeadToXlsx,
@@ -48,6 +48,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
 }: Page4FinalLeadProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [targetDateIso, setTargetDateIso] = useState<string>(getDefaultTargetDateIso);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
   const formattedTargetDate = useMemo(
     () => formatTargetDateForFilename(targetDateIso),
@@ -149,25 +151,51 @@ export const Page4FinalLead = memo(function Page4FinalLead({
 
           <button
             type="button"
-            disabled={isProcessing || totals.selected === 0}
+            disabled={isProcessing || isExporting || (totals.afterExclude === 0 && totals.selected === 0)}
             title={`Main Cohort On (${formattedTargetDate}).xlsx`}
-            onClick={() =>
-              exportFinalLeadToXlsx(
-                'all',
-                dndMappings,
-                filters,
-                selectedLeadCounts,
-                finalLeadColumns,
-                listColumnMappings,
-                targetDateIso
-              )
-            }
+            onClick={async () => {
+              if (isExporting) return;
+              setIsExporting(true);
+              setExportError(null);
+              try {
+                await exportFinalLeadToXlsx(
+                  'all',
+                  dndMappings,
+                  filters,
+                  selectedLeadCounts,
+                  finalLeadColumns,
+                  listColumnMappings,
+                  targetDateIso,
+                  customPaths
+                );
+              } catch (err) {
+                console.error('Export failed:', err);
+                setExportError(err instanceof Error ? err.message : 'Export failed');
+              } finally {
+                setIsExporting(false);
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45"
           >
-            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export</span>
+            {isExporting ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Exporting...</span>
+              </>
+            ) : (
+              <>
+                <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Export</span>
+              </>
+            )}
           </button>
         </div>
+
+        {exportError && (
+          <div className="border-b border-rose-200 bg-rose-50 px-5 py-2 text-xs font-medium text-rose-700">
+            {exportError}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
