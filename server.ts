@@ -7,15 +7,18 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import * as XLSX from 'xlsx';
 import { createServer as createViteServer } from 'vite';
 import {
+  CLM_MAPPING_DEFINITIONS,
   DEFAULT_CUSTOM_DND_SOURCES,
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_PATHS,
+  DEFAULT_SELECTED_LEAD_COUNTS,
   PATH_DEFINITIONS,
 } from './src/lib/defaultPaths.ts';
 import type {
   BuiltInPathFieldDefinition,
   CallDetailsFilterConfig,
+  ClmMappingId,
   CustomDndSource,
   CustomPathDefinition,
   DashboardSummary,
@@ -34,6 +37,7 @@ import type {
   PathMap,
   ReadyLeadListId,
   SegmentId,
+  SelectedLeadCountMap,
 } from './src/types.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -61,9 +65,12 @@ const VALID_READY_LEAD_IDS: ReadyLeadListId[] = [
   'info_call_lead',
   'internal_aqn_lead',
   'external_aqn_lead',
+  'unlvr_lead',
   'ib_called_non_ordered_lead',
   'plus_80_sec_lead',
 ];
+
+const VALID_CLM_MAPPING_SET = new Set<string>(CLM_MAPPING_DEFINITIONS.map((d) => d.id));
 
 interface FullConfigFileData {
   paths: PathMap;
@@ -71,6 +78,7 @@ interface FullConfigFileData {
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
+  selectedLeadCounts?: SelectedLeadCountMap;
   githubSync?: GitHubSyncSettings;
 }
 
@@ -244,6 +252,20 @@ function sanitizeCallDetailsFilters(input: unknown): CallDetailsFilterConfig | u
   };
 }
 
+function sanitizeSelectedLeadCounts(input: unknown): SelectedLeadCountMap | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const rec = input as Record<string, unknown>;
+  const out: SelectedLeadCountMap = {};
+  for (const [key, val] of Object.entries(rec)) {
+    if (!VALID_CLM_MAPPING_SET.has(key)) continue;
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) {
+      out[key as ClmMappingId] = Math.floor(num);
+    }
+  }
+  return out;
+}
+
 async function readFullConfigFile(): Promise<FullConfigFileData> {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -257,6 +279,10 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
           customDndSources:
             sanitizeCustomDndSources(parsed.customDndSources) ?? [...DEFAULT_CUSTOM_DND_SOURCES],
           callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
+          selectedLeadCounts:
+            sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
+              ...DEFAULT_SELECTED_LEAD_COUNTS,
+            },
           githubSync: sanitizeGitHubSettings(parsed.githubSync),
         };
       }
@@ -265,6 +291,7 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
         customPaths: [...DEFAULT_CUSTOM_PATHS],
         dndMappings: { ...DEFAULT_DND_MAPPINGS },
         customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
+        selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
         githubSync: sanitizeGitHubSettings(undefined),
       };
     }
@@ -276,6 +303,7 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
     customPaths: [...DEFAULT_CUSTOM_PATHS],
     dndMappings: { ...DEFAULT_DND_MAPPINGS },
     customDndSources: [...DEFAULT_CUSTOM_DND_SOURCES],
+    selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
     githubSync: sanitizeGitHubSettings(undefined),
   };
   await writeFullConfigFile(defaults);
@@ -362,6 +390,23 @@ async function syncPersistedDefaultsToCode(data: FullConfigFileData): Promise<vo
       }
     }
 
+    if (data.selectedLeadCounts !== undefined) {
+      const nextCode = replaceMarkerSection(
+        code,
+        '// [PERSISTED_SELECTED_LEAD_COUNTS_START]',
+        '// [PERSISTED_SELECTED_LEAD_COUNTS_END]',
+        `export const DEFAULT_SELECTED_LEAD_COUNTS: SelectedLeadCountMap = ${JSON.stringify(
+          data.selectedLeadCounts,
+          null,
+          2
+        )};`
+      );
+      if (nextCode !== code) {
+        code = nextCode;
+        changed = true;
+      }
+    }
+
     if (changed) {
       await fs.promises.writeFile(DEFAULT_PATHS_CODE_FILE, code, 'utf-8');
     }
@@ -385,6 +430,9 @@ async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
   }
   if (data.callDetailsFilters !== undefined) {
     payload.callDetailsFilters = data.callDetailsFilters;
+  }
+  if (data.selectedLeadCounts !== undefined) {
+    payload.selectedLeadCounts = data.selectedLeadCounts;
   }
   if (data.githubSync !== undefined) {
     payload.githubSync = data.githubSync;
@@ -410,6 +458,7 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
           dndMappings: sanitizeDndMappings(parsed.dndMappings),
           customDndSources: sanitizeCustomDndSources(parsed.customDndSources),
           callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
+          selectedLeadCounts: sanitizeSelectedLeadCounts(parsed.selectedLeadCounts),
           githubSync: sanitizeGitHubSettings(parsed.githubSync),
         };
       }
@@ -424,6 +473,7 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
       existing.dndMappings !== undefined ||
       existing.customDndSources !== undefined ||
       existing.callDetailsFilters !== undefined ||
+      existing.selectedLeadCounts !== undefined ||
       existing.githubSync !== undefined)
   ) {
     await writeFullConfigFile({
@@ -432,6 +482,7 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
       dndMappings: existing.dndMappings,
       customDndSources: existing.customDndSources,
       callDetailsFilters: existing.callDetailsFilters,
+      selectedLeadCounts: existing.selectedLeadCounts,
       githubSync: existing.githubSync,
     });
   } else {
@@ -1354,6 +1405,7 @@ async function startServer() {
           req.body?.dndMappings === undefined &&
           req.body?.customDndSources === undefined &&
           req.body?.callDetailsFilters === undefined &&
+          req.body?.selectedLeadCounts === undefined &&
           req.body?.githubSync === undefined
         ? req.body
         : undefined;
@@ -1374,6 +1426,10 @@ async function startServer() {
       req.body?.callDetailsFilters !== undefined
         ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
         : existing.callDetailsFilters;
+    const nextSelectedLeadCounts =
+      req.body?.selectedLeadCounts !== undefined
+        ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
+        : existing.selectedLeadCounts;
     const nextGitHubSync =
       req.body?.githubSync !== undefined
         ? sanitizeGitHubSettings(req.body.githubSync)
@@ -1385,6 +1441,7 @@ async function startServer() {
       dndMappings: nextDndMappings,
       customDndSources: nextCustomDndSources,
       ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
+      ...(nextSelectedLeadCounts ? { selectedLeadCounts: nextSelectedLeadCounts } : {}),
       ...(nextGitHubSync ? { githubSync: nextGitHubSync } : {}),
     };
     await writeFullConfigFile(payload);
@@ -1590,6 +1647,10 @@ async function startServer() {
         req.body?.callDetailsFilters !== undefined
           ? sanitizeCallDetailsFilters(req.body.callDetailsFilters) ?? existing.callDetailsFilters
           : existing.callDetailsFilters;
+      const nextSelectedLeadCounts =
+        req.body?.selectedLeadCounts !== undefined
+          ? sanitizeSelectedLeadCounts(req.body.selectedLeadCounts) ?? {}
+          : existing.selectedLeadCounts ?? {};
       const nextSettings: GitHubSyncSettings = {
         repo: target.repo,
         branch: target.branch,
@@ -1603,6 +1664,7 @@ async function startServer() {
         dndMappings: nextDndMappings,
         customDndSources: nextCustomDndSources,
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
+        selectedLeadCounts: nextSelectedLeadCounts,
         githubSync: nextSettings,
       };
       await writeFullConfigFile(fullData);
@@ -1646,6 +1708,7 @@ async function startServer() {
         dndMappings: nextDndMappings,
         customDndSources: nextCustomDndSources,
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
+        selectedLeadCounts: nextSelectedLeadCounts,
         githubSync: nextSettings,
         updatedAt: syncedAt,
       };
@@ -1790,6 +1853,10 @@ async function startServer() {
               ...(sanitizeCallDetailsFilters(parsed.callDetailsFilters)
                 ? { callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters) }
                 : {}),
+              selectedLeadCounts:
+                sanitizeSelectedLeadCounts(parsed.selectedLeadCounts) ?? {
+                  ...DEFAULT_SELECTED_LEAD_COUNTS,
+                },
               githubSync: nextSettings,
             }
           : {
@@ -1800,6 +1867,9 @@ async function startServer() {
               ...(existing.callDetailsFilters
                 ? { callDetailsFilters: existing.callDetailsFilters }
                 : {}),
+              selectedLeadCounts: existing.selectedLeadCounts ?? {
+                ...DEFAULT_SELECTED_LEAD_COUNTS,
+              },
               githubSync: nextSettings,
             };
 

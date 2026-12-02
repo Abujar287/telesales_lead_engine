@@ -5,6 +5,7 @@ import {
   CloudUpload,
   Download,
   FolderOpen,
+  ListChecks,
   Loader2,
   MoreVertical,
   Play,
@@ -20,6 +21,7 @@ interface TopControlBarProps {
   onChangePage: (page: AppPage) => void;
   onOpenSettings: () => void;
   onOpenDndMapping?: () => void;
+  onOpenSelectedLead?: () => void;
   onExportMappings?: () => void;
   onImportMappings?: (file: File) => void | Promise<void>;
   onBackupToGitHub?: () => void | Promise<void>;
@@ -32,6 +34,7 @@ export function TopControlBar({
   onChangePage,
   onOpenSettings,
   onOpenDndMapping,
+  onOpenSelectedLead,
   onExportMappings,
   onImportMappings,
   onBackupToGitHub,
@@ -65,6 +68,7 @@ export function TopControlBar({
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
     { id: 'ready_leads', label: 'After Exclude' },
     { id: 'clm_wise', label: 'CLM Wise' },
+    { id: 'selected_lead', label: 'lead_limit' },
     { id: 'final_lead', label: 'Final Lead' },
   ];
 
@@ -153,6 +157,23 @@ export function TopControlBar({
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
                     <span>DND Mapping</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      if (onOpenSelectedLead) {
+                        onOpenSelectedLead();
+                      } else {
+                        onChangePage('selected_lead');
+                      }
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    <ListChecks className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    <span>Selected Lead</span>
                   </button>
 
                   <div className="my-1 border-t border-slate-100" />

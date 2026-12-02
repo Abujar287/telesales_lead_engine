@@ -152,7 +152,13 @@ export interface PreviewTarget {
   sourceKey: string;
 }
 
-export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads' | 'clm_wise' | 'final_lead';
+export type AppPage =
+  | 'loader'
+  | 'dnd_lists'
+  | 'ready_leads'
+  | 'clm_wise'
+  | 'selected_lead'
+  | 'final_lead';
 
 export type ClmMappingId =
   | 'appliance_17_to_21'
@@ -180,6 +186,7 @@ export type ClmMappingId =
   | 'external_lead_DHK H&C'
   | 'external_lead_DHK H&C Female'
   | 'external_lead_DHK gp star'
+  | 'unlvr_lead'
   | 'ib_call_lead'
   | 'plus_80_sec_new_reg_lead'
   | 'plus_80_sec_internal_lead'
@@ -194,8 +201,11 @@ export type ReadyLeadListId =
   | 'info_call_lead'
   | 'internal_aqn_lead'
   | 'external_aqn_lead'
+  | 'unlvr_lead'
   | 'ib_called_non_ordered_lead'
   | 'plus_80_sec_lead';
+
+export type SelectedLeadCountMap = Partial<Record<ClmMappingId, number>>;
 
 export interface ClmMappingDefinition {
   id: ClmMappingId;
@@ -361,6 +371,7 @@ export interface GitHubRestoreResponse {
     dndMappings?: Partial<LeadDndMappingMap>;
     customDndSources?: CustomDndSource[];
     callDetailsFilters?: CallDetailsFilterConfig;
+    selectedLeadCounts?: SelectedLeadCountMap;
     githubSync?: GitHubSyncSettings;
   };
 }

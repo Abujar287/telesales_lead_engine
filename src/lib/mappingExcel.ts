@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
   canonicalizeDndId,
+  CLM_MAPPING_DEFINITIONS,
   DEFAULT_PATHS,
   DND_SOURCE_DEFINITIONS,
   inferFileTypeFromPath,
@@ -9,6 +10,7 @@ import {
 } from './defaultPaths';
 import type {
   CallDetailsFilterConfig,
+  ClmMappingId,
   CustomDndSource,
   CustomPathDefinition,
   LeadDndMappingMap,
@@ -17,6 +19,7 @@ import type {
   PathMap,
   ReadyLeadListId,
   SegmentId,
+  SelectedLeadCountMap,
 } from '../types';
 
 export interface ExportMappingPayload {
@@ -25,6 +28,7 @@ export interface ExportMappingPayload {
   dndMappings: Partial<LeadDndMappingMap>;
   customDndSources: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
+  selectedLeadCounts?: SelectedLeadCountMap;
 }
 
 export interface ImportedMappingResult {
@@ -33,12 +37,14 @@ export interface ImportedMappingResult {
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
+  selectedLeadCounts?: SelectedLeadCountMap;
   summary: {
     builtInPathsCount: number;
     customPathsCount: number;
     dndLeadsCount: number;
     customDndCount: number;
     hasCallFilters: boolean;
+    selectedLeadsCount: number;
   };
 }
 
@@ -57,6 +63,10 @@ const BUILT_IN_KEY_MAP = new Map<string, PathKey>(
 
 const READY_LEAD_KEY_MAP = new Map<string, ReadyLeadListId>(
   READY_LEAD_DEFINITIONS.map((d) => [d.id.toLowerCase(), d.id])
+);
+
+const CLM_MAPPING_KEY_MAP = new Map<string, ClmMappingId>(
+  CLM_MAPPING_DEFINITIONS.map((d) => [d.id.toLowerCase(), d.id])
 );
 
 function stripWrappingQuotes(raw: string): string {
@@ -191,6 +201,18 @@ export function exportAllMappingsToXlsx(payload: ExportMappingPayload): void {
     XLSX.utils.book_append_sheet(wb, wsFilters, 'Call_Filters');
   }
 
+  // Sheet 5: Selected_Lead
+  const selectedRows = CLM_MAPPING_DEFINITIONS.map((def) => ({
+    list_name: def.listName,
+    sub_lead_mapping: def.id,
+    lead_limit: Math.max(0, Math.floor(payload.selectedLeadCounts?.[def.id] ?? 0)),
+  }));
+  const wsSelected = XLSX.utils.json_to_sheet(selectedRows, {
+    header: ['list_name', 'sub_lead_mapping', 'lead_limit'],
+  });
+  wsSelected['!cols'] = [{ wch: 28 }, { wch: 46 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsSelected, 'Selected_Lead');
+
   XLSX.writeFile(wb, `telesales_mappings_${getTodayIsoLocal()}.xlsx`);
 }
 
@@ -236,8 +258,13 @@ export async function parseMappingsFromXlsxFile(
   const dndSheet = findSheetByNames(wb, ['dnd_mapping', 'dnd_mappings', 'dnd']);
   const customDndSheet = findSheetByNames(wb, ['custom_dnd_sources', 'custom_dnd']);
   const filtersSheet = findSheetByNames(wb, ['call_filters', 'call_details_filters']);
+  const selectedLeadSheet = findSheetByNames(wb, [
+    'selected_lead',
+    'selected_leads',
+    'lead_limit',
+  ]);
 
-  if (!pathsSheet && !dndSheet && !customDndSheet && !filtersSheet) {
+  if (!pathsSheet && !dndSheet && !customDndSheet && !filtersSheet && !selectedLeadSheet) {
     throw new Error(
       'Invalid mapping file. Expected sheets named "Source_Paths" and/or "DND_Mapping".'
     );
@@ -422,18 +449,45 @@ export async function parseMappingsFromXlsxFile(
     }
   }
 
+  let nextSelectedLeadCounts: SelectedLeadCountMap | undefined;
+  let selectedLeadsCount = 0;
+
+  if (selectedLeadSheet) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(selectedLeadSheet, {
+      defval: '',
+      raw: false,
+    });
+    const parsedSelected: SelectedLeadCountMap = {};
+    for (const row of rows) {
+      const rawSub = readRowField(row, ['sub_lead_mapping', 'clm_id', 'id', 'sub_lead']);
+      if (!rawSub) continue;
+      const clmId = CLM_MAPPING_KEY_MAP.get(rawSub.toLowerCase());
+      if (!clmId) continue;
+      const rawCount = Number(
+        readRowField(row, ['lead_limit', 'selected_lead', 'row_count', 'count'])
+      );
+      if (Number.isFinite(rawCount) && rawCount > 0) {
+        parsedSelected[clmId] = Math.floor(rawCount);
+        selectedLeadsCount++;
+      }
+    }
+    nextSelectedLeadCounts = parsedSelected;
+  }
+
   return {
     paths: nextPaths,
     customPaths: nextCustomPaths,
     dndMappings: nextDndMappings,
     customDndSources: nextCustomDndSources,
     callDetailsFilters: nextCallFilters,
+    selectedLeadCounts: nextSelectedLeadCounts,
     summary: {
       builtInPathsCount,
       customPathsCount,
       dndLeadsCount,
       customDndCount,
       hasCallFilters,
+      selectedLeadsCount,
     },
   };
 }

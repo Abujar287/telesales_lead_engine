@@ -4,6 +4,7 @@ import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
 import { PageClmWise } from './components/PageClmWise';
+import { PageSelectedLead } from './components/PageSelectedLead';
 import { PathConfigDrawer, type DrawerImportMappingResult } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
@@ -13,17 +14,20 @@ import {
   parseMappingsFromXlsxFile,
 } from './lib/mappingExcel';
 import {
+  CLM_MAPPING_DEFINITIONS,
   customPathsToFieldDefinitions,
   DEFAULT_CUSTOM_DND_SOURCES,
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_PATHS,
+  DEFAULT_SELECTED_LEAD_COUNTS,
   DND_SOURCE_DEFINITIONS,
   INITIAL_DEFAULT_DND_MAPPINGS,
   LOCAL_STORAGE_CUSTOM_DND_KEY,
   LOCAL_STORAGE_CUSTOM_PATHS_KEY,
   LOCAL_STORAGE_DND_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
+  LOCAL_STORAGE_SELECTED_LEAD_KEY,
   PATH_DEFINITIONS,
   READY_LEAD_DEFINITIONS,
   SEGMENTS,
@@ -44,6 +48,7 @@ import {
 import type {
   AppPage,
   CallDetailsFilterConfig,
+  ClmMappingId,
   CustomDndSource,
   CustomPathDefinition,
   GitHubBackupResponse,
@@ -57,6 +62,7 @@ import type {
   ProcessingQueueItem,
   ReadyLeadListId,
   SegmentId,
+  SelectedLeadCountMap,
   StagedMatchInfo,
 } from './types';
 
@@ -261,12 +267,46 @@ function saveLocalPaths(paths: PathMap): void {
   }
 }
 
+const VALID_CLM_SET = new Set<string>(CLM_MAPPING_DEFINITIONS.map((d) => d.id));
+
+function normalizeSelectedLeadCounts(raw: unknown): SelectedLeadCountMap {
+  const out: SelectedLeadCountMap = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_CLM_SET.has(k)) continue;
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) {
+      out[k as ClmMappingId] = Math.floor(num);
+    }
+  }
+  return out;
+}
+
+function loadSelectedLeadCounts(): SelectedLeadCountMap {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_SELECTED_LEAD_KEY);
+    if (!raw) return { ...DEFAULT_SELECTED_LEAD_COUNTS };
+    return normalizeSelectedLeadCounts(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_SELECTED_LEAD_COUNTS };
+  }
+}
+
+function saveSelectedLeadCounts(counts: SelectedLeadCountMap): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_SELECTED_LEAD_KEY, JSON.stringify(counts));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 async function persistConfigToServer(payload: {
   paths?: PathMap;
   customPaths?: CustomPathDefinition[];
   dndMappings?: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
   callDetailsFilters?: CallDetailsFilterConfig;
+  selectedLeadCounts?: SelectedLeadCountMap;
   githubSync?: GitHubSyncSettings;
 }): Promise<void> {
   try {
@@ -443,11 +483,14 @@ export default function App() {
   const [customDndSources, setCustomDndSources] = useState<CustomDndSource[]>(() =>
     loadCustomDndSources()
   );
+  const [selectedLeadCounts, setSelectedLeadCounts] = useState<SelectedLeadCountMap>(() =>
+    loadSelectedLeadCounts()
+  );
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [drawerSection, setDrawerSection] = useState<'paths' | 'dnd'>('paths');
+  const [drawerSection, setDrawerSection] = useState<'paths' | 'dnd' | 'selected_lead'>('paths');
   const [isSavingPaths, setIsSavingPaths] = useState<boolean>(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [mappingNotice, setMappingNotice] = useState<string | null>(null);
@@ -460,12 +503,14 @@ export default function App() {
     dndMappings: Partial<LeadDndMappingMap>;
     customDndSources: CustomDndSource[];
     callDetailsFilters: CallDetailsFilterConfig;
+    selectedLeadCounts: SelectedLeadCountMap;
   }>({
     paths,
     customPaths,
     dndMappings,
     customDndSources,
     callDetailsFilters,
+    selectedLeadCounts,
   });
 
   useEffect(() => {
@@ -475,8 +520,9 @@ export default function App() {
       dndMappings,
       customDndSources,
       callDetailsFilters,
+      selectedLeadCounts,
     };
-  }, [paths, customPaths, dndMappings, customDndSources, callDetailsFilters]);
+  }, [paths, customPaths, dndMappings, customDndSources, callDetailsFilters, selectedLeadCounts]);
 
   // Sync config.json on initial mount
   useEffect(() => {
@@ -490,6 +536,7 @@ export default function App() {
           customPaths?: CustomPathDefinition[];
           dndMappings?: Partial<LeadDndMappingMap>;
           customDndSources?: CustomDndSource[];
+          selectedLeadCounts?: SelectedLeadCountMap;
         };
         if (cancelled) return;
 
@@ -540,6 +587,15 @@ export default function App() {
           const normalizedDnd = normalizeDndMappings(data.dndMappings);
           setDndMappings(normalizedDnd);
           saveDndMappings(normalizedDnd);
+        }
+
+        const hasLocalSelected = Boolean(
+          window.localStorage.getItem(LOCAL_STORAGE_SELECTED_LEAD_KEY)
+        );
+        if (data.selectedLeadCounts && !hasLocalSelected) {
+          const normalizedSel = normalizeSelectedLeadCounts(data.selectedLeadCounts);
+          setSelectedLeadCounts(normalizedSel);
+          saveSelectedLeadCounts(normalizedSel);
         }
       } catch {
         // Ignore if server config endpoint is unavailable
@@ -592,6 +648,7 @@ export default function App() {
       dndMappings?: Partial<LeadDndMappingMap>;
       customDndSources?: CustomDndSource[];
       callDetailsFilters?: CallDetailsFilterConfig;
+      selectedLeadCounts?: SelectedLeadCountMap;
     }) => {
       if (!githubStatus?.connected || !githubStatus?.autoSync) return;
       if (githubAutoTimerRef.current !== null) {
@@ -633,6 +690,35 @@ export default function App() {
       }, 700);
     },
     [githubStatus?.connected, githubStatus?.autoSync]
+  );
+
+  const handleChangeSelectedLeadCount = useCallback(
+    (clmId: ClmMappingId, count: number) => {
+      setSelectedLeadCounts((prev) => {
+        const next: SelectedLeadCountMap = { ...prev };
+        if (count > 0) {
+          next[clmId] = Math.floor(count);
+        } else {
+          delete next[clmId];
+        }
+        saveSelectedLeadCounts(next);
+        void persistConfigToServer({ selectedLeadCounts: next });
+        scheduleAutoGitHubBackup({ selectedLeadCounts: next });
+        return next;
+      });
+    },
+    [scheduleAutoGitHubBackup]
+  );
+
+  const handleBulkChangeSelectedLeadCounts = useCallback(
+    (nextCounts: SelectedLeadCountMap) => {
+      const normalized = normalizeSelectedLeadCounts(nextCounts);
+      setSelectedLeadCounts(normalized);
+      saveSelectedLeadCounts(normalized);
+      void persistConfigToServer({ selectedLeadCounts: normalized });
+      scheduleAutoGitHubBackup({ selectedLeadCounts: normalized });
+    },
+    [scheduleAutoGitHubBackup]
   );
 
   const handleChangeLeadDnd = useCallback(
@@ -1014,10 +1100,19 @@ export default function App() {
         dndMappings,
         customDndSources,
         callDetailsFilters,
+        selectedLeadCounts,
       });
       showMappingNotice('Exported all path & DND mappings to XLSX.');
     },
-    [paths, customPaths, dndMappings, customDndSources, callDetailsFilters, showMappingNotice]
+    [
+      paths,
+      customPaths,
+      dndMappings,
+      customDndSources,
+      callDetailsFilters,
+      selectedLeadCounts,
+      showMappingNotice,
+    ]
   );
 
   const handleImportMappingsXlsx = useCallback(
@@ -1035,6 +1130,9 @@ export default function App() {
         ? { ...dndMappings, ...normalizeDndMappings(parsed.dndMappings) }
         : dndMappings;
       const nextCallFilters = parsed.callDetailsFilters ?? callDetailsFilters;
+      const nextSelectedLeadCounts = parsed.selectedLeadCounts
+        ? normalizeSelectedLeadCounts(parsed.selectedLeadCounts)
+        : selectedLeadCounts;
 
       if (parsed.paths) {
         setPaths(nextPaths);
@@ -1055,6 +1153,10 @@ export default function App() {
       if (parsed.callDetailsFilters) {
         setCallDetailsFilters(nextCallFilters);
       }
+      if (parsed.selectedLeadCounts) {
+        setSelectedLeadCounts(nextSelectedLeadCounts);
+        saveSelectedLeadCounts(nextSelectedLeadCounts);
+      }
 
       await persistConfigToServer({
         paths: nextPaths,
@@ -1062,6 +1164,7 @@ export default function App() {
         dndMappings: nextDndMappings,
         customDndSources: nextCustomDnd,
         callDetailsFilters: nextCallFilters,
+        selectedLeadCounts: nextSelectedLeadCounts,
       });
       scheduleAutoGitHubBackup({
         paths: nextPaths,
@@ -1069,6 +1172,7 @@ export default function App() {
         dndMappings: nextDndMappings,
         customDndSources: nextCustomDnd,
         callDetailsFilters: nextCallFilters,
+        selectedLeadCounts: nextSelectedLeadCounts,
       });
 
       if (lastScannedFiles.length > 0) {
@@ -1108,6 +1212,9 @@ export default function App() {
       if (parsed.summary.hasCallFilters) {
         parts.push('call filters');
       }
+      if (parsed.summary.selectedLeadsCount > 0) {
+        parts.push(`${parsed.summary.selectedLeadsCount} selected lead counts`);
+      }
       const summaryText =
         parts.length > 0
           ? `Imported ${parts.join(', ')} from ${file.name}`
@@ -1128,6 +1235,7 @@ export default function App() {
       customDndSources,
       dndMappings,
       callDetailsFilters,
+      selectedLeadCounts,
       lastScannedFiles,
       applyFolderEntriesAgainstPaths,
       scheduleAutoGitHubBackup,
@@ -1198,6 +1306,7 @@ export default function App() {
             dndMappings,
             customDndSources,
             callDetailsFilters,
+            selectedLeadCounts,
             commitMessage: 'Manual mapping JSON backup from Telesales Lead Engine',
           }),
         });
@@ -1224,7 +1333,15 @@ export default function App() {
         setIsGitHubSyncing(false);
       }
     },
-    [paths, customPaths, dndMappings, customDndSources, callDetailsFilters, showMappingNotice]
+    [
+      paths,
+      customPaths,
+      dndMappings,
+      customDndSources,
+      callDetailsFilters,
+      selectedLeadCounts,
+      showMappingNotice,
+    ]
   );
 
   const handleRestoreFromGitHub = useCallback(async (): Promise<DrawerImportMappingResult> => {
@@ -1267,6 +1384,11 @@ export default function App() {
       saveDndMappings(nextDndMappings);
       if (data.config.callDetailsFilters) {
         setCallDetailsFilters(data.config.callDetailsFilters);
+      }
+      if (data.config.selectedLeadCounts) {
+        const nextSel = normalizeSelectedLeadCounts(data.config.selectedLeadCounts);
+        setSelectedLeadCounts(nextSel);
+        saveSelectedLeadCounts(nextSel);
       }
 
       if (lastScannedFiles.length > 0) {
@@ -1706,6 +1828,10 @@ export default function App() {
           setDrawerSection('dnd');
           setIsDrawerOpen(true);
         }}
+        onOpenSelectedLead={() => {
+          setDrawerSection('selected_lead');
+          setIsDrawerOpen(true);
+        }}
         onExportMappings={() => handleExportMappingsXlsx()}
         onImportMappings={async (file) => {
           try {
@@ -1903,6 +2029,23 @@ export default function App() {
           </div>
         )}
 
+        {visitedPages.has('selected_lead') && (
+          <div className={activePage === 'selected_lead' ? '' : 'hidden'}>
+            <PageSelectedLead
+              dataVersion={dataVersion}
+              isProcessing={isProcessing}
+              isActivePage={activePage === 'selected_lead'}
+              filters={callDetailsFilters}
+              dndMappings={dndMappings}
+              customDndSources={customDndSources}
+              customPaths={customPaths}
+              selectedLeadCounts={selectedLeadCounts}
+              onChangeSelectedLeadCount={handleChangeSelectedLeadCount}
+              onBulkChangeSelectedLeadCounts={handleBulkChangeSelectedLeadCounts}
+            />
+          </div>
+        )}
+
         {visitedPages.has('final_lead') && (
           <div className={activePage === 'final_lead' ? '' : 'hidden'}>
             <Page4FinalLead
@@ -1935,7 +2078,7 @@ export default function App() {
         onStageManualFile={handleStageManualFile}
       />
 
-      {/* Full Path Settings Drawer (with DND Mapping Section) */}
+      {/* Full Path Settings Drawer (with DND Mapping & Selected Lead Sections) */}
       <PathConfigDrawer
         isOpen={isDrawerOpen}
         initialSection={drawerSection}
@@ -1943,6 +2086,9 @@ export default function App() {
         customPaths={customPaths}
         dndMappings={dndMappings}
         customDndSources={customDndSources}
+        selectedLeadCounts={selectedLeadCounts}
+        filters={callDetailsFilters}
+        dataVersion={dataVersion}
         stagedMatches={stagedMatches}
         isSaving={isSavingPaths}
         onClose={() => setIsDrawerOpen(false)}
@@ -1951,6 +2097,8 @@ export default function App() {
         onResetDefaults={handleResetDefaults}
         onChangeDndMapping={handleChangeLeadDnd}
         onResetAllDndMappings={handleResetAllDndMappings}
+        onChangeSelectedLeadCount={handleChangeSelectedLeadCount}
+        onBulkChangeSelectedLeadCounts={handleBulkChangeSelectedLeadCounts}
         onAddCustomDndSource={handleAddCustomDndSource}
         onRemoveCustomDndSource={handleRemoveCustomDndSource}
         onExportMappings={handleExportMappingsXlsx}

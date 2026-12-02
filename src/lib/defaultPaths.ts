@@ -15,6 +15,7 @@ import type {
   RetentionClmBucketId,
   RetentionClmDefinition,
   SegmentDefinition,
+  SelectedLeadCountMap,
 } from '../types';
 
 export const SEGMENTS: SegmentDefinition[] = [
@@ -225,6 +226,7 @@ export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mapp
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
 export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
 export const LOCAL_STORAGE_CUSTOM_DND_KEY = 'telesales_lead_engine_custom_dnd_v1';
+export const LOCAL_STORAGE_SELECTED_LEAD_KEY = 'telesales_lead_engine_selected_lead_v1';
 
 export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
   const trimmed = (rawPath || '').trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
@@ -444,7 +446,15 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
     listName: 'external_aqn_lead',
     mainLeadMapping: 'external_lead_DHK gp star',
     sourceLabel: 'All City Cold.csv',
-    ruleNote: 'City = DHK gp star',
+    ruleNote: 'Lead_Source != UNLVR · Used in (better/good/poor_conversion_lead) · City = DHK gp star',
+  },
+
+  {
+    id: 'unlvr_lead',
+    listName: 'unlvr_lead',
+    mainLeadMapping: 'unlvr_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'Lead_Source = UNLVR · City = DHK',
   },
 
   {
@@ -539,7 +549,14 @@ export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [
     sourceKey: 'external_cold_main_raw',
     defaultSourceHint: 'All City Cold.csv',
     fileType: 'CSV',
-    ruleNote: 'latin1, auto-sep',
+    ruleNote: 'Lead_Source != UNLVR · Used or Not Used in (better/good/poor_conversion_lead)',
+  },
+  {
+    id: 'unlvr_lead',
+    sourceKey: 'external_cold_main_raw',
+    defaultSourceHint: 'All City Cold.csv',
+    fileType: 'CSV',
+    ruleNote: 'Lead_Source = UNLVR · City = DHK',
   },
   {
     id: 'ib_called_non_ordered_lead',
@@ -714,6 +731,7 @@ export const INITIAL_DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
   info_call_lead: [...ACQUISITION_DEFAULT_DND],
   internal_aqn_lead: [...ACQUISITION_DEFAULT_DND],
   external_aqn_lead: [...ACQUISITION_DEFAULT_DND],
+  unlvr_lead: [...ACQUISITION_DEFAULT_DND],
   ib_called_non_ordered_lead: [...ACQUISITION_DEFAULT_DND],
   plus_80_sec_lead: [...ACQUISITION_DEFAULT_DND],
 };
@@ -779,6 +797,18 @@ export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
     'acquisition_dial',
     'acquisition_ans',
   ],
+  unlvr_lead: [
+    'metabase_dnd',
+    'kam',
+    'manual_exclude_xlsx',
+    'manual_exclude_gsheet',
+    'recent_ordered_customer',
+    'out_of_area',
+    'ordered_customer',
+    'extra_dnd_list_lead',
+    'acquisition_dial',
+    'acquisition_ans',
+  ],
   ib_called_non_ordered_lead: [
     'metabase_dnd',
     'kam',
@@ -813,6 +843,10 @@ export const DEFAULT_CUSTOM_PATHS: CustomPathDefinition[] = [];
 // [PERSISTED_CUSTOM_DND_SOURCES_START]
 export const DEFAULT_CUSTOM_DND_SOURCES: CustomDndSource[] = [];
 // [PERSISTED_CUSTOM_DND_SOURCES_END]
+
+// [PERSISTED_SELECTED_LEAD_COUNTS_START]
+export const DEFAULT_SELECTED_LEAD_COUNTS: SelectedLeadCountMap = {};
+// [PERSISTED_SELECTED_LEAD_COUNTS_END]
 
 export function canonicalizeDndId(raw: string): MsisdnListId {
   const clean = raw.trim();

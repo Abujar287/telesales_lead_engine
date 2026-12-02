@@ -147,11 +147,11 @@ export const PageClmWise = memo(function PageClmWise({
                 <th className="border-r border-slate-200 py-2.5 px-3 font-semibold whitespace-nowrap w-28">
                   sub_total
                 </th>
-                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-center whitespace-nowrap w-28">
-                  Preview
-                </th>
-                <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-32">
+                <th className="border-r border-slate-200 py-2.5 px-3 font-semibold text-right whitespace-nowrap w-32">
                   Grand Total
+                </th>
+                <th className="py-2.5 pl-3 pr-5 font-semibold text-center whitespace-nowrap w-28">
+                  Preview
                 </th>
               </tr>
             </thead>
@@ -241,8 +241,18 @@ export const PageClmWise = memo(function PageClmWise({
                         </td>
                       )}
 
-                      {/* 7. Preview */}
-                      <td className="border-r border-slate-200 py-2.5 px-3 align-middle text-center whitespace-nowrap">
+                      {/* 7. Grand Total (grouped by List Name) */}
+                      {isListStart && (
+                        <td
+                          rowSpan={listSpan}
+                          className="border-r border-b border-slate-300 bg-emerald-50/35 py-2.5 px-3 align-middle text-right font-mono text-xs font-bold text-emerald-800 tabular-nums whitespace-nowrap"
+                        >
+                          {listGrandTotal.toLocaleString()}
+                        </td>
+                      )}
+
+                      {/* 8. Preview */}
+                      <td className="py-2.5 pl-3 pr-5 align-middle text-center whitespace-nowrap">
                         <button
                           type="button"
                           disabled={locked}
@@ -274,16 +284,6 @@ export const PageClmWise = memo(function PageClmWise({
                           <span>Preview</span>
                         </button>
                       </td>
-
-                      {/* 8. Grand Total (grouped by List Name) */}
-                      {isListStart && (
-                        <td
-                          rowSpan={listSpan}
-                          className="border-b border-slate-300 bg-emerald-50/35 py-2.5 pl-3 pr-5 align-middle text-right font-mono text-xs font-bold text-emerald-800 tabular-nums whitespace-nowrap"
-                        >
-                          {listGrandTotal.toLocaleString()}
-                        </td>
-                      )}
                     </tr>
                   );
                 }

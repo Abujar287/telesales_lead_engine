@@ -638,54 +638,98 @@ function applyPostProcessingRules(
       const n = c.trim().toLowerCase().replace(/[\s_-]+/g, '');
       return n === 'city' || n === 'cityname' || n === 'district';
     });
+    const leadSourceColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'leadsource'
+    );
+    const usedColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'usedornotused'
+    );
 
-    const bucketCodes = new Uint8Array(dataset.rowTuples.length);
+    const allMsisdns =
+      precomputed?.rowMsisdns ?? extractRowNormalizedMsisdns(columns, dataset.rowTuples);
+
+    const ALLOWED_USED_STATUS = new Set([
+      'better_conversion_lead',
+      'good_conversion_lead',
+      'poor_conversion_lead',
+    ]);
+
+    const extTuples: string[][] = [];
+    const extMsisdns: string[] = [];
+    const extCodes: number[] = [];
+
+    const unlvrTuples: string[][] = [];
+    const unlvrMsisdns: string[] = [];
+
     for (let i = 0; i < dataset.rowTuples.length; i++) {
       const tuple = dataset.rowTuples[i];
+      const leadSourceVal = leadSourceColIdx >= 0 ? (tuple[leadSourceColIdx] || '').trim() : '';
+      const leadSourceUpper = leadSourceVal.toUpperCase();
       const cityVal = cityColIdx >= 0 ? (tuple[cityColIdx] || '').trim() : '';
       const lower = cityVal.toLowerCase().replace(/\s+/g, ' ');
-      let clmVal: ClmMappingId;
-      let code: number;
+      const usedVal = usedColIdx >= 0 ? (tuple[usedColIdx] || '').trim() : '';
+      const usedNorm = usedVal.toLowerCase().replace(/\s+/g, '_');
 
-      if (lower === 'dhk daraz' || lower.includes('daraz')) {
-        clmVal = 'external_lead_DHK Daraz';
-        code = 121;
-      } else if (lower === 'dhk pathao' || lower.includes('pathao')) {
-        clmVal = 'external_lead_DHK Pathao';
-        code = 124;
-      } else if (lower === 'dhk h&c female' || lower.includes('female')) {
-        clmVal = 'external_lead_DHK H&C Female';
-        code = 126;
-      } else if (lower === 'dhk h&c' || lower === 'dhk h & c' || lower.includes('h&c')) {
-        clmVal = 'external_lead_DHK H&C';
-        code = 125;
-      } else if (lower === 'dhk gp star' || lower.includes('gp star') || lower.includes('gpstar')) {
-        clmVal = 'external_lead_DHK gp star';
-        code = 127;
-      } else if (lower === 'ctg' || lower === 'chittagong' || lower.includes('ctg')) {
-        clmVal = 'external_lead_CTG';
-        code = 122;
-      } else if (lower === 'dhk' || lower === 'dhaka' || lower.includes('dhk')) {
-        clmVal = 'external_lead_DHK';
-        code = 123;
-      } else {
-        clmVal = 'external_lead_DHK';
-        code = 123;
+      if (leadSourceUpper === 'UNLVR' && lower === 'dhk') {
+        tuple[clmIdx] = 'unlvr_lead';
+        unlvrTuples.push(tuple);
+        unlvrMsisdns.push(allMsisdns[i] || '');
+        continue;
       }
 
-      tuple[clmIdx] = clmVal;
-      bucketCodes[i] = code;
+      if (leadSourceUpper !== 'UNLVR' && ALLOWED_USED_STATUS.has(usedNorm)) {
+        let clmVal: ClmMappingId;
+        let code: number;
+
+        if (lower === 'dhk daraz' || lower.includes('daraz')) {
+          clmVal = 'external_lead_DHK Daraz';
+          code = 121;
+        } else if (lower === 'dhk pathao' || lower.includes('pathao')) {
+          clmVal = 'external_lead_DHK Pathao';
+          code = 124;
+        } else if (lower === 'dhk h&c female' || lower.includes('female')) {
+          clmVal = 'external_lead_DHK H&C Female';
+          code = 126;
+        } else if (lower === 'dhk h&c' || lower === 'dhk h & c' || lower.includes('h&c')) {
+          clmVal = 'external_lead_DHK H&C';
+          code = 125;
+        } else if (lower === 'dhk gp star' || lower.includes('gp star') || lower.includes('gpstar')) {
+          clmVal = 'external_lead_DHK gp star';
+          code = 127;
+        } else if (lower === 'ctg' || lower === 'chittagong' || lower.includes('ctg')) {
+          clmVal = 'external_lead_CTG';
+          code = 122;
+        } else if (lower === 'dhk' || lower === 'dhaka' || lower.includes('dhk')) {
+          clmVal = 'external_lead_DHK';
+          code = 123;
+        } else {
+          clmVal = 'external_lead_DHK';
+          code = 123;
+        }
+
+        tuple[clmIdx] = clmVal;
+        extTuples.push(tuple);
+        extMsisdns.push(allMsisdns[i] || '');
+        extCodes.push(code);
+        continue;
+      }
+
+      tuple[clmIdx] = '';
     }
 
-    const mappedTuples = dataset.rowTuples;
     cachedLeadDatasets.external_aqn_lead = {
       id: 'external_aqn_lead',
       columns,
-      rowTuples: mappedTuples,
-      rowMsisdns:
-        precomputed?.rowMsisdns ??
-        extractRowNormalizedMsisdns(columns, mappedTuples),
-      rowBucketCodes: bucketCodes,
+      rowTuples: extTuples,
+      rowMsisdns: extMsisdns,
+      rowBucketCodes: Uint8Array.from(extCodes),
+    };
+
+    cachedLeadDatasets.unlvr_lead = {
+      id: 'unlvr_lead',
+      columns,
+      rowTuples: unlvrTuples,
+      rowMsisdns: unlvrMsisdns,
     };
     return dataset;
   }
@@ -1727,7 +1771,12 @@ const READY_LEAD_SPECS: Array<{
   {
     id: 'external_aqn_lead',
     sourceLabel: 'All City Cold.csv',
-    ruleNote: 'Clean CSV-first (latin1, auto-sep)',
+    ruleNote: 'Lead_Source != "UNLVR" · Used or Not Used in (better/good/poor_conversion_lead)',
+  },
+  {
+    id: 'unlvr_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'Lead_Source == "UNLVR" · City == "DHK"',
   },
   { id: 'ib_called_non_ordered_lead', sourceLabel: 'ib_called_non_ordered_lead.csv' },
   {
@@ -2337,6 +2386,7 @@ export type DatasetPreviewTarget =
       subtitle: string;
       dndIds?: MsisdnListId[];
       filters?: CallDetailsFilterConfig;
+      limit?: number;
     }
   | {
       kind: 'clm_mapping';
@@ -2346,6 +2396,7 @@ export type DatasetPreviewTarget =
       subtitle: string;
       dndIds?: MsisdnListId[];
       filters?: CallDetailsFilterConfig;
+      limit?: number;
     }
   | {
       kind: 'retention_clm';
@@ -2357,6 +2408,36 @@ export type DatasetPreviewTarget =
     };
 
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
+  columns: string[];
+  rowTuples: string[][];
+  indices: Int32Array | null;
+} | null {
+  const res = resolveDatasetForTargetCore(target);
+  if (!res) return null;
+  if ('limit' in target && typeof target.limit === 'number' && Number.isFinite(target.limit)) {
+    const cap = Math.max(0, Math.floor(target.limit));
+    if (res.indices) {
+      if (cap < res.indices.length) {
+        return {
+          columns: res.columns,
+          rowTuples: res.rowTuples,
+          indices: res.indices.slice(0, cap),
+        };
+      }
+    } else if (cap < res.rowTuples.length) {
+      const sliced = new Int32Array(cap);
+      for (let i = 0; i < cap; i++) sliced[i] = i;
+      return {
+        columns: res.columns,
+        rowTuples: res.rowTuples,
+        indices: sliced,
+      };
+    }
+  }
+  return res;
+}
+
+function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
   columns: string[];
   rowTuples: string[][];
   indices: Int32Array | null;
