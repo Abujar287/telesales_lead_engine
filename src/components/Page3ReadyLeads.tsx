@@ -403,12 +403,12 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
                         <button
                           type="button"
                           onClick={() => setActiveClmModalLeadId('internal_aqn_lead')}
-                          title="View 2 Reg_Year lead_mapping segments"
+                          title="View 11 Reg_Year lead_mapping segments"
                           className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
                         >
                           <span>{item.id}</span>
                           <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
-                            2 CLM
+                            11 CLM
                           </span>
                         </button>
                       ) : item.id === 'external_aqn_lead' ? (

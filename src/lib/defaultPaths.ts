@@ -388,20 +388,83 @@ export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
     ruleNote: 'Information calls',
   },
 
-  // 2 internal_aqn_lead rows (Reg_Year based)
+  // 11 internal_aqn_lead rows (Reg_Year based: 2017 to 2027)
   {
-    id: 'internal_aqn_lead_17_to_21',
+    id: 'internal_aqn_lead_17',
     listName: 'internal_aqn_lead',
     mainLeadMapping: '17_to_21',
     sourceLabel: 'Internal Cold Call Raw.xlsx',
-    ruleNote: 'Reg_Year 2017–2019',
+    ruleNote: 'Reg_Year 2017',
   },
   {
-    id: 'internal_aqn_lead_22_to_27',
+    id: 'internal_aqn_lead_18',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '17_to_21',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2018',
+  },
+  {
+    id: 'internal_aqn_lead_19',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '17_to_21',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2019',
+  },
+  {
+    id: 'internal_aqn_lead_20',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '17_to_21',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2020',
+  },
+  {
+    id: 'internal_aqn_lead_21',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '17_to_21',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2021',
+  },
+  {
+    id: 'internal_aqn_lead_22',
     listName: 'internal_aqn_lead',
     mainLeadMapping: '22_to_27',
     sourceLabel: 'Internal Cold Call Raw.xlsx',
-    ruleNote: 'Reg_Year 2022–2027',
+    ruleNote: 'Reg_Year 2022',
+  },
+  {
+    id: 'internal_aqn_lead_23',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2023',
+  },
+  {
+    id: 'internal_aqn_lead_24',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2024',
+  },
+  {
+    id: 'internal_aqn_lead_25',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2025',
+  },
+  {
+    id: 'internal_aqn_lead_26',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2026',
+  },
+  {
+    id: 'internal_aqn_lead_27',
+    listName: 'internal_aqn_lead',
+    mainLeadMapping: '22_to_27',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Reg_Year 2027',
   },
 
   // 7 external_aqn_lead rows (City based)
