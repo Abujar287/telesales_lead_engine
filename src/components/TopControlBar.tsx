@@ -103,9 +103,9 @@ export function TopControlBar({
                 aria-label="More path setting and mapping options"
                 aria-expanded={menuOpen}
                 aria-haspopup="menu"
-                title="Settings, limit_set & Mapping Options"
+                title="Settings, column_mapping & limit_set Options"
                 className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
-                  menuOpen || activePage === 'limit_set'
+                  menuOpen || activePage === 'limit_set' || activePage === 'column_mapping'
                     ? 'border-blue-600 bg-blue-50 text-blue-700'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
@@ -147,6 +147,30 @@ export function TopControlBar({
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
                     <span>DND Mapping</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onChangePage('column_mapping');
+                    }}
+                    className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-xs ${
+                      activePage === 'column_mapping'
+                        ? 'bg-blue-50 text-blue-700 font-semibold'
+                        : 'font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Columns3 className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                      <span className="font-mono text-[11px] font-semibold text-slate-900">column mapping</span>
+                    </div>
+                    {activePage === 'column_mapping' && (
+                      <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Active
+                      </span>
+                    )}
                   </button>
 
                   <button
@@ -268,6 +292,12 @@ export function TopControlBar({
               </button>
             );
           })}
+          {activePage === 'column_mapping' && (
+            <div className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs whitespace-nowrap">
+              <Columns3 className="h-3 w-3 text-white" aria-hidden="true" />
+              <span className="font-mono">column mapping</span>
+            </div>
+          )}
           {activePage === 'limit_set' && (
             <div className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs whitespace-nowrap">
               <SlidersHorizontal className="h-3 w-3 text-white" aria-hidden="true" />

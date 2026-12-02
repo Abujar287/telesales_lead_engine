@@ -7,6 +7,7 @@ import type {
   FileTypeTag,
   FinalLeadColumnRule,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   MsisdnListId,
   PathFieldDefinition,
   PathKey,
@@ -233,6 +234,29 @@ export const LOCAL_STORAGE_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_col_mapp
 export const LOCAL_STORAGE_RECENT_FOLDERS_KEY = 'telesales_lead_engine_recent_folders_v1';
 export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mappings_v1';
 export const LOCAL_STORAGE_SELECTED_LEAD_KEY = 'telesales_lead_engine_selected_lead_v1';
+export const LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY = 'telesales_lead_engine_list_col_mappings_v1';
+
+export const STANDARD_LEAD_COLUMNS: readonly string[] = [
+  'MSISDN',
+  'gender',
+  'Reg_Year',
+  'Last_Served_Year',
+  'Main_SBU',
+  'Last_Served_location',
+  'Lifetime_Served',
+  'Customer_Status_Details',
+  'CLM_Mapping',
+  'preferred_served_day',
+  'Main_Media',
+  'Bucket_Size',
+  'avg_order_gap_days_mapping',
+  'Served_Contribution_This_year',
+  'main_services',
+  'cleaning_avg_order_gap_days',
+  'Beauty_avg_order_gap_days',
+  'Served_Ratio',
+  'Master_City',
+];
 
 export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
   const trimmed = (rawPath || '').trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
@@ -958,6 +982,10 @@ export const DEFAULT_SELECTED_LEAD_COUNTS: SelectedLeadCountMap = {};
 // [PERSISTED_FINAL_LEAD_COLUMNS_START]
 export const DEFAULT_FINAL_LEAD_COLUMNS: FinalLeadColumnRule[] = [];
 // [PERSISTED_FINAL_LEAD_COLUMNS_END]
+
+// [PERSISTED_LIST_COLUMN_MAPPINGS_START]
+export const DEFAULT_LIST_COLUMN_MAPPINGS: ListColumnMappingMap = {};
+// [PERSISTED_LIST_COLUMN_MAPPINGS_END]
 
 export function canonicalizeDndId(raw: string): MsisdnListId {
   const clean = raw.trim();

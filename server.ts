@@ -11,6 +11,7 @@ import {
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_FINAL_LEAD_COLUMNS,
+  DEFAULT_LIST_COLUMN_MAPPINGS,
   DEFAULT_PATHS,
   DEFAULT_SELECTED_LEAD_COUNTS,
   PATH_DEFINITIONS,
@@ -27,6 +28,7 @@ import type {
   GitHubStatusResponse,
   GitHubSyncSettings,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   LoadDataResponse,
   MsisdnListId,
   MsisdnListSummary,
@@ -79,6 +81,7 @@ interface FullConfigFileData {
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
+  listColumnMappings?: ListColumnMappingMap;
   githubSync?: GitHubSyncSettings;
 }
 
@@ -276,6 +279,29 @@ function sanitizeFinalLeadColumns(input: unknown): FinalLeadColumnRule[] | undef
   return out;
 }
 
+function sanitizeListColumnMappings(input: unknown): ListColumnMappingMap | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const rec = input as Record<string, unknown>;
+  const validSet = new Set<string>(VALID_READY_LEAD_IDS);
+  const out: ListColumnMappingMap = {};
+  for (const [listKey, rowVal] of Object.entries(rec)) {
+    if (!validSet.has(listKey)) continue;
+    if (!rowVal || typeof rowVal !== 'object' || Array.isArray(rowVal)) continue;
+    const rowOut: Record<string, string> = {};
+    for (const [stdCol, srcCol] of Object.entries(rowVal as Record<string, unknown>)) {
+      const cleanStd = stdCol.trim();
+      const cleanSrc = typeof srcCol === 'string' ? srcCol.trim() : '';
+      if (cleanStd && cleanSrc) {
+        rowOut[cleanStd] = cleanSrc;
+      }
+    }
+    if (Object.keys(rowOut).length > 0) {
+      out[listKey as ReadyLeadListId] = rowOut;
+    }
+  }
+  return out;
+}
+
 async function readFullConfigFile(): Promise<FullConfigFileData> {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -293,6 +319,10 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
             },
           finalLeadColumns:
             sanitizeFinalLeadColumns(parsed.finalLeadColumns) ?? [...DEFAULT_FINAL_LEAD_COLUMNS],
+          listColumnMappings:
+            sanitizeListColumnMappings(parsed.listColumnMappings) ?? {
+              ...DEFAULT_LIST_COLUMN_MAPPINGS,
+            },
           githubSync: sanitizeGitHubSettings(parsed.githubSync),
         };
       }
@@ -302,6 +332,7 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
         dndMappings: { ...DEFAULT_DND_MAPPINGS },
         selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
         finalLeadColumns: [...DEFAULT_FINAL_LEAD_COLUMNS],
+        listColumnMappings: { ...DEFAULT_LIST_COLUMN_MAPPINGS },
         githubSync: sanitizeGitHubSettings(undefined),
       };
     }
@@ -314,6 +345,7 @@ async function readFullConfigFile(): Promise<FullConfigFileData> {
     dndMappings: { ...DEFAULT_DND_MAPPINGS },
     selectedLeadCounts: { ...DEFAULT_SELECTED_LEAD_COUNTS },
     finalLeadColumns: [...DEFAULT_FINAL_LEAD_COLUMNS],
+    listColumnMappings: { ...DEFAULT_LIST_COLUMN_MAPPINGS },
     githubSync: sanitizeGitHubSettings(undefined),
   };
   await writeFullConfigFile(defaults);
@@ -417,6 +449,23 @@ async function syncPersistedDefaultsToCode(data: FullConfigFileData): Promise<vo
       }
     }
 
+    if (data.listColumnMappings !== undefined) {
+      const nextCode = replaceMarkerSection(
+        code,
+        '// [PERSISTED_LIST_COLUMN_MAPPINGS_START]',
+        '// [PERSISTED_LIST_COLUMN_MAPPINGS_END]',
+        `export const DEFAULT_LIST_COLUMN_MAPPINGS: ListColumnMappingMap = ${JSON.stringify(
+          data.listColumnMappings,
+          null,
+          2
+        )};`
+      );
+      if (nextCode !== code) {
+        code = nextCode;
+        changed = true;
+      }
+    }
+
     if (changed) {
       await fs.promises.writeFile(DEFAULT_PATHS_CODE_FILE, code, 'utf-8');
     }
@@ -444,6 +493,9 @@ async function writeFullConfigFile(data: FullConfigFileData): Promise<void> {
   if (data.finalLeadColumns !== undefined) {
     payload.finalLeadColumns = data.finalLeadColumns;
   }
+  if (data.listColumnMappings !== undefined) {
+    payload.listColumnMappings = data.listColumnMappings;
+  }
   if (data.githubSync !== undefined) {
     payload.githubSync = data.githubSync;
   }
@@ -469,6 +521,7 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
           callDetailsFilters: sanitizeCallDetailsFilters(parsed.callDetailsFilters),
           selectedLeadCounts: sanitizeSelectedLeadCounts(parsed.selectedLeadCounts),
           finalLeadColumns: sanitizeFinalLeadColumns(parsed.finalLeadColumns),
+          listColumnMappings: sanitizeListColumnMappings(parsed.listColumnMappings),
           githubSync: sanitizeGitHubSettings(parsed.githubSync),
         };
       }
@@ -483,6 +536,8 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
       existing.dndMappings !== undefined ||
       existing.callDetailsFilters !== undefined ||
       existing.selectedLeadCounts !== undefined ||
+      existing.finalLeadColumns !== undefined ||
+      existing.listColumnMappings !== undefined ||
       existing.githubSync !== undefined)
   ) {
     await writeFullConfigFile({
@@ -491,6 +546,8 @@ async function writeConfigFile(paths: PathMap): Promise<void> {
       dndMappings: existing.dndMappings,
       callDetailsFilters: existing.callDetailsFilters,
       selectedLeadCounts: existing.selectedLeadCounts,
+      finalLeadColumns: existing.finalLeadColumns,
+      listColumnMappings: existing.listColumnMappings,
       githubSync: existing.githubSync,
     });
   } else {
@@ -1426,6 +1483,7 @@ async function startServer() {
           req.body?.callDetailsFilters === undefined &&
           req.body?.selectedLeadCounts === undefined &&
           req.body?.finalLeadColumns === undefined &&
+          req.body?.listColumnMappings === undefined &&
           req.body?.githubSync === undefined
         ? req.body
         : undefined;
@@ -1450,6 +1508,10 @@ async function startServer() {
       req.body?.finalLeadColumns !== undefined
         ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
         : existing.finalLeadColumns;
+    const nextListColumnMappings =
+      req.body?.listColumnMappings !== undefined
+        ? sanitizeListColumnMappings(req.body.listColumnMappings) ?? {}
+        : existing.listColumnMappings;
     const nextGitHubSync =
       req.body?.githubSync !== undefined
         ? sanitizeGitHubSettings(req.body.githubSync)
@@ -1462,6 +1524,7 @@ async function startServer() {
       ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
       ...(nextSelectedLeadCounts ? { selectedLeadCounts: nextSelectedLeadCounts } : {}),
       ...(nextFinalLeadColumns ? { finalLeadColumns: nextFinalLeadColumns } : {}),
+      ...(nextListColumnMappings ? { listColumnMappings: nextListColumnMappings } : {}),
       ...(nextGitHubSync ? { githubSync: nextGitHubSync } : {}),
     };
     await writeFullConfigFile(payload);
@@ -1671,6 +1734,10 @@ async function startServer() {
         req.body?.finalLeadColumns !== undefined
           ? sanitizeFinalLeadColumns(req.body.finalLeadColumns) ?? []
           : existing.finalLeadColumns ?? [];
+      const nextListColumnMappings =
+        req.body?.listColumnMappings !== undefined
+          ? sanitizeListColumnMappings(req.body.listColumnMappings) ?? {}
+          : existing.listColumnMappings ?? {};
       const nextSettings: GitHubSyncSettings = {
         repo: target.repo,
         branch: target.branch,
@@ -1685,6 +1752,7 @@ async function startServer() {
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
+        listColumnMappings: nextListColumnMappings,
         githubSync: nextSettings,
       };
       await writeFullConfigFile(fullData);
@@ -1730,6 +1798,7 @@ async function startServer() {
         ...(nextCallFilters ? { callDetailsFilters: nextCallFilters } : {}),
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
+        listColumnMappings: nextListColumnMappings,
         githubSync: nextSettings,
         updatedAt: syncedAt,
       };
@@ -1880,6 +1949,10 @@ async function startServer() {
                 sanitizeFinalLeadColumns(parsed.finalLeadColumns) ?? [
                   ...DEFAULT_FINAL_LEAD_COLUMNS,
                 ],
+              listColumnMappings:
+                sanitizeListColumnMappings(parsed.listColumnMappings) ?? {
+                  ...DEFAULT_LIST_COLUMN_MAPPINGS,
+                },
               githubSync: nextSettings,
             }
           : {
@@ -1891,6 +1964,9 @@ async function startServer() {
                 : {}),
               selectedLeadCounts: existing.selectedLeadCounts ?? {
                 ...DEFAULT_SELECTED_LEAD_COUNTS,
+              },
+              listColumnMappings: existing.listColumnMappings ?? {
+                ...DEFAULT_LIST_COLUMN_MAPPINGS,
               },
               githubSync: nextSettings,
             };

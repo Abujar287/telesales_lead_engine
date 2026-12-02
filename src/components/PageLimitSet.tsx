@@ -9,6 +9,7 @@ import type {
   ClmMappingId,
   CustomPathDefinition,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   SelectedLeadCountMap,
 } from '../types';
 import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
@@ -20,6 +21,7 @@ interface PageLimitSetProps {
   dndMappings: Partial<LeadDndMappingMap>;
   customPaths?: CustomPathDefinition[];
   selectedLeadCounts: SelectedLeadCountMap;
+  listColumnMappings?: ListColumnMappingMap;
   onChangeSelectedLeadCount: (clmId: ClmMappingId, count: number) => void;
   onBulkChangeSelectedLeadCounts?: (nextCounts: SelectedLeadCountMap) => void;
 }
@@ -31,6 +33,7 @@ export const PageLimitSet = memo(function PageLimitSet({
   dndMappings,
   customPaths = [],
   selectedLeadCounts,
+  listColumnMappings,
   onChangeSelectedLeadCount,
 }: PageLimitSetProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
@@ -314,6 +317,8 @@ export const PageLimitSet = memo(function PageLimitSet({
                                 subtitle: `${item.listName} · ${item.mainLeadMapping} · ${item.sourceLabel}`,
                                 dndIds: dndMappings[item.listName] ?? [],
                                 filters,
+                                columnMapping: listColumnMappings?.[item.listName],
+                                applyStandardColumns: true,
                               })
                             }
                             className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"

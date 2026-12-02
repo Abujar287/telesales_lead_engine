@@ -159,6 +159,7 @@ export type AppPage =
   | 'dnd_lists'
   | 'ready_leads'
   | 'clm_wise'
+  | 'column_mapping'
   | 'limit_set'
   | 'final_lead';
 
@@ -234,6 +235,8 @@ export interface FinalLeadColumnRule {
   enabled: boolean;
   isCustom: boolean;
 }
+
+export type ListColumnMappingMap = Partial<Record<ReadyLeadListId, Record<string, string>>>;
 
 export interface ClmMappingDefinition {
   id: ClmMappingId;
@@ -394,6 +397,7 @@ export interface GitHubRestoreResponse {
     callDetailsFilters?: CallDetailsFilterConfig;
     selectedLeadCounts?: SelectedLeadCountMap;
     finalLeadColumns?: FinalLeadColumnRule[];
+    listColumnMappings?: ListColumnMappingMap;
     githubSync?: GitHubSyncSettings;
   };
 }

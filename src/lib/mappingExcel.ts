@@ -7,6 +7,7 @@ import {
   inferFileTypeFromPath,
   PATH_DEFINITIONS,
   READY_LEAD_DEFINITIONS,
+  STANDARD_LEAD_COLUMNS,
 } from './defaultPaths';
 import type {
   CallDetailsFilterConfig,
@@ -14,6 +15,7 @@ import type {
   CustomPathDefinition,
   FinalLeadColumnRule,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   MsisdnListId,
   PathKey,
   PathMap,
@@ -29,6 +31,7 @@ export interface ExportMappingPayload {
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
+  listColumnMappings?: ListColumnMappingMap;
 }
 
 export interface ImportedMappingResult {
@@ -38,6 +41,7 @@ export interface ImportedMappingResult {
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
+  listColumnMappings?: ListColumnMappingMap;
   summary: {
     builtInPathsCount: number;
     customPathsCount: number;
@@ -45,6 +49,7 @@ export interface ImportedMappingResult {
     hasCallFilters: boolean;
     selectedLeadsCount: number;
     finalLeadColumnsCount: number;
+    listColumnMappingsCount: number;
   };
 }
 
@@ -222,6 +227,24 @@ export function exportAllMappingsToXlsx(payload: ExportMappingPayload): void {
   ];
   XLSX.utils.book_append_sheet(wb, wsCols, 'Limited_Lead_Columns');
 
+  // Sheet 7: Column_Mapping (List Name wise standard columns)
+  const listColRows = READY_LEAD_DEFINITIONS.map((def) => {
+    const row: Record<string, string> = { list_name: def.id };
+    const mapped = payload.listColumnMappings?.[def.id];
+    for (const stdCol of STANDARD_LEAD_COLUMNS) {
+      row[stdCol] = mapped?.[stdCol] ?? '';
+    }
+    return row;
+  });
+  const wsListCols = XLSX.utils.json_to_sheet(listColRows, {
+    header: ['list_name', ...STANDARD_LEAD_COLUMNS],
+  });
+  wsListCols['!cols'] = [
+    { wch: 28 },
+    ...STANDARD_LEAD_COLUMNS.map((c) => ({ wch: Math.max(18, c.length + 4) })),
+  ];
+  XLSX.utils.book_append_sheet(wb, wsListCols, 'Column_Mapping');
+
   XLSX.writeFile(wb, `telesales_mappings_${getTodayIsoLocal()}.xlsx`);
 }
 
@@ -277,13 +300,19 @@ export async function parseMappingsFromXlsxFile(
     'final_lead_columns',
     'column_management',
   ]);
+  const listColsSheet = findSheetByNames(wb, [
+    'column_mapping',
+    'list_column_mappings',
+    'column_mappings',
+  ]);
 
   if (
     !pathsSheet &&
     !dndSheet &&
     !filtersSheet &&
     !selectedLeadSheet &&
-    !finalColsSheet
+    !finalColsSheet &&
+    !listColsSheet
   ) {
     throw new Error(
       'Invalid mapping file. Expected sheets named "Source_Paths" and/or "DND_Mapping".'
@@ -500,6 +529,35 @@ export async function parseMappingsFromXlsxFile(
     nextFinalLeadColumns = parsedCols;
   }
 
+  let nextListColumnMappings: ListColumnMappingMap | undefined;
+  let listColumnMappingsCount = 0;
+
+  if (listColsSheet) {
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(listColsSheet, {
+      defval: '',
+      raw: false,
+    });
+    const parsedMap: ListColumnMappingMap = {};
+    for (const row of rows) {
+      const rawLead = readRowField(row, ['list_name', 'lead_segment', 'lead']);
+      if (!rawLead) continue;
+      const listId = READY_LEAD_KEY_MAP.get(rawLead.toLowerCase());
+      if (!listId) continue;
+      const rowMap: Record<string, string> = {};
+      for (const stdCol of STANDARD_LEAD_COLUMNS) {
+        const val = readRowField(row, [stdCol]);
+        if (val) {
+          rowMap[stdCol] = val;
+          listColumnMappingsCount++;
+        }
+      }
+      if (Object.keys(rowMap).length > 0) {
+        parsedMap[listId] = rowMap;
+      }
+    }
+    nextListColumnMappings = parsedMap;
+  }
+
   return {
     paths: nextPaths,
     customPaths: nextCustomPaths,
@@ -507,6 +565,7 @@ export async function parseMappingsFromXlsxFile(
     callDetailsFilters: nextCallFilters,
     selectedLeadCounts: nextSelectedLeadCounts,
     finalLeadColumns: nextFinalLeadColumns,
+    listColumnMappings: nextListColumnMappings,
     summary: {
       builtInPathsCount,
       customPathsCount,
@@ -514,6 +573,7 @@ export async function parseMappingsFromXlsxFile(
       hasCallFilters,
       selectedLeadsCount,
       finalLeadColumnsCount,
+      listColumnMappingsCount,
     },
   };
 }

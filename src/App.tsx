@@ -4,6 +4,7 @@ import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
 import { PageClmWise } from './components/PageClmWise';
+import { PageColumnMapping } from './components/PageColumnMapping';
 import { PageLimitSet } from './components/PageLimitSet';
 import { PathConfigDrawer, type DrawerImportMappingResult } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
@@ -19,6 +20,7 @@ import {
   DEFAULT_CUSTOM_PATHS,
   DEFAULT_DND_MAPPINGS,
   DEFAULT_FINAL_LEAD_COLUMNS,
+  DEFAULT_LIST_COLUMN_MAPPINGS,
   DEFAULT_PATHS,
   DEFAULT_SELECTED_LEAD_COUNTS,
   DND_SOURCE_DEFINITIONS,
@@ -26,6 +28,7 @@ import {
   LOCAL_STORAGE_COLUMN_MAPPINGS_KEY,
   LOCAL_STORAGE_CUSTOM_PATHS_KEY,
   LOCAL_STORAGE_DND_MAPPINGS_KEY,
+  LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY,
   LOCAL_STORAGE_PATHS_KEY,
   LOCAL_STORAGE_SELECTED_LEAD_KEY,
   PATH_DEFINITIONS,
@@ -55,6 +58,7 @@ import type {
   GitHubStatusResponse,
   GitHubSyncSettings,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   MsisdnListId,
   PathFieldDefinition,
   PathMap,
@@ -312,6 +316,45 @@ function saveFinalLeadColumns(cols: FinalLeadColumnRule[]): void {
   }
 }
 
+function normalizeListColumnMappings(raw: unknown): ListColumnMappingMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: ListColumnMappingMap = {};
+  for (const [listKey, rowVal] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_READY_LEAD_SET.has(listKey)) continue;
+    if (!rowVal || typeof rowVal !== 'object' || Array.isArray(rowVal)) continue;
+    const rowOut: Record<string, string> = {};
+    for (const [stdCol, srcCol] of Object.entries(rowVal as Record<string, unknown>)) {
+      const cleanStd = stdCol.trim();
+      const cleanSrc = typeof srcCol === 'string' ? srcCol.trim() : '';
+      if (cleanStd && cleanSrc) {
+        rowOut[cleanStd] = cleanSrc;
+      }
+    }
+    if (Object.keys(rowOut).length > 0) {
+      out[listKey as ReadyLeadListId] = rowOut;
+    }
+  }
+  return out;
+}
+
+function loadListColumnMappings(): ListColumnMappingMap {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY);
+    if (!raw) return { ...DEFAULT_LIST_COLUMN_MAPPINGS };
+    return normalizeListColumnMappings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_LIST_COLUMN_MAPPINGS };
+  }
+}
+
+function saveListColumnMappings(mappings: ListColumnMappingMap): void {
+  try {
+    window.localStorage.setItem(LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY, JSON.stringify(mappings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 async function persistConfigToServer(payload: {
   paths?: PathMap;
   customPaths?: CustomPathDefinition[];
@@ -319,6 +362,7 @@ async function persistConfigToServer(payload: {
   callDetailsFilters?: CallDetailsFilterConfig;
   selectedLeadCounts?: SelectedLeadCountMap;
   finalLeadColumns?: FinalLeadColumnRule[];
+  listColumnMappings?: ListColumnMappingMap;
   githubSync?: GitHubSyncSettings;
 }): Promise<void> {
   try {
@@ -498,6 +542,9 @@ export default function App() {
   const [finalLeadColumns, setFinalLeadColumns] = useState<FinalLeadColumnRule[]>(() =>
     loadFinalLeadColumns()
   );
+  const [listColumnMappings, setListColumnMappings] = useState<ListColumnMappingMap>(() =>
+    loadListColumnMappings()
+  );
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [activeSegmentModal, setActiveSegmentModal] = useState<SegmentId | null>(null);
   const [filePreviewTarget, setFilePreviewTarget] = useState<DatasetPreviewTarget | null>(null);
@@ -518,6 +565,7 @@ export default function App() {
     callDetailsFilters: CallDetailsFilterConfig;
     selectedLeadCounts: SelectedLeadCountMap;
     finalLeadColumns: FinalLeadColumnRule[];
+    listColumnMappings: ListColumnMappingMap;
   }>({
     paths,
     customPaths,
@@ -525,6 +573,7 @@ export default function App() {
     callDetailsFilters,
     selectedLeadCounts,
     finalLeadColumns,
+    listColumnMappings,
   });
 
   useEffect(() => {
@@ -535,6 +584,7 @@ export default function App() {
       callDetailsFilters,
       selectedLeadCounts,
       finalLeadColumns,
+      listColumnMappings,
     };
   }, [
     paths,
@@ -543,6 +593,7 @@ export default function App() {
     callDetailsFilters,
     selectedLeadCounts,
     finalLeadColumns,
+    listColumnMappings,
   ]);
 
   // Sync config.json on initial mount
@@ -558,6 +609,7 @@ export default function App() {
           dndMappings?: Partial<LeadDndMappingMap>;
           selectedLeadCounts?: SelectedLeadCountMap;
           finalLeadColumns?: FinalLeadColumnRule[];
+          listColumnMappings?: ListColumnMappingMap;
         };
         if (cancelled) return;
 
@@ -615,6 +667,15 @@ export default function App() {
           setFinalLeadColumns(normalizedCols);
           saveFinalLeadColumns(normalizedCols);
         }
+
+        const hasLocalListColMappings = Boolean(
+          window.localStorage.getItem(LOCAL_STORAGE_LIST_COLUMN_MAPPINGS_KEY)
+        );
+        if (data.listColumnMappings && !hasLocalListColMappings) {
+          const normalizedListCols = normalizeListColumnMappings(data.listColumnMappings);
+          setListColumnMappings(normalizedListCols);
+          saveListColumnMappings(normalizedListCols);
+        }
       } catch {
         // Ignore if server config endpoint is unavailable
       }
@@ -667,6 +728,7 @@ export default function App() {
       callDetailsFilters?: CallDetailsFilterConfig;
       selectedLeadCounts?: SelectedLeadCountMap;
       finalLeadColumns?: FinalLeadColumnRule[];
+      listColumnMappings?: ListColumnMappingMap;
     }) => {
       if (!githubStatus?.connected || !githubStatus?.autoSync) return;
       if (githubAutoTimerRef.current !== null) {
@@ -757,6 +819,41 @@ export default function App() {
     void persistConfigToServer({ finalLeadColumns: empty });
     scheduleAutoGitHubBackup({ finalLeadColumns: empty });
   }, [scheduleAutoGitHubBackup]);
+
+  const handleChangeListColumnMappingCell = useCallback(
+    (listName: ReadyLeadListId, targetCol: string, sourceCol: string) => {
+      setListColumnMappings((prev) => {
+        const prevRow = { ...(prev[listName] ?? {}) };
+        if (sourceCol) {
+          prevRow[targetCol] = sourceCol;
+        } else {
+          delete prevRow[targetCol];
+        }
+        const next: ListColumnMappingMap = { ...prev };
+        if (Object.keys(prevRow).length > 0) {
+          next[listName] = prevRow;
+        } else {
+          delete next[listName];
+        }
+        saveListColumnMappings(next);
+        void persistConfigToServer({ listColumnMappings: next });
+        scheduleAutoGitHubBackup({ listColumnMappings: next });
+        return next;
+      });
+    },
+    [scheduleAutoGitHubBackup]
+  );
+
+  const handleBulkReplaceListColumnMappings = useCallback(
+    (nextMappings: ListColumnMappingMap) => {
+      const normalized = normalizeListColumnMappings(nextMappings);
+      setListColumnMappings(normalized);
+      saveListColumnMappings(normalized);
+      void persistConfigToServer({ listColumnMappings: normalized });
+      scheduleAutoGitHubBackup({ listColumnMappings: normalized });
+    },
+    [scheduleAutoGitHubBackup]
+  );
 
   const handleChangeLeadDnd = useCallback(
     (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
@@ -1088,6 +1185,7 @@ export default function App() {
         callDetailsFilters,
         selectedLeadCounts,
         finalLeadColumns,
+        listColumnMappings,
       });
       showMappingNotice('Exported all path & DND mappings to XLSX.');
     },
@@ -1098,6 +1196,7 @@ export default function App() {
       callDetailsFilters,
       selectedLeadCounts,
       finalLeadColumns,
+      listColumnMappings,
       showMappingNotice,
     ]
   );
@@ -1121,6 +1220,9 @@ export default function App() {
       const nextFinalLeadColumns = parsed.finalLeadColumns
         ? normalizeFinalLeadColumns(parsed.finalLeadColumns)
         : finalLeadColumns;
+      const nextListColumnMappings = parsed.listColumnMappings
+        ? normalizeListColumnMappings(parsed.listColumnMappings)
+        : listColumnMappings;
 
       if (parsed.paths) {
         setPaths(nextPaths);
@@ -1145,6 +1247,10 @@ export default function App() {
         setFinalLeadColumns(nextFinalLeadColumns);
         saveFinalLeadColumns(nextFinalLeadColumns);
       }
+      if (parsed.listColumnMappings) {
+        setListColumnMappings(nextListColumnMappings);
+        saveListColumnMappings(nextListColumnMappings);
+      }
 
       await persistConfigToServer({
         paths: nextPaths,
@@ -1153,6 +1259,7 @@ export default function App() {
         callDetailsFilters: nextCallFilters,
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
+        listColumnMappings: nextListColumnMappings,
       });
       scheduleAutoGitHubBackup({
         paths: nextPaths,
@@ -1161,6 +1268,7 @@ export default function App() {
         callDetailsFilters: nextCallFilters,
         selectedLeadCounts: nextSelectedLeadCounts,
         finalLeadColumns: nextFinalLeadColumns,
+        listColumnMappings: nextListColumnMappings,
       });
 
       if (lastScannedFiles.length > 0) {
@@ -1203,6 +1311,9 @@ export default function App() {
       if (parsed.summary.finalLeadColumnsCount > 0) {
         parts.push(`${parsed.summary.finalLeadColumnsCount} column rules`);
       }
+      if (parsed.summary.listColumnMappingsCount > 0) {
+        parts.push(`${parsed.summary.listColumnMappingsCount} column mappings`);
+      }
       const summaryText =
         parts.length > 0
           ? `Imported ${parts.join(', ')} from ${file.name}`
@@ -1224,6 +1335,7 @@ export default function App() {
       callDetailsFilters,
       selectedLeadCounts,
       finalLeadColumns,
+      listColumnMappings,
       lastScannedFiles,
       applyFolderEntriesAgainstPaths,
       scheduleAutoGitHubBackup,
@@ -1295,6 +1407,7 @@ export default function App() {
               callDetailsFilters,
               selectedLeadCounts,
               finalLeadColumns,
+              listColumnMappings,
               commitMessage: 'Manual mapping JSON backup from Telesales Lead Engine',
             }),
           });
@@ -1328,6 +1441,7 @@ export default function App() {
         callDetailsFilters,
         selectedLeadCounts,
         finalLeadColumns,
+        listColumnMappings,
         showMappingNotice,
       ]
     );
@@ -1377,6 +1491,11 @@ export default function App() {
         nextFinalCols = normalizeFinalLeadColumns(data.config.finalLeadColumns);
         setFinalLeadColumns(nextFinalCols);
         saveFinalLeadColumns(nextFinalCols);
+      }
+      if (data.config.listColumnMappings) {
+        const nextListCols = normalizeListColumnMappings(data.config.listColumnMappings);
+        setListColumnMappings(nextListCols);
+        saveListColumnMappings(nextListCols);
       }
 
       if (lastScannedFiles.length > 0) {
@@ -1989,6 +2108,17 @@ export default function App() {
           </div>
         )}
 
+        {visitedPages.has('column_mapping') && (
+          <div className={activePage === 'column_mapping' ? '' : 'hidden'}>
+            <PageColumnMapping
+              dataVersion={dataVersion}
+              listColumnMappings={listColumnMappings}
+              onChangeCell={handleChangeListColumnMappingCell}
+              onBulkReplaceMappings={handleBulkReplaceListColumnMappings}
+            />
+          </div>
+        )}
+
         {visitedPages.has('limit_set') && (
           <div className={activePage === 'limit_set' ? '' : 'hidden'}>
             <PageLimitSet
@@ -1998,6 +2128,7 @@ export default function App() {
               dndMappings={dndMappings}
               customPaths={customPaths}
               selectedLeadCounts={selectedLeadCounts}
+              listColumnMappings={listColumnMappings}
               onChangeSelectedLeadCount={handleChangeSelectedLeadCount}
               onBulkChangeSelectedLeadCounts={handleBulkChangeSelectedLeadCounts}
             />
@@ -2016,10 +2147,8 @@ export default function App() {
               customPaths={customPaths}
               selectedLeadCounts={selectedLeadCounts}
               finalLeadColumns={finalLeadColumns}
-              onOpenColumnManagement={() => {
-                setDrawerSection('column_management');
-                setIsDrawerOpen(true);
-              }}
+              listColumnMappings={listColumnMappings}
+              onOpenColumnManagement={() => handleChangePage('column_mapping')}
             />
           </div>
         )}

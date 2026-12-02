@@ -14,6 +14,7 @@ import type {
   CustomPathDefinition,
   FinalLeadColumnRule,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   ReadyLeadListId,
   SelectedLeadCountMap,
 } from '../types';
@@ -26,6 +27,7 @@ interface Page4FinalLeadProps {
   customPaths?: CustomPathDefinition[];
   selectedLeadCounts: SelectedLeadCountMap;
   finalLeadColumns: FinalLeadColumnRule[];
+  listColumnMappings?: ListColumnMappingMap;
   onOpenColumnManagement?: () => void;
 }
 
@@ -48,6 +50,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
   customPaths = [],
   selectedLeadCounts,
   finalLeadColumns,
+  listColumnMappings,
   onOpenColumnManagement,
 }: Page4FinalLeadProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
@@ -111,13 +114,23 @@ export const Page4FinalLead = memo(function Page4FinalLead({
             selectedLeadCounts,
             finalLeadColumns,
             10,
-            clmSummaries
+            clmSummaries,
+            listColumnMappings
           )
         );
       }
     }
     return map;
-  }, [dataVersion, summaries, dndMappings, filters, selectedLeadCounts, finalLeadColumns, clmSummaries]);
+  }, [
+    dataVersion,
+    summaries,
+    dndMappings,
+    filters,
+    selectedLeadCounts,
+    finalLeadColumns,
+    clmSummaries,
+    listColumnMappings,
+  ]);
 
   const handleDownloadCsv = (listName: ReadyLeadListId | 'all') => {
     const blob = getDatasetExportBlob({
@@ -129,6 +142,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       filters,
       selectedLeadCounts,
       columnRules: finalLeadColumns,
+      listColumnMappings,
     });
     if (!blob) return;
     triggerBlobDownload(
@@ -160,7 +174,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
             <p className="mt-0.5 text-xs text-slate-500">
               Combined per <code className="font-mono font-semibold text-slate-700">List Name</code> using your configured{' '}
               <code className="font-mono font-semibold text-slate-700">lead_limit</code> caps and{' '}
-              <code className="font-mono font-semibold text-slate-700">limited_lead_column_management</code> output schema.
+              <code className="font-mono font-semibold text-slate-700">column mapping</code>.
             </p>
           </div>
 
@@ -172,7 +186,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 font-mono text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
               >
                 <Columns3 className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                <span>limited_lead_column_management</span>
+                <span>column mapping</span>
               </button>
             )}
 
@@ -189,6 +203,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                   filters,
                   selectedLeadCounts,
                   columnRules: finalLeadColumns,
+                  listColumnMappings,
                 })
               }
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
@@ -216,7 +231,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                   dndMappings,
                   filters,
                   selectedLeadCounts,
-                  finalLeadColumns
+                  finalLeadColumns,
+                  listColumnMappings
                 )
               }
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45"
@@ -295,6 +311,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                               filters,
                               selectedLeadCounts,
                               columnRules: finalLeadColumns,
+                              listColumnMappings,
                             })
                           }
                           className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
@@ -320,7 +337,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                               dndMappings,
                               filters,
                               selectedLeadCounts,
-                              finalLeadColumns
+                              finalLeadColumns,
+                              listColumnMappings
                             )
                           }
                           className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50/60 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
@@ -425,6 +443,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                             filters,
                             selectedLeadCounts,
                             columnRules: finalLeadColumns,
+                            listColumnMappings,
                           })
                         }
                         className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
@@ -452,7 +471,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                             dndMappings,
                             filters,
                             selectedLeadCounts,
-                            finalLeadColumns
+                            finalLeadColumns,
+                            listColumnMappings
                           )
                         }
                         className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"

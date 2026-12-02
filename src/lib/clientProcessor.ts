@@ -10,6 +10,7 @@ import type {
   FileLoadResult,
   FinalLeadColumnRule,
   LeadDndMappingMap,
+  ListColumnMappingMap,
   MsisdnListId,
   MsisdnListSummary,
   MsisdnListsResponse,
@@ -26,7 +27,9 @@ import type {
 } from '../types';
 import {
   CLM_MAPPING_DEFINITIONS,
+  READY_LEAD_DEFINITIONS,
   RETENTION_CLM_DEFINITIONS,
+  STANDARD_LEAD_COLUMNS,
   ZERO_SERVED_CLM_DEFINITIONS,
 } from './defaultPaths';
 
@@ -2401,26 +2404,66 @@ export function getExternalAqnClmSummaries(
   );
 }
 
-export const RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS: readonly string[] = [
-  'MSISDN',
-  'gender',
-  'Reg_Year',
-  'Last_Served_Year',
-  'Last_Served_location',
-  'Lifetime_Served',
-  'Customer_Status_Details',
-  'CLM_Mapping',
-  'preferred_served_day',
-  'Main_Media',
-  'Bucket_Size',
-  'avg_order_gap_days_mapping',
-  'Served_Contribution_This_year',
-  'main_services',
-  'cleaning_avg_order_gap_days',
-  'Beauty_avg_order_gap_days',
-  'Served_Ratio',
-  'Master_City',
-];
+export const COLUMN_MAPPING_NONE_SENTINEL = '__NONE__';
+
+export const RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS: readonly string[] = STANDARD_LEAD_COLUMNS;
+
+export function getColumnsForReadyLeadList(listName: ReadyLeadListId): string[] {
+  const leadDs = cachedLeadDatasets[listName];
+  const def = READY_LEAD_DEFINITIONS.find((d) => d.id === listName);
+  const rawCols =
+    leadDs && leadDs.columns.length > 0
+      ? leadDs.columns
+      : def
+      ? cachedDatasets[def.sourceKey]?.columns ?? []
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const col of rawCols) {
+    const clean = col.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function autoMatchSourceColumnForTarget(
+  columns: string[],
+  targetCol: string
+): string | null {
+  if (columns.length === 0) return null;
+  const trimmedReq = targetCol.trim();
+  const lowerReq = trimmedReq.toLowerCase();
+  const normReq = lowerReq.replace(/[\s_-]+/g, '');
+
+  for (const col of columns) {
+    if (col.trim() === trimmedReq) return col.trim();
+  }
+  for (const col of columns) {
+    if (col.trim().toLowerCase() === lowerReq) return col.trim();
+  }
+  for (const col of columns) {
+    if (col.trim().toLowerCase().replace(/[\s_-]+/g, '') === normReq) return col.trim();
+  }
+  if (normReq === 'clmmapping') {
+    for (const col of columns) {
+      const n = col.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      if (n === 'leadmapping') return col.trim();
+    }
+  }
+  if (normReq === 'msisdn') {
+    const phoneExactRe = /^(phone|mobile|contact|number|msisdn|tel|cell|phone_no|mobile_no|contact_no|phone_number|mobile_number|customer_phone|customer_number)$/i;
+    const phoneFuzzyRe = /(phone|mobile|contact|msisdn|number)/i;
+    for (const col of columns) {
+      if (phoneExactRe.test(col.trim())) return col.trim();
+    }
+    for (const col of columns) {
+      if (phoneFuzzyRe.test(col.trim())) return col.trim();
+    }
+  }
+  return null;
+}
 
 export type DatasetPreviewTarget =
   | { kind: 'source'; key: string; title: string; subtitle: string }
@@ -2444,6 +2487,8 @@ export type DatasetPreviewTarget =
       filters?: CallDetailsFilterConfig;
       limit?: number;
       visibleColumns?: readonly string[];
+      columnMapping?: Record<string, string>;
+      applyStandardColumns?: boolean;
     }
   | {
       kind: 'retention_clm';
@@ -2462,6 +2507,7 @@ export type DatasetPreviewTarget =
       filters?: CallDetailsFilterConfig;
       selectedLeadCounts: SelectedLeadCountMap;
       columnRules: FinalLeadColumnRule[];
+      listColumnMappings?: ListColumnMappingMap;
     };
 
 function matchVisibleColumnIndices(
@@ -2544,6 +2590,73 @@ function projectColumnsForResult(
   };
 }
 
+function resolveColumnIndexByName(
+  columns: string[],
+  rowTuples: string[][],
+  requestedCol: string,
+  allowAutoFallbacks: boolean
+): number {
+  const exactMap = new Map<string, number>();
+  const lowerMap = new Map<string, number>();
+  const normMap = new Map<string, number>();
+  for (let i = 0; i < columns.length; i++) {
+    const trimmed = columns[i].trim();
+    if (!exactMap.has(trimmed)) exactMap.set(trimmed, i);
+    const lower = trimmed.toLowerCase();
+    if (!lowerMap.has(lower)) lowerMap.set(lower, i);
+    const norm = lower.replace(/[\s_-]+/g, '');
+    if (norm && !normMap.has(norm)) normMap.set(norm, i);
+  }
+  const trimmedReq = requestedCol.trim();
+  if (!trimmedReq || trimmedReq === COLUMN_MAPPING_NONE_SENTINEL) return -1;
+  const lower = trimmedReq.toLowerCase();
+  const norm = lower.replace(/[\s_-]+/g, '');
+  let idx = exactMap.get(trimmedReq) ?? lowerMap.get(lower) ?? normMap.get(norm);
+  if (idx === undefined && allowAutoFallbacks && norm === 'clmmapping') {
+    idx = lowerMap.get('lead_mapping') ?? normMap.get('leadmapping');
+  }
+  if (idx === undefined && allowAutoFallbacks && norm === 'msisdn') {
+    const phoneIdx = detectPhoneColumnFromTuples(columns, rowTuples);
+    if (phoneIdx >= 0) idx = phoneIdx;
+  }
+  return idx ?? -1;
+}
+
+function projectStandardColumnsForResult(
+  res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
+  columnMapping?: Record<string, string>
+): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
+  const outColumns = [...STANDARD_LEAD_COLUMNS];
+  const srcColIndices = outColumns.map((stdCol) => {
+    const explicit = columnMapping?.[stdCol]?.trim();
+    if (explicit === COLUMN_MAPPING_NONE_SENTINEL) return -1;
+    if (explicit) {
+      return resolveColumnIndexByName(res.columns, res.rowTuples, explicit, false);
+    }
+    return resolveColumnIndexByName(res.columns, res.rowTuples, stdCol, true);
+  });
+
+  const colCount = outColumns.length;
+  const activeCount = res.indices ? res.indices.length : res.rowTuples.length;
+  const projectedTuples = new Array<string[]>(activeCount);
+
+  for (let i = 0; i < activeCount; i++) {
+    const srcTuple = res.rowTuples[res.indices ? res.indices[i] : i];
+    const outTuple = new Array<string>(colCount);
+    for (let c = 0; c < colCount; c++) {
+      const idx = srcColIndices[c];
+      outTuple[c] = idx >= 0 ? srcTuple[idx] ?? '' : '';
+    }
+    projectedTuples[i] = outTuple;
+  }
+
+  return {
+    columns: outColumns,
+    rowTuples: projectedTuples,
+    indices: null,
+  };
+}
+
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
   columns: string[];
   rowTuples: string[][];
@@ -2571,7 +2684,13 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
       };
     }
   }
-  if ('visibleColumns' in target && target.visibleColumns && target.visibleColumns.length > 0) {
+  if (target.kind === 'clm_mapping' && (target.applyStandardColumns || target.columnMapping)) {
+    res = projectStandardColumnsForResult(res, target.columnMapping);
+  } else if (
+    'visibleColumns' in target &&
+    target.visibleColumns &&
+    target.visibleColumns.length > 0
+  ) {
     res = projectColumnsForResult(res, target.visibleColumns);
   }
   return res;
@@ -2774,7 +2893,10 @@ function resolveDatasetForTargetCore(target: DatasetPreviewTarget): {
       target.dndMappings,
       target.filters,
       target.selectedLeadCounts,
-      target.columnRules
+      target.columnRules,
+      undefined,
+      undefined,
+      target.listColumnMappings
     );
     return {
       columns: combined.columns,
@@ -2905,8 +3027,11 @@ function resolveEffectiveProjectionRules(
   sourceUnionCols: string[],
   columnRules: FinalLeadColumnRule[]
 ): FinalLeadColumnRule[] {
+  const baseStandardCols =
+    STANDARD_LEAD_COLUMNS.length > 0 ? [...STANDARD_LEAD_COLUMNS] : sourceUnionCols;
+
   if (!columnRules || columnRules.length === 0) {
-    return sourceUnionCols.map((col, idx) => ({
+    return baseStandardCols.map((col, idx) => ({
       id: `auto_${idx}_${col}`,
       outputName: col,
       sourceColumn: col,
@@ -2921,7 +3046,7 @@ function resolveEffectiveProjectionRules(
     const customEnabled = columnRules.filter(
       (r) => r.enabled && r.outputName.trim().length > 0
     );
-    const base: FinalLeadColumnRule[] = sourceUnionCols.map((col, idx) => ({
+    const base: FinalLeadColumnRule[] = baseStandardCols.map((col, idx) => ({
       id: `auto_${idx}_${col}`,
       outputName: col,
       sourceColumn: col,
@@ -2953,7 +3078,8 @@ export function buildFinalLeadCombinedRows(
   selectedLeadCounts: SelectedLeadCountMap,
   columnRules: FinalLeadColumnRule[] = [],
   maxRows?: number,
-  precomputedSummaries?: ClmMappingSummary[]
+  precomputedSummaries?: ClmMappingSummary[],
+  listColumnMappings?: ListColumnMappingMap
 ): FinalLeadCombinedResult {
   const summaries = precomputedSummaries ?? getClmMappingSummaries(dndMappings, filters);
   const targetDefs =
@@ -3023,13 +3149,22 @@ export function buildFinalLeadCombinedRows(
       if (norm && !normIndexMap.has(norm)) normIndexMap.set(norm, c);
     }
 
+    const listMap = listColumnMappings?.[seg.listName];
     let phoneFallbackIdx: number | null = null;
     const ruleColIndices = effectiveRules.map((rule) => {
-      const src = rule.sourceColumn.trim();
-      if (!src) return -1;
-      if (src === FINAL_LEAD_META_COLUMNS.LIST_NAME) return -2;
-      if (src === FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING) return -3;
-      if (src === FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING) return -4;
+      const rawSrc = rule.sourceColumn.trim();
+      if (!rawSrc) return -1;
+      if (rawSrc === FINAL_LEAD_META_COLUMNS.LIST_NAME) return -2;
+      if (rawSrc === FINAL_LEAD_META_COLUMNS.MAIN_LEAD_MAPPING) return -3;
+      if (rawSrc === FINAL_LEAD_META_COLUMNS.SUB_LEAD_MAPPING) return -4;
+
+      const explicitOverride =
+        listMap?.[rule.outputName.trim()]?.trim() ?? listMap?.[rawSrc]?.trim();
+      if (explicitOverride === COLUMN_MAPPING_NONE_SENTINEL) {
+        return -1;
+      }
+
+      const src = explicitOverride || rawSrc;
       const exact = exactIndexMap.get(src);
       if (exact !== undefined) return exact;
       const lowerKey = src.toLowerCase();
@@ -3038,11 +3173,11 @@ export function buildFinalLeadCombinedRows(
       const normKey = lowerKey.replace(/[\s_-]+/g, '');
       const norm = normIndexMap.get(normKey);
       if (norm !== undefined) return norm;
-      if (normKey === 'clmmapping') {
+      if (!explicitOverride && normKey === 'clmmapping') {
         const mapped = lowerIndexMap.get('lead_mapping') ?? normIndexMap.get('leadmapping');
         if (mapped !== undefined) return mapped;
       }
-      if (normKey === 'msisdn') {
+      if (!explicitOverride && normKey === 'msisdn') {
         if (phoneFallbackIdx === null) {
           phoneFallbackIdx = detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
         }
@@ -3146,7 +3281,8 @@ export function exportFinalLeadToXlsx(
   dndMappings: Partial<LeadDndMappingMap>,
   filters: CallDetailsFilterConfig | undefined,
   selectedLeadCounts: SelectedLeadCountMap,
-  columnRules: FinalLeadColumnRule[] = []
+  columnRules: FinalLeadColumnRule[] = [],
+  listColumnMappings?: ListColumnMappingMap
 ): void {
   const wb = XLSX.utils.book_new();
   const today = new Date();
@@ -3191,7 +3327,8 @@ export function exportFinalLeadToXlsx(
         selectedLeadCounts,
         columnRules,
         undefined,
-        clmSummaries
+        clmSummaries,
+        listColumnMappings
       );
       if (combined.columns.length === 0) continue;
       const aoa: string[][] = [combined.columns, ...combined.rowTuples];
@@ -3211,7 +3348,8 @@ export function exportFinalLeadToXlsx(
     selectedLeadCounts,
     columnRules,
     undefined,
-    clmSummaries
+    clmSummaries,
+    listColumnMappings
   );
   if (combined.columns.length === 0 || combined.rowTuples.length === 0) return;
   const aoa: string[][] = [combined.columns, ...combined.rowTuples];
