@@ -25,6 +25,7 @@ import {
 } from './lib/defaultPaths';
 import {
   computeClientMsisdnLists,
+  getReadyLeadSummaries,
   getTotalStepsForPathKey,
   getWorkerConcurrency,
   isAbortError,
@@ -212,12 +213,20 @@ async function persistConfigToServer(payload: {
   }
 }
 
+function stripWrappingQuotes(p: string): string {
+  return p.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+function stripFileExtension(name: string): string {
+  return name.replace(/\.[^/.]+$/, '').trim().toLowerCase();
+}
+
 function normalizeSlash(p: string): string {
-  return p.replace(/\\/g, '/').trim().toLowerCase();
+  return stripWrappingQuotes(p).replace(/\\/g, '/').toLowerCase();
 }
 
 function normalizeDisplaySlash(p: string): string {
-  return p.replace(/\\/g, '/').trim();
+  return stripWrappingQuotes(p).replace(/\\/g, '/');
 }
 
 function getBaseFilename(filePath: string): string {
@@ -302,9 +311,11 @@ export default function App() {
     Array<{ file: File; relPath: string; displayRelPath: string }>
   >([]);
   const [stagedMatches, setStagedMatches] = useState<Partial<Record<string, StagedMatchInfo>>>({});
+  const stagedMatchesRef = useRef<Partial<Record<string, StagedMatchInfo>>>({});
+  const manualMatchesRef = useRef<Partial<Record<string, StagedMatchInfo>>>({});
   const [scanSummary, setScanSummary] = useState<string | null>(null);
 
-  // Unified sequential processing state
+  // Unified concurrent processing state
   const [queueItems, setQueueItems] = useState<ProcessingQueueItem[]>(() =>
     buildQueueFromMatches(loadLocalPaths(), loadCustomPaths(), {})
   );
@@ -315,9 +326,12 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const timerRef = useRef<number | null>(null);
   const processAbortRef = useRef<AbortController | null>(null);
+  const pendingQueuePatchesRef = useRef<Map<string, Partial<ProcessingQueueItem>>>(new Map());
+  const queueFlushRafRef = useRef<number | null>(null);
 
   // Tabs & modals
   const [activePage, setActivePage] = useState<AppPage>('loader');
+  const [visitedPages, setVisitedPages] = useState<Set<AppPage>>(() => new Set(['loader']));
   const [callDetailsFilters, setCallDetailsFilters] = useState<CallDetailsFilterConfig>(() =>
     createDefaultCallFilters()
   );
@@ -456,8 +470,21 @@ export default function App() {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }
+      if (queueFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(queueFlushRafRef.current);
+      }
       processAbortRef.current?.abort();
     };
+  }, []);
+
+  const handleChangePage = useCallback((nextPage: AppPage) => {
+    setActivePage(nextPage);
+    setVisitedPages((prev) => {
+      if (prev.has(nextPage)) return prev;
+      const next = new Set(prev);
+      next.add(nextPage);
+      return next;
+    });
   }, []);
 
   const applyFolderEntriesAgainstPaths = useCallback(
@@ -477,20 +504,30 @@ export default function App() {
       const nextMatches: Partial<Record<string, StagedMatchInfo>> = {};
 
       for (const def of activeLocalDefs) {
-        const configured = resolvePathForDefinition(def, targetPaths).trim();
+        const manualMatch = manualMatchesRef.current[def.key];
+        const configured = stripWrappingQuotes(resolvePathForDefinition(def, targetPaths));
         const expectedName = getBaseFilename(configured);
         const expectedTail = getTailPath(configured);
-        if (!expectedName) continue;
+        const expectedStem = stripFileExtension(expectedName);
+        const defKeyLower = def.key.toLowerCase();
 
-        const found =
-          entries.find(
-            (e) =>
-              e.relPath &&
-              expectedTail &&
-              (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
-          ) || entries.find((e) => e.file.name.trim().toLowerCase() === expectedName);
+        const found = expectedName
+          ? entries.find(
+              (e) =>
+                e.relPath &&
+                expectedTail &&
+                (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
+            ) ||
+            entries.find((e) => e.file.name.trim().toLowerCase() === expectedName) ||
+            entries.find((e) => {
+              const stem = stripFileExtension(e.file.name);
+              return Boolean(stem) && (stem === expectedStem || stem === defKeyLower);
+            })
+          : undefined;
 
-        if (found) {
+        if (manualMatch) {
+          nextMatches[def.key] = manualMatch;
+        } else if (found) {
           nextMatches[def.key] = {
             key: def.key,
             file: found.file,
@@ -500,6 +537,14 @@ export default function App() {
         }
       }
 
+      // Preserve manual matches for custom/local definitions even if path text is filename-only
+      for (const def of localDefs) {
+        if (!nextMatches[def.key] && manualMatchesRef.current[def.key]) {
+          nextMatches[def.key] = manualMatchesRef.current[def.key];
+        }
+      }
+
+      stagedMatchesRef.current = nextMatches;
       setStagedMatches(nextMatches);
       setQueueItems(buildQueueFromMatches(targetPaths, targetCustomPaths, nextMatches));
       setIsCompletedForSelection(false);
@@ -519,6 +564,42 @@ export default function App() {
       );
     },
     []
+  );
+
+  const handleStageManualFile = useCallback(
+    (key: string, file: File) => {
+      warmParseWorkerPool();
+      const matchInfo: StagedMatchInfo = {
+        key,
+        file,
+        matchedRelativePath: file.name,
+        matchedAt: Date.now(),
+      };
+      manualMatchesRef.current = {
+        ...manualMatchesRef.current,
+        [key]: matchInfo,
+      };
+      const nextMatches: Partial<Record<string, StagedMatchInfo>> = {
+        ...stagedMatchesRef.current,
+        [key]: matchInfo,
+      };
+      stagedMatchesRef.current = nextMatches;
+      setStagedMatches(nextMatches);
+      setQueueItems(buildQueueFromMatches(paths, customPaths, nextMatches));
+      setIsCompletedForSelection(false);
+      setIsCancelled(false);
+      setElapsedMs(0);
+      setQueueResetVersion((v) => v + 1);
+
+      const allDefs = getAllDefinitions(customPaths);
+      const localDefs = allDefs.filter((d) => d.fileType !== 'GOOGLE SHEET - AUTO');
+      const autoCount = allDefs.length - localDefs.length;
+      const totalMatched = localDefs.filter((d) => Boolean(nextMatches[d.key])).length;
+      setScanSummary(
+        `Selected "${file.name}" for ${key} · ${totalMatched} of ${localDefs.length} local matched + ${autoCount} Auto`
+      );
+    },
+    [paths, customPaths]
   );
 
   const handleSelectFolderFiles = useCallback(
@@ -541,18 +622,35 @@ export default function App() {
   );
 
   const handleSavePaths = async (
-    nextPaths: PathMap,
+    nextPathsRaw: PathMap,
     nextCustomPathsArg?: CustomPathDefinition[],
     options?: { keepOpen?: boolean }
   ) => {
     setIsSavingPaths(true);
     setApiError(null);
-    const nextCustomPaths = nextCustomPathsArg ?? customPaths;
+
+    const nextPaths = { ...nextPathsRaw } as PathMap;
+    for (const k of Object.keys(nextPaths) as Array<keyof PathMap>) {
+      nextPaths[k] = stripWrappingQuotes(nextPaths[k] ?? '');
+    }
+
+    const nextCustomPaths = (nextCustomPathsArg ?? customPaths).map((cp) => ({
+      ...cp,
+      path: stripWrappingQuotes(cp.path),
+    }));
 
     // Clean any DND mappings referencing deleted custom paths
     const removedKeys = customPaths
       .filter((oldCp) => !nextCustomPaths.some((newCp) => newCp.key === oldCp.key))
       .map((oldCp) => oldCp.key);
+
+    if (removedKeys.length > 0) {
+      const cleanedManual = { ...manualMatchesRef.current };
+      for (const rk of removedKeys) {
+        delete cleanedManual[rk];
+      }
+      manualMatchesRef.current = cleanedManual;
+    }
 
     let nextDndMappings = dndMappings;
     if (removedKeys.length > 0) {
@@ -589,7 +687,19 @@ export default function App() {
       if (lastScannedFiles.length > 0) {
         applyFolderEntriesAgainstPaths(lastScannedFiles, nextPaths, nextCustomPaths);
       } else {
-        setQueueItems(buildQueueFromMatches(nextPaths, nextCustomPaths, stagedMatches));
+        const validKeys = new Set(getAllDefinitions(nextCustomPaths).map((d) => d.key));
+        const currentMatches: Partial<Record<string, StagedMatchInfo>> = {};
+        for (const [k, info] of Object.entries({
+          ...stagedMatchesRef.current,
+          ...manualMatchesRef.current,
+        })) {
+          if (info && validKeys.has(k)) {
+            currentMatches[k] = info;
+          }
+        }
+        stagedMatchesRef.current = currentMatches;
+        setStagedMatches(currentMatches);
+        setQueueItems(buildQueueFromMatches(nextPaths, nextCustomPaths, currentMatches));
         setIsCompletedForSelection(false);
         setIsCancelled(false);
         setElapsedMs(0);
@@ -613,7 +723,7 @@ export default function App() {
     if (lastScannedFiles.length > 0) {
       applyFolderEntriesAgainstPaths(lastScannedFiles, defaults, customPaths);
     } else {
-      setQueueItems(buildQueueFromMatches(defaults, customPaths, stagedMatches));
+      setQueueItems(buildQueueFromMatches(defaults, customPaths, stagedMatchesRef.current));
       setIsCompletedForSelection(false);
       setIsCancelled(false);
       setElapsedMs(0);
@@ -621,13 +731,39 @@ export default function App() {
     }
   };
 
+  const flushQueuePatches = useCallback(() => {
+    queueFlushRafRef.current = null;
+    const pending = pendingQueuePatchesRef.current;
+    if (pending.size === 0) return;
+    const snapshot = new Map(pending);
+    pending.clear();
+    setQueueItems((prev) =>
+      prev.map((item) => {
+        const patch = snapshot.get(item.key);
+        return patch ? { ...item, ...patch } : item;
+      })
+    );
+  }, []);
+
   const updateQueueItem = useCallback(
-    (key: string, patch: Partial<ProcessingQueueItem>) => {
-      setQueueItems((prev) =>
-        prev.map((item) => (item.key === key ? { ...item, ...patch } : item))
-      );
+    (key: string, patch: Partial<ProcessingQueueItem>, immediate = false) => {
+      const prevPatch = pendingQueuePatchesRef.current.get(key);
+      pendingQueuePatchesRef.current.set(key, prevPatch ? { ...prevPatch, ...patch } : patch);
+
+      if (immediate) {
+        if (queueFlushRafRef.current !== null) {
+          window.cancelAnimationFrame(queueFlushRafRef.current);
+          queueFlushRafRef.current = null;
+        }
+        flushQueuePatches();
+        return;
+      }
+
+      if (queueFlushRafRef.current === null) {
+        queueFlushRafRef.current = window.requestAnimationFrame(flushQueuePatches);
+      }
     },
-    []
+    [flushQueuePatches]
   );
 
   const handleCancelProcess = useCallback(() => {
@@ -637,10 +773,12 @@ export default function App() {
   const handleProcess = async () => {
     if (isProcessing) return;
 
+    const currentMatches = stagedMatchesRef.current;
     const allDefs = getAllDefinitions(customPaths);
-    const initialQueue = buildQueueFromMatches(paths, customPaths, stagedMatches);
+    const initialQueue = buildQueueFromMatches(paths, customPaths, currentMatches);
     const abortController = new AbortController();
     processAbortRef.current = abortController;
+    pendingQueuePatchesRef.current.clear();
 
     setIsCancelled(false);
     setQueueResetVersion((v) => v + 1);
@@ -670,14 +808,19 @@ export default function App() {
         if (!def) return;
 
         const targetPath = resolvePathForDefinition(def, paths);
-        const stagedFile = stagedMatches[item.key]?.file;
+        const stagedFile = currentMatches[item.key]?.file;
 
-        updateQueueItem(item.key, {
-          status: 'active',
-          progressPct: 1.0,
-          stageLabel: def.fileType === 'GOOGLE SHEET - AUTO' ? 'Fetching Google Sheet' : 'Reading file',
-          completedSteps: 0,
-        });
+        updateQueueItem(
+          item.key,
+          {
+            status: 'active',
+            progressPct: 1.0,
+            stageLabel:
+              def.fileType === 'GOOGLE SHEET - AUTO' ? 'Fetching Google Sheet' : 'Reading file',
+            completedSteps: 0,
+          },
+          true
+        );
 
         try {
           const result =
@@ -717,118 +860,195 @@ export default function App() {
                   rowCount: 0,
                   loadTimeMs: 0,
                   columns: [],
-                  error: 'Select the local folder containing this file first.',
+                  error: 'Select the local folder or browse this file first.',
                 };
 
           if (abortController.signal.aborted) {
-            updateQueueItem(item.key, {
-              status: 'cancelled',
-              stageLabel: 'Cancelled',
-            });
+            updateQueueItem(
+              item.key,
+              {
+                status: 'cancelled',
+                stageLabel: 'Cancelled',
+              },
+              true
+            );
             return;
           }
 
           if (result.status === 'success') {
-            updateQueueItem(item.key, {
-              status: 'done',
-              progressPct: 100,
-              stageLabel: undefined,
-              completedSteps: item.totalSteps,
-              rowCount: result.rowCount,
-            });
+            updateQueueItem(
+              item.key,
+              {
+                status: 'done',
+                progressPct: 100,
+                stageLabel: undefined,
+                completedSteps: item.totalSteps,
+                rowCount: result.rowCount,
+              },
+              true
+            );
           } else {
-            updateQueueItem(item.key, {
-              status: 'error',
-              progressPct: 100,
-              stageLabel: undefined,
-              completedSteps: item.totalSteps,
-              error: result.error || 'Failed to read source',
-            });
+            updateQueueItem(
+              item.key,
+              {
+                status: 'error',
+                progressPct: 100,
+                stageLabel: undefined,
+                completedSteps: item.totalSteps,
+                error: result.error || 'Failed to read source',
+              },
+              true
+            );
           }
         } catch (fileErr) {
           if (isAbortError(fileErr) || abortController.signal.aborted) {
-            updateQueueItem(item.key, {
-              status: 'cancelled',
-              stageLabel: 'Cancelled',
-            });
+            updateQueueItem(
+              item.key,
+              {
+                status: 'cancelled',
+                stageLabel: 'Cancelled',
+              },
+              true
+            );
             return;
           }
           const msg =
             fileErr instanceof Error ? fileErr.message : `Failed to process ${item.fileName}`;
-          updateQueueItem(item.key, {
-            status: 'error',
-            progressPct: 100,
-            stageLabel: undefined,
-            completedSteps: item.totalSteps,
-            error: msg,
-          });
+          updateQueueItem(
+            item.key,
+            {
+              status: 'error',
+              progressPct: 100,
+              stageLabel: undefined,
+              completedSteps: item.totalSteps,
+              error: msg,
+            },
+            true
+          );
         }
       };
 
-      // Schedule heaviest/slowest tasks first across all CPU cores + concurrent Google Sheet fetch
+      // Schedule all selected local files and Google Sheets concurrently,
+      // while capping concurrent >10MB XLSX workbook decoders at 2 so peak RAM never overflows.
       const executionOrder = [...initialQueue].sort((a, b) => {
         const defA = allDefs.find((d) => d.key === a.key);
         const defB = allDefs.find((d) => d.key === b.key);
         const isSheetA = defA?.fileType === 'GOOGLE SHEET - AUTO' ? 1 : 0;
         const isSheetB = defB?.fileType === 'GOOGLE SHEET - AUTO' ? 1 : 0;
         if (isSheetA !== isSheetB) return isSheetB - isSheetA;
-        const sizeA = stagedMatches[a.key]?.file?.size ?? 0;
-        const sizeB = stagedMatches[b.key]?.file?.size ?? 0;
+        const sizeA = currentMatches[a.key]?.file?.size ?? 0;
+        const sizeB = currentMatches[b.key]?.file?.size ?? 0;
         return sizeB - sizeA;
       });
 
-      const concurrency = Math.min(executionOrder.length, getWorkerConcurrency());
-      let cursor = 0;
+      const HEAVY_XLSX_THRESHOLD_BYTES = 10 * 1024 * 1024;
+      const MAX_CONCURRENT_HEAVY_XLSX = 2;
+      const isHeavyXlsxItem = (item: ProcessingQueueItem): boolean => {
+        const f = currentMatches[item.key]?.file;
+        if (!f || f.size <= HEAVY_XLSX_THRESHOLD_BYTES) return false;
+        const lower = f.name.toLowerCase();
+        return !lower.endsWith('.csv') && !lower.endsWith('.txt');
+      };
 
+      const remainingItems = [...executionOrder];
+      let activeHeavyXlsx = 0;
+      const heavyWaiters: Array<() => void> = [];
+
+      const notifyHeavyWaiters = () => {
+        while (heavyWaiters.length > 0 && activeHeavyXlsx < MAX_CONCURRENT_HEAVY_XLSX) {
+          const wake = heavyWaiters.shift();
+          wake?.();
+        }
+      };
+
+      const onAbortWake = () => {
+        while (heavyWaiters.length > 0) {
+          const wake = heavyWaiters.shift();
+          wake?.();
+        }
+      };
+      abortController.signal.addEventListener('abort', onAbortWake, { once: true });
+
+      const pickNextItem = async (): Promise<{
+        item: ProcessingQueueItem;
+        heavy: boolean;
+      } | null> => {
+        while (remainingItems.length > 0) {
+          if (abortController.signal.aborted) return null;
+
+          let idx = -1;
+          if (activeHeavyXlsx < MAX_CONCURRENT_HEAVY_XLSX) {
+            idx = 0;
+          } else {
+            idx = remainingItems.findIndex((it) => !isHeavyXlsxItem(it));
+          }
+
+          if (idx >= 0) {
+            const [item] = remainingItems.splice(idx, 1);
+            const heavy = isHeavyXlsxItem(item);
+            if (heavy) activeHeavyXlsx++;
+            return { item, heavy };
+          }
+
+          await new Promise<void>((resolve) => {
+            heavyWaiters.push(resolve);
+          });
+        }
+        return null;
+      };
+
+      const concurrency = Math.min(executionOrder.length, getWorkerConcurrency());
       const runners = Array.from({ length: Math.max(1, concurrency) }, async () => {
-        while (cursor < executionOrder.length) {
+        while (true) {
           if (abortController.signal.aborted) return;
-          const nextItem = executionOrder[cursor++];
-          if (!nextItem) return;
-          await processSingleItem(nextItem);
+          const next = await pickNextItem();
+          if (!next) return;
+          try {
+            await processSingleItem(next.item);
+          } finally {
+            if (next.heavy) {
+              activeHeavyXlsx = Math.max(0, activeHeavyXlsx - 1);
+              notifyHeavyWaiters();
+            }
+          }
         }
       });
 
-      await Promise.all(runners);
+      const customDndTask =
+        customDndSources.length > 0
+          ? Promise.all(
+              customDndSources.map(async (customSrc) => {
+                if (abortController.signal.aborted) return;
+                const expectedName = getBaseFilename(customSrc.path);
+                const expectedTail = getTailPath(customSrc.path);
+                const matchedFile =
+                  lastScannedFiles.find(
+                    (e) =>
+                      e.relPath &&
+                      expectedTail &&
+                      (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
+                  )?.file ||
+                  lastScannedFiles.find((e) => e.file.name.trim().toLowerCase() === expectedName)
+                    ?.file;
 
-      if (abortController.signal.aborted) {
-        setIsCancelled(true);
-        computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
-        setDataVersion((v) => v + 1);
-        return;
-      }
+                if (
+                  customSrc.fileType === 'URL' ||
+                  /^https?:\/\//i.test(customSrc.path) ||
+                  matchedFile
+                ) {
+                  await processCustomDndSourceClient(
+                    customSrc,
+                    matchedFile,
+                    undefined,
+                    abortController.signal
+                  );
+                }
+              })
+            )
+          : Promise.resolve();
 
-      if (customDndSources.length > 0) {
-        await Promise.all(
-          customDndSources.map(async (customSrc) => {
-            if (abortController.signal.aborted) return;
-            const expectedName = getBaseFilename(customSrc.path);
-            const expectedTail = getTailPath(customSrc.path);
-            const matchedFile =
-              lastScannedFiles.find(
-                (e) =>
-                  e.relPath &&
-                  expectedTail &&
-                  (e.relPath === expectedTail || e.relPath.endsWith(`/${expectedTail}`))
-              )?.file ||
-              lastScannedFiles.find((e) => e.file.name.trim().toLowerCase() === expectedName)
-                ?.file;
-
-            if (
-              customSrc.fileType === 'URL' ||
-              /^https?:\/\//i.test(customSrc.path) ||
-              matchedFile
-            ) {
-              await processCustomDndSourceClient(
-                customSrc,
-                matchedFile,
-                undefined,
-                abortController.signal
-              );
-            }
-          })
-        );
-      }
+      await Promise.all([...runners, customDndTask]);
+      flushQueuePatches();
 
       if (abortController.signal.aborted) {
         setIsCancelled(true);
@@ -840,17 +1060,26 @@ export default function App() {
       computeClientMsisdnLists(callDetailsFilters, customDndSources, customPaths);
       setIsCompletedForSelection(true);
       setDataVersion((v) => v + 1);
+
+      window.setTimeout(() => {
+        getReadyLeadSummaries(dndMappings, callDetailsFilters, customDndSources, customPaths);
+      }, 0);
     } catch (err) {
       if (isAbortError(err) || abortController.signal.aborted) {
         setIsCancelled(true);
       } else {
-        setApiError(err instanceof Error ? err.message : 'Sequential processing failed');
+        setApiError(err instanceof Error ? err.message : 'Processing failed');
       }
     } finally {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
         timerRef.current = null;
       }
+      if (queueFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(queueFlushRafRef.current);
+        queueFlushRafRef.current = null;
+      }
+      flushQueuePatches();
       processAbortRef.current = null;
       setElapsedMs(Math.round(performance.now() - startWall));
       setIsProcessing(false);
@@ -901,7 +1130,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <TopControlBar
         activePage={activePage}
-        onChangePage={setActivePage}
+        onChangePage={handleChangePage}
         onOpenSettings={() => {
           setDrawerSection('paths');
           setIsDrawerOpen(true);
@@ -918,123 +1147,139 @@ export default function App() {
           </div>
         )}
 
-        {activePage === 'loader' ? (
-          <>
-            <ImportDataToolbar
-              selectedFolderName={selectedFolderName}
-              matchedLocalCount={matchedLocalCount}
-              totalLocalCount={totalLocalCount}
-              autoCount={autoPathDefinitions.length}
-              isProcessing={isProcessing}
-              isCompletedForSelection={isCompletedForSelection}
-              scanSummary={scanSummary}
-              onSelectFolderFiles={handleSelectFolderFiles}
-              onProcess={handleProcess}
-              onCancel={handleCancelProcess}
-            />
+        <div className={activePage === 'loader' ? 'space-y-5' : 'hidden'}>
+          <ImportDataToolbar
+            selectedFolderName={selectedFolderName}
+            matchedLocalCount={matchedLocalCount}
+            totalLocalCount={totalLocalCount}
+            autoCount={autoPathDefinitions.length}
+            isProcessing={isProcessing}
+            isCompletedForSelection={isCompletedForSelection}
+            scanSummary={scanSummary}
+            onSelectFolderFiles={handleSelectFolderFiles}
+            onProcess={handleProcess}
+            onCancel={handleCancelProcess}
+          />
 
-            {/* Top Segment Count Strip + Active DND Mapping Summary Badge */}
-            <section
-              aria-label="Segment Path Counts"
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                {SEGMENTS.map((seg) => {
-                  const segDefs = allPathDefinitions.filter((d) => d.segment === seg.id);
-                  const segMatched = segDefs.filter(
-                    (d) => d.fileType === 'GOOGLE SHEET - AUTO' || Boolean(stagedMatches[d.key])
-                  ).length;
-                  return (
-                    <button
-                      key={seg.id}
-                      type="button"
-                      onClick={() => setActiveSegmentModal(seg.id)}
-                      className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50/40 whitespace-nowrap"
-                    >
-                      <span>{seg.shortLabel}</span>
-                      <span className="text-slate-300">·</span>
-                      <span className="font-mono font-bold text-slate-900 tabular-nums">
-                        {segDefs.length}
+          {/* Top Segment Count Strip + Active DND Mapping Summary Badge */}
+          <section
+            aria-label="Segment Path Counts"
+            className="flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {SEGMENTS.map((seg) => {
+                const segDefs = allPathDefinitions.filter((d) => d.segment === seg.id);
+                const segMatched = segDefs.filter(
+                  (d) => d.fileType === 'GOOGLE SHEET - AUTO' || Boolean(stagedMatches[d.key])
+                ).length;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    onClick={() => setActiveSegmentModal(seg.id)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-300 hover:bg-blue-50/40 whitespace-nowrap"
+                  >
+                    <span>{seg.shortLabel}</span>
+                    <span className="text-slate-300">·</span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {segDefs.length}
+                    </span>
+                    {segMatched > 0 && (
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
+                        {segMatched} ready
                       </span>
-                      {segMatched > 0 && (
-                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 tabular-nums">
-                          {segMatched} ready
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerSection('dnd');
-                  setIsDrawerOpen(true);
-                }}
-                title={`Active retention_lead DND: ${retentionDndPreviewText}`}
-                className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-400 hover:bg-blue-50/40 whitespace-nowrap"
-              >
-                <span className="font-mono font-semibold text-slate-900">retention_lead DND</span>
-                <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-700 tabular-nums">
-                  {retentionMappedIds.length} active
-                </span>
-                <span className="text-slate-300">·</span>
-                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                  {totalDndRulesCount} rules
-                </span>
-              </button>
-            </section>
-
-            {/* Unified Fast Sequential Processing Table */}
-            <SequentialProcessTable
-              items={queueItems}
-              isProcessing={isProcessing}
-              isCompletedForSelection={isCompletedForSelection}
-              isCancelled={isCancelled}
-              elapsedMs={elapsedMs}
-              queueResetVersion={queueResetVersion}
-              onCancel={handleCancelProcess}
-              onPreviewFile={(item) => {
-                const matchedDef = allPathDefinitions.find((d) => d.key === item.key);
-                if (!matchedDef) return;
-                setFilePreviewTarget({
-                  kind: 'source',
-                  key: matchedDef.key,
-                  title: item.fileName,
-                  subtitle: item.ruleBadge ? `${item.sizeLabel} · ${item.ruleBadge}` : item.sizeLabel,
-                });
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerSection('dnd');
+                setIsDrawerOpen(true);
               }}
+              title={`Active retention_lead DND: ${retentionDndPreviewText}`}
+              className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-400 hover:bg-blue-50/40 whitespace-nowrap"
+            >
+              <span className="font-mono font-semibold text-slate-900">retention_lead DND</span>
+              <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-700 tabular-nums">
+                {retentionMappedIds.length} active
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                {totalDndRulesCount} rules
+              </span>
+            </button>
+          </section>
+
+          {/* Unified Concurrent Processing Table */}
+          <SequentialProcessTable
+            items={queueItems}
+            isProcessing={isProcessing}
+            isCompletedForSelection={isCompletedForSelection}
+            isCancelled={isCancelled}
+            elapsedMs={elapsedMs}
+            queueResetVersion={queueResetVersion}
+            onCancel={handleCancelProcess}
+            onPreviewFile={(item) => {
+              const matchedDef = allPathDefinitions.find((d) => d.key === item.key);
+              if (!matchedDef) return;
+              setFilePreviewTarget({
+                kind: 'source',
+                key: matchedDef.key,
+                title: item.fileName,
+                subtitle: item.ruleBadge ? `${item.sizeLabel} · ${item.ruleBadge}` : item.sizeLabel,
+              });
+            }}
+          />
+        </div>
+
+        {visitedPages.has('dnd_lists') && (
+          <div className={activePage === 'dnd_lists' ? '' : 'hidden'}>
+            <Page2DndLists
+              filters={callDetailsFilters}
+              onChangeFilters={(nextFilters) => {
+                setCallDetailsFilters(nextFilters);
+                window.setTimeout(() => {
+                  getReadyLeadSummaries(dndMappings, nextFilters, customDndSources, customPaths);
+                }, 0);
+              }}
+              dataVersion={dataVersion}
+              isProcessing={isProcessing}
+              customDndSources={customDndSources}
+              customPaths={customPaths}
             />
-          </>
-        ) : activePage === 'dnd_lists' ? (
-          <Page2DndLists
-            filters={callDetailsFilters}
-            onChangeFilters={setCallDetailsFilters}
-            dataVersion={dataVersion}
-            isProcessing={isProcessing}
-            customDndSources={customDndSources}
-            customPaths={customPaths}
-          />
-        ) : activePage === 'ready_leads' ? (
-          <Page3ReadyLeads
-            dataVersion={dataVersion}
-            isProcessing={isProcessing}
-            filters={callDetailsFilters}
-            dndMappings={dndMappings}
-            customDndSources={customDndSources}
-            customPaths={customPaths}
-            onChangeDndMapping={handleChangeLeadDnd}
-          />
-        ) : (
-          <Page4FinalLead
-            dataVersion={dataVersion}
-            isProcessing={isProcessing}
-            filters={callDetailsFilters}
-            dndMappings={dndMappings}
-            customDndSources={customDndSources}
-            customPaths={customPaths}
-          />
+          </div>
+        )}
+
+        {visitedPages.has('ready_leads') && (
+          <div className={activePage === 'ready_leads' ? '' : 'hidden'}>
+            <Page3ReadyLeads
+              dataVersion={dataVersion}
+              isProcessing={isProcessing}
+              isActivePage={activePage === 'ready_leads'}
+              filters={callDetailsFilters}
+              dndMappings={dndMappings}
+              customDndSources={customDndSources}
+              customPaths={customPaths}
+              onChangeDndMapping={handleChangeLeadDnd}
+            />
+          </div>
+        )}
+
+        {visitedPages.has('final_lead') && (
+          <div className={activePage === 'final_lead' ? '' : 'hidden'}>
+            <Page4FinalLead
+              dataVersion={dataVersion}
+              isProcessing={isProcessing}
+              filters={callDetailsFilters}
+              dndMappings={dndMappings}
+              customDndSources={customDndSources}
+              customPaths={customPaths}
+            />
+          </div>
         )}
       </main>
 
@@ -1049,9 +1294,11 @@ export default function App() {
         segmentId={activeSegmentModal}
         paths={paths}
         customPaths={customPaths}
+        stagedMatches={stagedMatches}
         isSaving={isSavingPaths}
         onClose={() => setActiveSegmentModal(null)}
         onSavePaths={handleSavePaths}
+        onStageManualFile={handleStageManualFile}
       />
 
       {/* Full Path Settings Drawer (with DND Mapping Section) */}
@@ -1062,9 +1309,11 @@ export default function App() {
         customPaths={customPaths}
         dndMappings={dndMappings}
         customDndSources={customDndSources}
+        stagedMatches={stagedMatches}
         isSaving={isSavingPaths}
         onClose={() => setIsDrawerOpen(false)}
         onSavePaths={handleSavePaths}
+        onStageManualFile={handleStageManualFile}
         onResetDefaults={handleResetDefaults}
         onChangeDndMapping={handleChangeLeadDnd}
         onResetAllDndMappings={handleResetAllDndMappings}

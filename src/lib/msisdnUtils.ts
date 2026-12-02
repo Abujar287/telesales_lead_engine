@@ -186,7 +186,7 @@ export function detectPhoneColumnFromRows(
 
   if (!targetCol) {
     let bestScore = -1;
-    const sampleLen = Math.min(rows.length, 30);
+    const sampleLen = Math.min(rows.length, 500);
     for (const col of columns) {
       let hits = 0;
       for (let i = 0; i < sampleLen; i++) {
@@ -220,7 +220,7 @@ export function detectDateColumnFromRows(
   const fuzzy = columns.find((c) => DATE_COL_FUZZY.test(c.trim()));
   if (fuzzy) return fuzzy;
 
-  const sampleLen = Math.min(rows.length, 30);
+  const sampleLen = Math.min(rows.length, 500);
   let bestCol: string | null = null;
   let bestHits = 0;
   for (const col of columns) {
@@ -235,4 +235,67 @@ export function detectDateColumnFromRows(
     }
   }
   return bestHits > 0 ? bestCol : null;
+}
+
+export function detectPhoneColumnFromTuples(
+  columns: string[],
+  rowTuples: string[][]
+): number {
+  if (columns.length === 0) return -1;
+  let idx = columns.findIndex((c) => PHONE_COLUMN_PATTERN.test(c.trim()));
+  if (idx >= 0) return idx;
+
+  idx = columns.findIndex((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
+  if (idx >= 0) return idx;
+
+  let bestIdx = 0;
+  let bestScore = -1;
+  const sampleLen = Math.min(rowTuples.length, 500);
+  for (let c = 0; c < columns.length; c++) {
+    let hits = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      const val = rowTuples[i]?.[c] || '';
+      if (!val) continue;
+      let digitCount = 0;
+      for (let k = 0; k < val.length; k++) {
+        const ch = val.charCodeAt(k);
+        if (ch >= 48 && ch <= 57) digitCount++;
+      }
+      if (digitCount >= 10 && digitCount <= 15) hits++;
+    }
+    if (hits > bestScore) {
+      bestScore = hits;
+      bestIdx = c;
+    }
+  }
+  return bestScore > 0 ? bestIdx : 0;
+}
+
+export function detectDateColumnFromTuples(
+  columns: string[],
+  rowTuples: string[][]
+): number {
+  if (columns.length === 0) return -1;
+  const exactIdx = columns.findIndex((c) => DATE_COL_EXACT.test(c.trim()));
+  if (exactIdx >= 0) return exactIdx;
+
+  const fuzzyIdx = columns.findIndex((c) => DATE_COL_FUZZY.test(c.trim()));
+  if (fuzzyIdx >= 0) return fuzzyIdx;
+
+  const sampleLen = Math.min(rowTuples.length, 500);
+  let bestIdx = -1;
+  let bestHits = 0;
+  for (let c = 0; c < columns.length; c++) {
+    if (PHONE_COLUMN_PATTERN.test(columns[c].trim())) continue;
+    let hits = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      const val = rowTuples[i]?.[c] || '';
+      if (val && parseCellDateToIso(val)) hits++;
+    }
+    if (hits > bestHits) {
+      bestHits = hits;
+      bestIdx = c;
+    }
+  }
+  return bestHits > 0 ? bestIdx : -1;
 }

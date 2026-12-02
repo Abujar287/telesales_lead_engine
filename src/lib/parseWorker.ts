@@ -2,8 +2,8 @@ import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import {
   createDateParserWithCache,
-  detectDateColumnFromRows,
-  detectPhoneColumnFromRows,
+  detectDateColumnFromTuples,
+  detectPhoneColumnFromTuples,
   normalizeMsisdn11,
 } from './msisdnUtils';
 
@@ -31,6 +31,7 @@ export interface WorkerRequest {
   computeUniqueMsisdns?: boolean;
   computeCallRecords?: boolean;
   computeMainCohortSplit?: boolean;
+  computeNeverAnsMsisdns?: boolean;
 }
 
 export type WorkerOutboundMessage =
@@ -45,7 +46,7 @@ export type WorkerOutboundMessage =
       type: 'done';
       jobId: number;
       columns: string[];
-      rows: Array<Record<string, string>>;
+      rowTuples: string[][];
       detectedSeparator?: string;
       dialedCount?: number;
       answeredCount?: number;
@@ -54,6 +55,7 @@ export type WorkerOutboundMessage =
       callRecords?: WorkerPrecomputedCallRecord[];
       callHasDateCol?: boolean;
       zeroServedMask?: Uint8Array;
+      neverAnsMsisdns?: string[];
     }
   | {
       type: 'error';
@@ -84,26 +86,12 @@ function postProgress(
   });
 }
 
-function detectDelimiter(sampleText: string): string {
-  const nlIdx = sampleText.indexOf('\n');
-  const firstLine = nlIdx >= 0 ? sampleText.slice(0, nlIdx) : sampleText;
-  const candidates = [',', ';', '\t', '|'];
-  let bestDelim = ',';
-  let bestCount = -1;
-  for (let i = 0; i < candidates.length; i++) {
-    const delim = candidates[i];
-    let count = 0;
-    let pos = firstLine.indexOf(delim);
-    while (pos !== -1) {
-      count++;
-      pos = firstLine.indexOf(delim, pos + 1);
-    }
-    if (count > bestCount) {
-      bestCount = count;
-      bestDelim = delim;
-    }
-  }
-  return bestCount > 0 ? bestDelim : ',';
+function formatLocalDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = d.getMonth() + 1;
+  const day = d.getDate();
+  if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(day)) return '';
+  return `${y}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`;
 }
 
 function normalizeCellValue(val: unknown): string {
@@ -114,92 +102,49 @@ function normalizeCellValue(val: unknown): string {
     return String(val);
   }
   if (typeof val === 'boolean') return val ? 'true' : 'false';
-  if (val instanceof Date) return val.toISOString();
+  if (val instanceof Date) return formatLocalDate(val);
   return String(val).trim();
 }
 
-function parseCsvMatrixWithPapa(
-  rawText: string,
-  options: { autoSep: boolean }
-): { matrix: string[][]; detectedSeparator: string } {
-  const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-  if (!text.trim()) {
-    return { matrix: [], detectedSeparator: ',' };
+function extractSheetCellString(cell: XLSX.CellObject | undefined): string {
+  if (!cell) return '';
+  const t = cell.t;
+  if (t === 'z' || t === 'e') return '';
+  if (t === 's') {
+    const v = cell.v;
+    return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
   }
-
-  const detected = options.autoSep ? detectDelimiter(text) : ',';
-  let parsed = Papa.parse<string[]>(text, {
-    header: false,
-    skipEmptyLines: 'greedy',
-    delimiter: detected,
-  });
-
-  if (
-    (!parsed.data ||
-      parsed.data.length === 0 ||
-      (parsed.data[0]?.length ?? 0) <= 1) &&
-    detected !== ','
-  ) {
-    const retry = Papa.parse<string[]>(text, {
-      header: false,
-      skipEmptyLines: 'greedy',
-      delimitersToGuess: [',', ';', '\t', '|'],
-    });
-    if ((retry.data?.[0]?.length ?? 0) >= (parsed.data?.[0]?.length ?? 0)) {
-      parsed = retry;
+  if (t === 'd') {
+    const v = cell.v;
+    if (v instanceof Date) return formatLocalDate(v);
+    return typeof v === 'string' ? v.trim() : cell.w ? cell.w.trim() : '';
+  }
+  if (t === 'b') {
+    return cell.v ? 'true' : 'false';
+  }
+  if (t === 'n') {
+    const v = cell.v;
+    if (typeof v === 'number') {
+      return Number.isNaN(v) ? '' : String(v);
     }
+    return v == null ? '' : String(v).trim();
   }
-
-  return {
-    matrix: Array.isArray(parsed.data) ? parsed.data : [],
-    detectedSeparator: parsed.meta?.delimiter || detected,
-  };
+  if (cell.w) return cell.w.trim();
+  return normalizeCellValue(cell.v);
 }
 
-function matrixToDatasetWithProgress(
-  jobId: number,
-  matrix: unknown[][],
-  startPct: number,
-  endPct: number,
-  stageLabel: string,
-  completedSteps?: number,
-  options: { forcePlus45?: boolean; fixedColumns?: Array<{ name: string; value: string }> } = {}
-): { columns: string[]; rows: Array<Record<string, string>> } {
-  if (!matrix || matrix.length === 0) {
-    const extraCols = [
-      ...(options.forcePlus45 ? ['CLM_Mapping'] : []),
-      ...(options.fixedColumns?.map((f) => f.name) ?? []),
-    ];
-    postProgress(jobId, endPct, stageLabel, completedSteps);
-    return { columns: extraCols, rows: [] };
-  }
+interface HeaderMapping {
+  columns: string[];
+  keptIndices: number[];
+  totalCols: number;
+  forcePlus45Idx: number;
+  fixedColPairs: Array<{ idx: number; value: string }>;
+}
 
-  let headerIdx = 0;
-  while (headerIdx < matrix.length) {
-    const row = matrix[headerIdx];
-    let hasValue = false;
-    if (row) {
-      for (let c = 0; c < row.length; c++) {
-        if (normalizeCellValue(row[c]) !== '') {
-          hasValue = true;
-          break;
-        }
-      }
-    }
-    if (hasValue) break;
-    headerIdx++;
-  }
-
-  if (headerIdx >= matrix.length) {
-    const extraCols = [
-      ...(options.forcePlus45 ? ['CLM_Mapping'] : []),
-      ...(options.fixedColumns?.map((f) => f.name) ?? []),
-    ];
-    postProgress(jobId, endPct, stageLabel, completedSteps);
-    return { columns: extraCols, rows: [] };
-  }
-
-  const rawHeader = matrix[headerIdx];
+function buildHeaderMapping(
+  rawHeader: unknown[],
+  options: { forcePlus45?: boolean; fixedColumns?: Array<{ name: string; value: string }> }
+): HeaderMapping {
   const keptIndices: number[] = [];
   const columns: string[] = [];
   const seenCounts = new Map<string, number>();
@@ -220,25 +165,86 @@ function matrixToDatasetWithProgress(
     columns.push(uniqueName);
   }
 
+  let forcePlus45Idx = -1;
   if (options.forcePlus45) {
+    forcePlus45Idx = columns.length;
     columns.push('CLM_Mapping');
   }
+
+  const fixedColPairs: Array<{ idx: number; value: string }> = [];
   if (options.fixedColumns) {
     for (const fc of options.fixedColumns) {
+      fixedColPairs.push({ idx: columns.length, value: fc.value });
       columns.push(fc.name);
     }
   }
 
+  return {
+    columns,
+    keptIndices,
+    totalCols: columns.length,
+    forcePlus45Idx,
+    fixedColPairs,
+  };
+}
+
+function getExtraOnlyColumns(options: {
+  forcePlus45?: boolean;
+  fixedColumns?: Array<{ name: string; value: string }>;
+}): string[] {
+  return [
+    ...(options.forcePlus45 ? ['CLM_Mapping'] : []),
+    ...(options.fixedColumns?.map((f) => f.name) ?? []),
+  ];
+}
+
+function matrixToTuplesWithProgress(
+  jobId: number,
+  matrix: unknown[][],
+  startPct: number,
+  endPct: number,
+  stageLabel: string,
+  completedSteps?: number,
+  options: { forcePlus45?: boolean; fixedColumns?: Array<{ name: string; value: string }> } = {}
+): { columns: string[]; rowTuples: string[][] } {
+  if (!matrix || matrix.length === 0) {
+    postProgress(jobId, endPct, stageLabel, completedSteps);
+    return { columns: getExtraOnlyColumns(options), rowTuples: [] };
+  }
+
+  let headerIdx = 0;
+  while (headerIdx < matrix.length) {
+    const row = matrix[headerIdx];
+    let hasValue = false;
+    if (row) {
+      for (let c = 0; c < row.length; c++) {
+        if (normalizeCellValue(row[c]) !== '') {
+          hasValue = true;
+          break;
+        }
+      }
+    }
+    if (hasValue) break;
+    headerIdx++;
+  }
+
+  if (headerIdx >= matrix.length) {
+    postProgress(jobId, endPct, stageLabel, completedSteps);
+    return { columns: getExtraOnlyColumns(options), rowTuples: [] };
+  }
+
+  const mapping = buildHeaderMapping(matrix[headerIdx], options);
+  const { columns, keptIndices, totalCols, forcePlus45Idx, fixedColPairs } = mapping;
   const dataStart = headerIdx + 1;
   const totalData = Math.max(0, matrix.length - dataStart);
   if (totalData === 0) {
     postProgress(jobId, endPct, stageLabel, completedSteps);
-    return { columns, rows: [] };
+    return { columns, rowTuples: [] };
   }
 
-  const rows: Array<Record<string, string>> = [];
+  const rowTuples: string[][] = [];
   const keptLen = keptIndices.length;
-  const tickCount = Math.min(10, Math.max(1, Math.ceil(totalData / 5000)));
+  const tickCount = Math.min(12, Math.max(1, Math.ceil(totalData / 5000)));
   const batchSize = Math.max(1, Math.ceil(totalData / tickCount));
 
   for (let offset = 0; offset < totalData; offset += batchSize) {
@@ -247,24 +253,23 @@ function matrixToDatasetWithProgress(
       const rawRow = matrix[dataStart + idx];
       if (!rawRow) continue;
 
-      const obj: Record<string, string> = {};
+      const tuple = new Array<string>(totalCols);
       let nonEmpty = false;
       for (let k = 0; k < keptLen; k++) {
         const val = normalizeCellValue(rawRow[keptIndices[k]]);
         if (val !== '') nonEmpty = true;
-        obj[columns[k]] = val;
+        tuple[k] = val;
       }
       if (!nonEmpty) continue;
 
-      if (options.forcePlus45) {
-        obj.CLM_Mapping = 'plus_80_sec_lead';
+      if (forcePlus45Idx >= 0) {
+        tuple[forcePlus45Idx] = 'plus_80_sec_lead';
       }
-      if (options.fixedColumns) {
-        for (const fc of options.fixedColumns) {
-          obj[fc.name] = fc.value;
-        }
+      for (let f = 0; f < fixedColPairs.length; f++) {
+        tuple[fixedColPairs[f].idx] = fixedColPairs[f].value;
       }
-      rows.push(obj);
+      rowTuples.push(tuple);
+      matrix[dataStart + idx] = undefined as unknown as unknown[];
     }
 
     const ratio = endOffset / totalData;
@@ -276,19 +281,341 @@ function matrixToDatasetWithProgress(
     );
   }
 
-  return { columns, rows };
+  return { columns, rowTuples };
 }
 
-function buildPrecomputedOutputs(
+function denseSheetToTuplesWithProgress(
+  jobId: number,
+  sheet: XLSX.WorkSheet | undefined,
+  startPct: number,
+  endPct: number,
+  stageLabel: string,
+  completedSteps?: number,
+  options: { forcePlus45?: boolean; fixedColumns?: Array<{ name: string; value: string }> } = {}
+): { columns: string[]; rowTuples: string[][] } {
+  if (!sheet) {
+    postProgress(jobId, endPct, stageLabel, completedSteps);
+    return { columns: getExtraOnlyColumns(options), rowTuples: [] };
+  }
+
+  const denseData = sheet['!data'] as
+    | Array<Array<XLSX.CellObject | undefined> | undefined>
+    | undefined;
+
+  if (!denseData) {
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      raw: false,
+      blankrows: false,
+    });
+    return matrixToTuplesWithProgress(
+      jobId,
+      matrix,
+      startPct,
+      endPct,
+      stageLabel,
+      completedSteps,
+      options
+    );
+  }
+
+  const totalRows = denseData.length;
+  let headerIdx = 0;
+  let headerStrings: string[] = [];
+
+  while (headerIdx < totalRows) {
+    const rawRow = denseData[headerIdx];
+    if (rawRow && rawRow.length > 0) {
+      let hasValue = false;
+      const rowStrs = new Array<string>(rawRow.length);
+      for (let c = 0; c < rawRow.length; c++) {
+        const s = extractSheetCellString(rawRow[c]);
+        rowStrs[c] = s;
+        if (s !== '') hasValue = true;
+      }
+      if (hasValue) {
+        headerStrings = rowStrs;
+        denseData[headerIdx] = undefined;
+        break;
+      }
+    }
+    denseData[headerIdx] = undefined;
+    headerIdx++;
+  }
+
+  if (headerIdx >= totalRows) {
+    postProgress(jobId, endPct, stageLabel, completedSteps);
+    return { columns: getExtraOnlyColumns(options), rowTuples: [] };
+  }
+
+  const mapping = buildHeaderMapping(headerStrings, options);
+  const { columns, keptIndices, totalCols, forcePlus45Idx, fixedColPairs } = mapping;
+  const dataStart = headerIdx + 1;
+  const totalData = Math.max(0, totalRows - dataStart);
+
+  if (totalData === 0) {
+    postProgress(jobId, endPct, stageLabel, completedSteps);
+    return { columns, rowTuples: [] };
+  }
+
+  const rowTuples: string[][] = [];
+  const keptLen = keptIndices.length;
+  const tickCount = Math.min(14, Math.max(1, Math.ceil(totalData / 5000)));
+  const batchSize = Math.max(1, Math.ceil(totalData / tickCount));
+
+  for (let offset = 0; offset < totalData; offset += batchSize) {
+    const endOffset = Math.min(totalData, offset + batchSize);
+    for (let idx = offset; idx < endOffset; idx++) {
+      const r = dataStart + idx;
+      const rawRow = denseData[r];
+      denseData[r] = undefined;
+      if (!rawRow || rawRow.length === 0) continue;
+
+      const tuple = new Array<string>(totalCols);
+      let nonEmpty = false;
+      for (let k = 0; k < keptLen; k++) {
+        const val = extractSheetCellString(rawRow[keptIndices[k]]);
+        if (val !== '') nonEmpty = true;
+        tuple[k] = val;
+      }
+      if (!nonEmpty) continue;
+
+      if (forcePlus45Idx >= 0) {
+        tuple[forcePlus45Idx] = 'plus_80_sec_lead';
+      }
+      for (let f = 0; f < fixedColPairs.length; f++) {
+        tuple[fixedColPairs[f].idx] = fixedColPairs[f].value;
+      }
+      rowTuples.push(tuple);
+    }
+
+    const ratio = endOffset / totalData;
+    postProgress(
+      jobId,
+      startPct + ratio * (endPct - startPct),
+      stageLabel,
+      completedSteps
+    );
+  }
+
+  return { columns, rowTuples };
+}
+
+function detectDelimiterFromSample(sampleText: string): string {
+  const clean = sampleText.charCodeAt(0) === 0xfeff ? sampleText.slice(1) : sampleText;
+  const nlIdx = clean.indexOf('\n');
+  const firstLine = nlIdx >= 0 ? clean.slice(0, nlIdx) : clean;
+  const candidates = [',', ';', '\t', '|'];
+  let bestDelim = ',';
+  let bestCount = -1;
+  for (let i = 0; i < candidates.length; i++) {
+    const delim = candidates[i];
+    let count = 0;
+    let pos = firstLine.indexOf(delim);
+    while (pos !== -1) {
+      count++;
+      pos = firstLine.indexOf(delim, pos + 1);
+    }
+    if (count > bestCount) {
+      bestCount = count;
+      bestDelim = delim;
+    }
+  }
+  if (bestCount > 0) return bestDelim;
+
+  const sampleParsed = Papa.parse<string[]>(clean, {
+    header: false,
+    skipEmptyLines: 'greedy',
+    delimitersToGuess: [',', ';', '\t', '|'],
+  });
+  return sampleParsed.meta?.delimiter || ',';
+}
+
+async function streamParseCsv(
+  jobId: number,
+  source: { file?: File; text?: string },
+  options: {
+    autoSep: boolean;
+    encoding: 'UTF-8' | 'ISO-8859-1';
+    startPct: number;
+    endPct: number;
+    stageLabel: string;
+    completedSteps?: number;
+    forcePlus45?: boolean;
+  }
+): Promise<{ columns: string[]; rowTuples: string[][]; detectedSeparator: string }> {
+  let detectedSeparator = ',';
+  let totalBytes = 0;
+
+  if (source.file) {
+    totalBytes = source.file.size;
+    if (totalBytes === 0) {
+      postProgress(jobId, options.endPct, options.stageLabel, options.completedSteps);
+      return {
+        columns: getExtraOnlyColumns({ forcePlus45: options.forcePlus45 }),
+        rowTuples: [],
+        detectedSeparator: ',',
+      };
+    }
+
+    if (options.autoSep) {
+      const headSlice = source.file.slice(0, Math.min(65536, totalBytes));
+      const headBuf = await headSlice.arrayBuffer();
+      const decoderName = options.encoding === 'ISO-8859-1' ? 'iso-8859-1' : 'utf-8';
+      const headText = new TextDecoder(decoderName).decode(new Uint8Array(headBuf));
+      detectedSeparator = detectDelimiterFromSample(headText);
+    }
+  } else if (source.text !== undefined) {
+    const stripped =
+      source.text.charCodeAt(0) === 0xfeff ? source.text.slice(1) : source.text;
+    if (!stripped.trim()) {
+      postProgress(jobId, options.endPct, options.stageLabel, options.completedSteps);
+      return {
+        columns: getExtraOnlyColumns({ forcePlus45: options.forcePlus45 }),
+        rowTuples: [],
+        detectedSeparator: ',',
+      };
+    }
+    totalBytes = stripped.length;
+    if (options.autoSep) {
+      detectedSeparator = detectDelimiterFromSample(stripped.slice(0, 65536));
+    }
+    source = { text: stripped };
+  } else {
+    return {
+      columns: getExtraOnlyColumns({ forcePlus45: options.forcePlus45 }),
+      rowTuples: [],
+      detectedSeparator: ',',
+    };
+  }
+
+  return new Promise((resolve, reject) => {
+    let mapping: HeaderMapping | null = null;
+    const rowTuples: string[][] = [];
+    let lastProgressAt = 0;
+
+    const processChunkRows = (rowsMatrix: string[][], cursorPos: number) => {
+      for (let r = 0; r < rowsMatrix.length; r++) {
+        const rawRow = rowsMatrix[r];
+        if (!rawRow || rawRow.length === 0) continue;
+
+        if (!mapping) {
+          let hasHeaderVal = false;
+          for (let c = 0; c < rawRow.length; c++) {
+            if (normalizeCellValue(rawRow[c]) !== '') {
+              hasHeaderVal = true;
+              break;
+            }
+          }
+          if (!hasHeaderVal) continue;
+          mapping = buildHeaderMapping(rawRow, { forcePlus45: options.forcePlus45 });
+          continue;
+        }
+
+        const { keptIndices, totalCols, forcePlus45Idx } = mapping;
+        const keptLen = keptIndices.length;
+        const tuple = new Array<string>(totalCols);
+        let nonEmpty = false;
+        for (let k = 0; k < keptLen; k++) {
+          const rawCell = rawRow[keptIndices[k]];
+          const val = typeof rawCell === 'string' ? rawCell.trim() : normalizeCellValue(rawCell);
+          if (val !== '') nonEmpty = true;
+          tuple[k] = val;
+        }
+        if (!nonEmpty) continue;
+        if (forcePlus45Idx >= 0) {
+          tuple[forcePlus45Idx] = 'plus_80_sec_lead';
+        }
+        rowTuples.push(tuple);
+      }
+
+      const now = performance.now();
+      if (now - lastProgressAt >= 45 && totalBytes > 0) {
+        lastProgressAt = now;
+        const ratio = Math.min(1, Math.max(0, cursorPos / totalBytes));
+        postProgress(
+          jobId,
+          options.startPct + ratio * (options.endPct - options.startPct),
+          options.stageLabel,
+          options.completedSteps
+        );
+      }
+    };
+
+    if (source.file) {
+      const localConfig: Papa.ParseLocalConfig<string[], File> = {
+        header: false,
+        skipEmptyLines: 'greedy',
+        delimiter: detectedSeparator,
+        encoding: options.encoding,
+        chunkSize: 2 * 1024 * 1024,
+        beforeFirstChunk: (chunk: string) =>
+          chunk.charCodeAt(0) === 0xfeff ? chunk.slice(1) : chunk,
+        chunk: (results) => {
+          if (Array.isArray(results.data) && results.data.length > 0) {
+            processChunkRows(results.data, results.meta?.cursor ?? 0);
+          }
+        },
+        complete: () => {
+          postProgress(jobId, options.endPct, options.stageLabel, options.completedSteps);
+          resolve({
+            columns:
+              mapping?.columns ?? getExtraOnlyColumns({ forcePlus45: options.forcePlus45 }),
+            rowTuples,
+            detectedSeparator,
+          });
+        },
+        error: (err: Error) => {
+          reject(err);
+        },
+      };
+      Papa.parse<string[], File>(source.file, localConfig);
+    } else if (source.text !== undefined) {
+      let rowCounter = 0;
+      const textConfig: Papa.ParseConfig<string[]> = {
+        header: false,
+        skipEmptyLines: 'greedy',
+        delimiter: detectedSeparator,
+        step: (results) => {
+          if (Array.isArray(results.data)) {
+            rowCounter++;
+            processChunkRows(
+              [results.data],
+              rowCounter % 500 === 0 ? results.meta?.cursor ?? 0 : 0
+            );
+          }
+        },
+        complete: () => {
+          postProgress(jobId, options.endPct, options.stageLabel, options.completedSteps);
+          resolve({
+            columns:
+              mapping?.columns ?? getExtraOnlyColumns({ forcePlus45: options.forcePlus45 }),
+            rowTuples,
+            detectedSeparator,
+          });
+        },
+      };
+      try {
+        Papa.parse<string[]>(source.text, textConfig);
+      } catch (err) {
+        reject(err);
+      }
+    }
+  });
+}
+
+function buildPrecomputedOutputsFromTuples(
   req: WorkerRequest,
   columns: string[],
-  rows: Array<Record<string, string>>
+  rowTuples: string[][]
 ): {
   rowMsisdns?: string[];
   uniqueMsisdns?: string[];
   callRecords?: WorkerPrecomputedCallRecord[];
   callHasDateCol?: boolean;
   zeroServedMask?: Uint8Array;
+  neverAnsMsisdns?: string[];
 } {
   const out: {
     rowMsisdns?: string[];
@@ -296,36 +623,41 @@ function buildPrecomputedOutputs(
     callRecords?: WorkerPrecomputedCallRecord[];
     callHasDateCol?: boolean;
     zeroServedMask?: Uint8Array;
+    neverAnsMsisdns?: string[];
   } = {};
 
   const needPhone =
-    req.computeRowMsisdns || req.computeUniqueMsisdns || req.computeCallRecords;
-  const phoneCol = needPhone ? detectPhoneColumnFromRows(columns, rows) : null;
+    req.computeRowMsisdns ||
+    req.computeUniqueMsisdns ||
+    req.computeCallRecords ||
+    req.computeNeverAnsMsisdns;
+  const phoneColIdx = needPhone ? detectPhoneColumnFromTuples(columns, rowTuples) : -1;
 
   if (req.computeCallRecords) {
-    const dateCol = detectDateColumnFromRows(columns, rows);
-    out.callHasDateCol = Boolean(dateCol);
+    const dateColIdx = detectDateColumnFromTuples(columns, rowTuples);
+    const statusColIdx = columns.indexOf('call_status');
+    out.callHasDateCol = dateColIdx >= 0;
     const records: WorkerPrecomputedCallRecord[] = [];
-    if (phoneCol) {
-      const parseDate = dateCol ? createDateParserWithCache() : null;
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const msisdn = normalizeMsisdn11(row[phoneCol] || '');
+    if (phoneColIdx >= 0 && statusColIdx >= 0) {
+      const parseDate = dateColIdx >= 0 ? createDateParserWithCache() : null;
+      for (let i = 0; i < rowTuples.length; i++) {
+        const tuple = rowTuples[i];
+        const msisdn = normalizeMsisdn11(tuple[phoneColIdx] || '');
         if (!msisdn) continue;
-        const status = (row.call_status || '').trim();
+        const status = (tuple[statusColIdx] || '').trim();
         if (status !== 'Dialed' && status !== 'Answered') continue;
-        const dateIso = parseDate && dateCol ? parseDate(row[dateCol] || '') : null;
+        const dateIso = parseDate ? parseDate(tuple[dateColIdx] || '') : null;
         records.push({ msisdn, status, dateIso });
       }
     }
     out.callRecords = records;
   } else if (req.computeRowMsisdns || req.computeUniqueMsisdns) {
-    const rowMsisdns = req.computeRowMsisdns ? new Array<string>(rows.length) : undefined;
+    const rowMsisdns = req.computeRowMsisdns ? new Array<string>(rowTuples.length) : undefined;
     const seen = req.computeUniqueMsisdns ? new Set<string>() : undefined;
 
-    if (phoneCol) {
-      for (let i = 0; i < rows.length; i++) {
-        const msisdn = normalizeMsisdn11(rows[i][phoneCol] || '');
+    if (phoneColIdx >= 0) {
+      for (let i = 0; i < rowTuples.length; i++) {
+        const msisdn = normalizeMsisdn11(rowTuples[i][phoneColIdx] || '');
         if (rowMsisdns) rowMsisdns[i] = msisdn;
         if (seen && msisdn) seen.add(msisdn);
       }
@@ -338,13 +670,16 @@ function buildPrecomputedOutputs(
   }
 
   if (req.computeMainCohortSplit) {
-    const statusCol =
-      columns.find((c) => c === 'Customer_Status_Details') ??
-      columns.find((c) => c.trim().toLowerCase() === 'customer_status_details');
-    const mask = new Uint8Array(rows.length);
-    if (statusCol) {
-      for (let i = 0; i < rows.length; i++) {
-        const raw = rows[i][statusCol];
+    let statusColIdx = columns.indexOf('Customer_Status_Details');
+    if (statusColIdx < 0) {
+      statusColIdx = columns.findIndex(
+        (c) => c.trim().toLowerCase() === 'customer_status_details'
+      );
+    }
+    const mask = new Uint8Array(rowTuples.length);
+    if (statusColIdx >= 0) {
+      for (let i = 0; i < rowTuples.length; i++) {
+        const raw = rowTuples[i][statusColIdx];
         if (raw && raw.trim().toLowerCase() === '0 served cold') {
           mask[i] = 1;
         }
@@ -353,17 +688,49 @@ function buildPrecomputedOutputs(
     out.zeroServedMask = mask;
   }
 
+  if (req.computeNeverAnsMsisdns) {
+    const tpColIdx = columns.findIndex((c) => {
+      const n = c.trim().toLowerCase();
+      return n === 'time_period' || n === 'time period';
+    });
+    const seenNeverAns = new Set<string>();
+    if (phoneColIdx >= 0 && tpColIdx >= 0) {
+      for (let i = 0; i < rowTuples.length; i++) {
+        const tuple = rowTuples[i];
+        const tp = (tuple[tpColIdx] || '').trim().toLowerCase();
+        if (tp === 'never_answer' || tp === 'never answer') {
+          const msisdn = normalizeMsisdn11(tuple[phoneColIdx] || '');
+          if (msisdn) seenNeverAns.add(msisdn);
+        }
+      }
+    }
+    out.neverAnsMsisdns = Array.from(seenNeverAns);
+  }
+
   return out;
 }
 
-async function resolveInputBuffer(req: WorkerRequest): Promise<ArrayBuffer> {
-  if (req.file) {
-    return req.file.arrayBuffer();
-  }
-  if (req.buffer) {
-    return req.buffer;
-  }
-  return new ArrayBuffer(0);
+async function readWorkbookForRequest(
+  req: WorkerRequest,
+  sheets?: number | string | Array<number | string>
+): Promise<XLSX.WorkBook> {
+  const buffer = req.file
+    ? await req.file.arrayBuffer()
+    : req.buffer
+    ? req.buffer
+    : new ArrayBuffer(0);
+
+  return XLSX.read(new Uint8Array(buffer), {
+    type: 'array',
+    dense: true,
+    cellDates: true,
+    cellText: false,
+    cellNF: false,
+    cellStyles: false,
+    cellFormula: false,
+    cellHTML: false,
+    ...(sheets !== undefined ? { sheets } : {}),
+  });
 }
 
 workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) => {
@@ -373,44 +740,29 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
   try {
     if (req.kind === 'xlsx_to_csv') {
       postProgress(jobId, 12, 'Reading workbook', 1);
-      const buffer = await resolveInputBuffer(req);
-
-      postProgress(jobId, 28, 'Decoding XLSX', 1);
-      const workbook = XLSX.read(new Uint8Array(buffer), {
-        type: 'array',
-        dense: true,
-        cellStyles: false,
-        cellFormula: false,
-        cellHTML: false,
-      });
+      const workbook = await readWorkbookForRequest(req, 0);
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
         throw new Error('No worksheets found in workbook');
       }
 
       postProgress(jobId, 52, 'Extracting rows', 2);
-      const matrix = XLSX.utils.sheet_to_json<unknown[]>(
-        workbook.Sheets[firstSheetName],
-        {
-          header: 1,
-          defval: '',
-          raw: false,
-          blankrows: false,
-        }
-      );
-
-      postProgress(jobId, 68, 'Applying lead rules', 3);
-      const normalized = matrixToDatasetWithProgress(
+      const normalized = denseSheetToTuplesWithProgress(
         jobId,
-        matrix,
-        68,
+        workbook.Sheets[firstSheetName],
+        54,
         92,
         'Applying lead rules',
         3
       );
+      delete workbook.Sheets[firstSheetName];
 
       postProgress(jobId, 95, 'Indexing MSISDNs', 3);
-      const precomputed = buildPrecomputedOutputs(req, normalized.columns, normalized.rows);
+      const precomputed = buildPrecomputedOutputsFromTuples(
+        req,
+        normalized.columns,
+        normalized.rowTuples
+      );
       const transfer: Transferable[] = precomputed.zeroServedMask
         ? [precomputed.zeroServedMask.buffer]
         : [];
@@ -420,7 +772,7 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
           type: 'done',
           jobId,
           columns: normalized.columns,
-          rows: normalized.rows,
+          rowTuples: normalized.rowTuples,
           detectedSeparator: ',',
           ...precomputed,
         },
@@ -431,16 +783,7 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
 
     if (req.kind === 'xlsx_previous_month') {
       postProgress(jobId, 12, 'Reading workbook', 1);
-      const buffer = await resolveInputBuffer(req);
-
-      postProgress(jobId, 28, 'Decoding XLSX', 1);
-      const workbook = XLSX.read(new Uint8Array(buffer), {
-        type: 'array',
-        dense: true,
-        cellStyles: false,
-        cellFormula: false,
-        cellHTML: false,
-      });
+      const workbook = await readWorkbookForRequest(req, ['Sheet1', 'Sheet2']);
 
       const sheet1Name =
         workbook.SheetNames.find((n) => n === 'Sheet1') ??
@@ -456,60 +799,86 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
       }
 
       postProgress(jobId, 50, 'Reading Sheet1 (Dialed)', 2);
-      const sheet1Matrix = sheet1Name
-        ? XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheet1Name], {
-            header: 1,
-            defval: '',
-            raw: false,
-            blankrows: false,
-          })
-        : [];
-
-      postProgress(jobId, 64, 'Reading Sheet2 (Answered)', 2);
-      const sheet2Matrix = sheet2Name
-        ? XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheet2Name], {
-            header: 1,
-            defval: '',
-            raw: false,
-            blankrows: false,
-          })
-        : [];
-
-      const ds1 = matrixToDatasetWithProgress(
+      const ds1 = denseSheetToTuplesWithProgress(
         jobId,
-        sheet1Matrix,
-        66,
-        78,
+        sheet1Name ? workbook.Sheets[sheet1Name] : undefined,
+        52,
+        72,
         'Normalizing Dialed rows',
         3,
         { fixedColumns: [{ name: 'call_status', value: 'Dialed' }] }
       );
-      const ds2 = matrixToDatasetWithProgress(
+      if (sheet1Name) delete workbook.Sheets[sheet1Name];
+
+      postProgress(jobId, 74, 'Reading Sheet2 (Answered)', 2);
+      const ds2 = denseSheetToTuplesWithProgress(
         jobId,
-        sheet2Matrix,
-        78,
-        90,
+        sheet2Name ? workbook.Sheets[sheet2Name] : undefined,
+        74,
+        92,
         'Normalizing Answered rows',
         3,
         { fixedColumns: [{ name: 'call_status', value: 'Answered' }] }
       );
+      if (sheet2Name) delete workbook.Sheets[sheet2Name];
 
+      // Align ds2 tuples onto unified columns when Sheet1 and Sheet2 share/differ columns
       const colSet = new Set<string>(ds1.columns);
       for (const c of ds2.columns) colSet.add(c);
       colSet.add('call_status');
       const columns = Array.from(colSet);
-      const rows = ds1.rows.concat(ds2.rows);
 
-      postProgress(jobId, 94, 'Indexing Call Dates', 3);
-      const precomputed = buildPrecomputedOutputs(req, columns, rows);
+      const totalCols = columns.length;
+      const ds1ColMap = ds1.columns.map((c) => columns.indexOf(c));
+      const ds2ColMap = ds2.columns.map((c) => columns.indexOf(c));
+      const ds1SameOrder =
+        ds1.columns.length === totalCols && ds1ColMap.every((idx, pos) => idx === pos);
+      const ds2SameOrder =
+        ds2.columns.length === totalCols && ds2ColMap.every((idx, pos) => idx === pos);
+
+      const rowTuples: string[][] = new Array(ds1.rowTuples.length + ds2.rowTuples.length);
+      let outIdx = 0;
+
+      if (ds1SameOrder) {
+        for (let i = 0; i < ds1.rowTuples.length; i++) {
+          rowTuples[outIdx++] = ds1.rowTuples[i];
+        }
+      } else {
+        for (let i = 0; i < ds1.rowTuples.length; i++) {
+          const src = ds1.rowTuples[i];
+          const aligned = new Array<string>(totalCols).fill('');
+          for (let c = 0; c < ds1ColMap.length; c++) {
+            aligned[ds1ColMap[c]] = src[c] ?? '';
+          }
+          rowTuples[outIdx++] = aligned;
+        }
+      }
+
+      if (ds2SameOrder) {
+        for (let i = 0; i < ds2.rowTuples.length; i++) {
+          rowTuples[outIdx++] = ds2.rowTuples[i];
+        }
+      } else {
+        for (let i = 0; i < ds2.rowTuples.length; i++) {
+          const src = ds2.rowTuples[i];
+          const aligned = new Array<string>(totalCols).fill('');
+          for (let c = 0; c < ds2ColMap.length; c++) {
+            aligned[ds2ColMap[c]] = src[c] ?? '';
+          }
+          rowTuples[outIdx++] = aligned;
+        }
+      }
+
+      postProgress(jobId, 95, 'Indexing Call Dates', 3);
+      const precomputed = buildPrecomputedOutputsFromTuples(req, columns, rowTuples);
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
         columns,
-        rows,
-        dialedCount: ds1.rows.length,
-        answeredCount: ds2.rows.length,
+        rowTuples,
+        dialedCount: ds1.rowTuples.length,
+        answeredCount: ds2.rowTuples.length,
         ...precomputed,
       });
       return;
@@ -517,118 +886,102 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
 
     if (req.kind === 'xlsx_single') {
       postProgress(jobId, 16, 'Reading workbook');
-      const buffer = await resolveInputBuffer(req);
-
-      postProgress(jobId, 38, 'Decoding XLSX');
-      const workbook = XLSX.read(new Uint8Array(buffer), {
-        type: 'array',
-        dense: true,
-        cellStyles: false,
-        cellFormula: false,
-        cellHTML: false,
-      });
+      const workbook = await readWorkbookForRequest(req, 0);
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
         throw new Error('No worksheets found in workbook');
       }
 
-      postProgress(jobId, 66, 'Extracting rows');
-      const matrix = XLSX.utils.sheet_to_json<unknown[]>(
-        workbook.Sheets[firstSheetName],
-        {
-          header: 1,
-          defval: '',
-          raw: false,
-          blankrows: false,
-        }
-      );
-
-      const normalized = matrixToDatasetWithProgress(
+      postProgress(jobId, 52, 'Extracting rows');
+      const normalized = denseSheetToTuplesWithProgress(
         jobId,
-        matrix,
-        70,
+        workbook.Sheets[firstSheetName],
+        56,
         92,
         'Normalizing rows',
         undefined,
         { forcePlus45: req.forcePlus45 }
       );
+      delete workbook.Sheets[firstSheetName];
 
       postProgress(jobId, 95, 'Indexing MSISDNs');
-      const precomputed = buildPrecomputedOutputs(req, normalized.columns, normalized.rows);
+      const precomputed = buildPrecomputedOutputsFromTuples(
+        req,
+        normalized.columns,
+        normalized.rowTuples
+      );
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
         columns: normalized.columns,
-        rows: normalized.rows,
+        rowTuples: normalized.rowTuples,
         ...precomputed,
       });
       return;
     }
 
     if (req.kind === 'csv_all_city_cold') {
-      postProgress(jobId, 15, 'Reading CSV', 1);
-      const buffer = await resolveInputBuffer(req);
-
-      postProgress(jobId, 32, 'Decoding latin1 CSV', 1);
-      const rawText = new TextDecoder('iso-8859-1').decode(new Uint8Array(buffer));
-
-      postProgress(jobId, 48, 'Parsing CSV', 2);
-      const parsedRaw = parseCsvMatrixWithPapa(rawText, { autoSep: true });
-
-      const normalized = matrixToDatasetWithProgress(
+      postProgress(jobId, 10, 'Streaming CSV', 1);
+      const parsed = await streamParseCsv(
         jobId,
-        parsedRaw.matrix,
-        56,
-        92,
-        'Finalizing external_aqn_lead',
-        3
+        { file: req.file, text: req.text },
+        {
+          autoSep: true,
+          encoding: 'ISO-8859-1',
+          startPct: 16,
+          endPct: 92,
+          stageLabel: 'Streaming external_aqn_lead',
+          completedSteps: 2,
+        }
       );
 
       postProgress(jobId, 95, 'Indexing MSISDNs', 3);
-      const precomputed = buildPrecomputedOutputs(req, normalized.columns, normalized.rows);
+      const precomputed = buildPrecomputedOutputsFromTuples(
+        req,
+        parsed.columns,
+        parsed.rowTuples
+      );
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
-        columns: normalized.columns,
-        rows: normalized.rows,
-        detectedSeparator: parsedRaw.detectedSeparator,
+        columns: parsed.columns,
+        rowTuples: parsed.rowTuples,
+        detectedSeparator: parsed.detectedSeparator,
         ...precomputed,
       });
       return;
     }
 
     if (req.kind === 'csv_standard') {
-      let text = req.text;
-      if (text === undefined) {
-        postProgress(jobId, 15, 'Reading CSV');
-        const buffer = await resolveInputBuffer(req);
-        text = new TextDecoder('utf-8').decode(new Uint8Array(buffer));
-      }
-
-      postProgress(jobId, 45, 'Parsing CSV');
-      const parsedRaw = parseCsvMatrixWithPapa(text, { autoSep: true });
-
-      const normalized = matrixToDatasetWithProgress(
+      postProgress(jobId, 10, 'Streaming CSV');
+      const parsed = await streamParseCsv(
         jobId,
-        parsedRaw.matrix,
-        58,
-        92,
-        req.forcePlus45 ? 'Mapping CLM_Mapping' : 'Normalizing rows',
-        undefined,
-        { forcePlus45: req.forcePlus45 }
+        { file: req.file, text: req.text },
+        {
+          autoSep: true,
+          encoding: 'UTF-8',
+          startPct: 16,
+          endPct: 92,
+          stageLabel: req.forcePlus45 ? 'Mapping CLM_Mapping' : 'Streaming CSV rows',
+          forcePlus45: req.forcePlus45,
+        }
       );
 
       postProgress(jobId, 95, 'Indexing MSISDNs');
-      const precomputed = buildPrecomputedOutputs(req, normalized.columns, normalized.rows);
+      const precomputed = buildPrecomputedOutputsFromTuples(
+        req,
+        parsed.columns,
+        parsed.rowTuples
+      );
 
       workerSelf.postMessage({
         type: 'done',
         jobId,
-        columns: normalized.columns,
-        rows: normalized.rows,
-        detectedSeparator: parsedRaw.detectedSeparator,
+        columns: parsed.columns,
+        rowTuples: parsed.rowTuples,
+        detectedSeparator: parsed.detectedSeparator,
         ...precomputed,
       });
     }

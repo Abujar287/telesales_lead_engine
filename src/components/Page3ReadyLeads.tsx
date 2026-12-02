@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Lock, MoreVertical, Search } from 'lucide-react';
 import {
   canonicalizeDndId,
@@ -24,6 +24,7 @@ import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 interface Page3ReadyLeadsProps {
   dataVersion: number;
   isProcessing: boolean;
+  isActivePage?: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
   customDndSources?: CustomDndSource[];
@@ -42,9 +43,10 @@ function formatCleanSourceName(sourceLabel: string): string {
   return sourceLabel.replace(/\.(xlsx|xls|csv)$/i, '').trim();
 }
 
-export function Page3ReadyLeads({
+export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   dataVersion,
   isProcessing,
+  isActivePage = true,
   filters,
   dndMappings,
   customDndSources = [],
@@ -56,6 +58,12 @@ export function Page3ReadyLeads({
   const [dropdownSearch, setDropdownSearch] = useState<string>('');
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    if (!isActivePage && menuAnchor) {
+      setMenuAnchor(null);
+    }
+  }, [isActivePage, menuAnchor]);
+
   const optionGroups = useMemo(
     () => getAvailableDndOptionGroups(customDndSources, customPaths),
     [customDndSources, customPaths]
@@ -66,7 +74,17 @@ export function Page3ReadyLeads({
     return getReadyLeadSummaries(dndMappings, filters, customDndSources, customPaths);
   }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
 
-  const totalLeadRows = useMemo(
+  const totalRawRows = useMemo(
+    () => leads.reduce((sum, item) => sum + item.rawRowCount, 0),
+    [leads]
+  );
+
+  const totalExcludedRows = useMemo(
+    () => leads.reduce((sum, item) => sum + item.excludedCount, 0),
+    [leads]
+  );
+
+  const totalAfterExcludeRows = useMemo(
     () => leads.reduce((sum, item) => sum + item.rowCount, 0),
     [leads]
   );
@@ -141,56 +159,58 @@ export function Page3ReadyLeads({
     onChangeDndMapping(leadId, next);
   };
 
-  const getDndDisplayMeta = (id: MsisdnListId) => {
-    const canonical = canonicalizeDndId(id);
-    const def = DND_SOURCE_DEFINITIONS.find(
-      (d) =>
-        d.id.toLowerCase() === canonical.toLowerCase() ||
-        d.displayKey.toLowerCase() === canonical.toLowerCase()
-    );
-    if (def) {
-      const pathDef = PATH_DEFINITIONS.find((p) => p.key === def.pathKey);
-      const badge =
-        pathDef?.fileType === 'GOOGLE SHEET - AUTO'
-          ? 'AUTO'
-          : pathDef?.fileType ?? 'XLSX';
-      return {
-        displayKey: def.displayKey,
-        label: def.label,
-        badge,
-        category: def.category,
-      };
+  const dndMetaMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { displayKey: string; label: string; badge: string; category: string }
+    >();
+    const pathBadgeMap = new Map<string, string>();
+    for (const p of PATH_DEFINITIONS) {
+      pathBadgeMap.set(p.key, p.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : p.fileType);
     }
-    const customPath = customPaths.find(
-      (cp) => cp.key.toLowerCase() === canonical.toLowerCase()
-    );
-    if (customPath) {
-      return {
-        displayKey: customPath.key,
-        label: customPath.label || customPath.key,
-        badge:
-          customPath.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : customPath.fileType,
-        category: 'custom' as const,
+    for (const d of DND_SOURCE_DEFINITIONS) {
+      const entry = {
+        displayKey: d.displayKey,
+        label: d.label,
+        badge: pathBadgeMap.get(d.pathKey) ?? 'XLSX',
+        category: d.category,
       };
+      map.set(d.id.toLowerCase(), entry);
+      map.set(d.displayKey.toLowerCase(), entry);
     }
-    const custom = customDndSources.find(
-      (c) => c.id.toLowerCase() === canonical.toLowerCase()
-    );
-    if (custom) {
+    for (const cp of customPaths) {
+      map.set(cp.key.toLowerCase(), {
+        displayKey: cp.key,
+        label: cp.label || cp.key,
+        badge: cp.fileType === 'GOOGLE SHEET - AUTO' ? 'AUTO' : cp.fileType,
+        category: 'custom',
+      });
+    }
+    for (const c of customDndSources) {
+      map.set(c.id.toLowerCase(), {
+        displayKey: c.id,
+        label: c.label || c.id,
+        badge: c.fileType,
+        category: 'custom',
+      });
+    }
+    return map;
+  }, [customPaths, customDndSources]);
+
+  const getDndDisplayMeta = useCallback(
+    (id: MsisdnListId) => {
+      const canonical = canonicalizeDndId(id);
+      const hit = dndMetaMap.get(canonical.toLowerCase());
+      if (hit) return hit;
       return {
-        displayKey: custom.id,
-        label: custom.label || custom.id,
-        badge: custom.fileType,
-        category: 'custom' as const,
+        displayKey: canonical,
+        label: canonical,
+        badge: 'LIST',
+        category: 'ready',
       };
-    }
-    return {
-      displayKey: canonical,
-      label: canonical,
-      badge: 'LIST',
-      category: 'ready' as const,
-    };
-  };
+    },
+    [dndMetaMap]
+  );
 
   const searchLower = dropdownSearch.trim().toLowerCase();
 
@@ -276,16 +296,33 @@ export function Page3ReadyLeads({
       <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3">
           <div>
-            <h2 className="text-xs font-bold text-slate-900">Ready Lead Lists</h2>
+            <h2 className="text-xs font-bold text-slate-900">After Exclude</h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
               Map DND or Lead MSISDN lists per lead via the ⋮ menu to exclude matching MSISDNs
             </p>
           </div>
-          <div className="flex items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
             <span>{leads.length} lists</span>
             <span className="text-slate-300">·</span>
-            <span className="font-semibold text-slate-900">
-              {totalLeadRows.toLocaleString()} clean rows
+            <span>
+              Raw:{' '}
+              <strong className="font-semibold text-slate-900">
+                {totalRawRows.toLocaleString()}
+              </strong>
+            </span>
+            <span className="text-slate-300">·</span>
+            <span>
+              Exclude:{' '}
+              <strong className="font-semibold text-rose-600">
+                {totalExcludedRows > 0 ? `-${totalExcludedRows.toLocaleString()}` : '0'}
+              </strong>
+            </span>
+            <span className="text-slate-300">·</span>
+            <span>
+              After Exclude:{' '}
+              <strong className="font-bold text-emerald-700">
+                {totalAfterExcludeRows.toLocaleString()}
+              </strong>
             </span>
           </div>
         </div>
@@ -297,7 +334,9 @@ export function Page3ReadyLeads({
                 <th className="py-2.5 pl-5 pr-3 font-semibold whitespace-nowrap">List Name</th>
                 <th className="py-2.5 px-3 font-semibold whitespace-nowrap">File Source</th>
                 <th className="py-2.5 px-3 font-semibold">DND</th>
-                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-32">Row Count</th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Raw</th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Exclude</th>
+                <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-32">After Exclude</th>
                 <th className="py-2.5 pl-3 pr-5 font-semibold text-right whitespace-nowrap w-28">
                   Preview
                 </th>
@@ -369,20 +408,22 @@ export function Page3ReadyLeads({
                       </div>
                     </td>
 
-                    {/* 4. Row Count */}
-                    <td className="py-2.5 px-3 align-middle font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
-                      <span>{item.rowCount.toLocaleString()}</span>
-                      {item.excludedCount > 0 && (
-                        <span
-                          className="ml-1.5 text-[10px] font-normal text-slate-400"
-                          title={`${item.excludedCount.toLocaleString()} matched DND MSISDNs excluded from ${item.rawRowCount.toLocaleString()} raw rows`}
-                        >
-                          (-{item.excludedCount.toLocaleString()})
-                        </span>
-                      )}
+                    {/* 4. Raw */}
+                    <td className="py-2.5 px-3 align-middle font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                      {item.rawRowCount.toLocaleString()}
                     </td>
 
-                    {/* 5. Preview */}
+                    {/* 5. Exclude */}
+                    <td className="py-2.5 px-3 align-middle font-mono text-xs text-rose-600 tabular-nums whitespace-nowrap">
+                      {item.excludedCount > 0 ? `-${item.excludedCount.toLocaleString()}` : '0'}
+                    </td>
+
+                    {/* 6. After Exclude */}
+                    <td className="py-2.5 px-3 align-middle font-mono text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                      {item.rowCount.toLocaleString()}
+                    </td>
+
+                    {/* 7. Preview */}
                     <td className="py-2.5 pl-3 pr-5 align-middle text-right whitespace-nowrap">
                       <button
                         type="button"
@@ -559,4 +600,4 @@ export function Page3ReadyLeads({
       />
     </div>
   );
-}
+});

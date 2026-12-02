@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Search, X } from 'lucide-react';
 import {
-  getDatasetExportCsv,
+  getDatasetExportBlob,
   getDatasetPreview,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
@@ -49,9 +49,8 @@ export function LeadDatasetPreviewModal({ target, onClose }: LeadDatasetPreviewM
   if (!target || !data) return null;
 
   const handleDownloadCsv = () => {
-    const csv = getDatasetExportCsv(target);
-    if (!csv) return;
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const blob = getDatasetExportBlob(target);
+    if (!blob) return;
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     const safeName = target.kind === 'lead' ? target.id : target.key;

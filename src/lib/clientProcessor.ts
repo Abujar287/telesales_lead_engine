@@ -24,13 +24,13 @@ export interface CachedSourceDataset {
   key: string;
   segment: SegmentId;
   columns: string[];
-  rows: Array<Record<string, string>>;
+  rowTuples: string[][];
 }
 
 export interface CachedLeadDataset {
   id: ReadyLeadListId;
   columns: string[];
-  rows: Array<Record<string, string>>;
+  rowTuples: string[][];
   rowMsisdns: string[];
 }
 
@@ -40,8 +40,8 @@ import type {
   WorkerRequest,
 } from './parseWorker';
 import {
-  detectDateColumnFromRows,
-  detectPhoneColumnFromRows,
+  detectDateColumnFromTuples,
+  detectPhoneColumnFromTuples,
   normalizeMsisdn11,
   parseCellDateToIso,
 } from './msisdnUtils';
@@ -75,26 +75,40 @@ export function isAbortError(err: unknown): boolean {
 
 type PreParsedCallRecord = WorkerPrecomputedCallRecord;
 
+interface FilteredLeadEntry {
+  columns: string[];
+  rowTuples: string[][];
+  indices: Int32Array | null;
+  rawCount: number;
+  excludedCount: number;
+}
+
 let cachedDatasets: Record<string, CachedSourceDataset | undefined> = {};
 let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
+let cachedMsisdnSets: Partial<Record<MsisdnListId, Set<string>>> = {};
 let cachedStaticMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
+let cachedStaticMsisdnSets: Partial<Record<MsisdnListId, Set<string>>> = {};
 let cachedCallRecords: PreParsedCallRecord[] | null = null;
 let cachedCallHasDateCol = false;
 let cachedFilterCache: { key: string; response: MsisdnListsResponse } | null = null;
 let cachedLeadDatasets: Partial<Record<ReadyLeadListId, CachedLeadDataset>> = {};
-let cachedLeadFilteredRowsCache = new Map<
+let cachedLeadCountsCache = new Map<
   string,
-  { columns: string[]; rows: Array<Record<string, string>>; rawCount: number; excludedCount: number }
+  { rawCount: number; rowCount: number; excludedCount: number }
 >();
+let cachedLeadFilteredRowsCache = new Map<string, FilteredLeadEntry>();
 
 export function resetClientDatasets(): void {
   cachedDatasets = {};
   cachedMsisdnLists = {};
+  cachedMsisdnSets = {};
   cachedStaticMsisdnLists = {};
+  cachedStaticMsisdnSets = {};
   cachedCallRecords = null;
   cachedCallHasDateCol = false;
   cachedFilterCache = null;
   cachedLeadDatasets = {};
+  cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
 }
 
@@ -128,6 +142,14 @@ function detectDelimiter(sampleText: string): string {
   return bestCount > 0 ? bestDelim : ',';
 }
 
+function formatLocalDateFallback(d: Date): string {
+  const y = d.getFullYear();
+  const m = d.getMonth() + 1;
+  const day = d.getDate();
+  if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(day)) return '';
+  return `${y}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`;
+}
+
 function normalizeCellValue(val: unknown): string {
   if (val === null || val === undefined) return '';
   if (typeof val === 'string') return val.trim();
@@ -136,7 +158,7 @@ function normalizeCellValue(val: unknown): string {
     return String(val);
   }
   if (typeof val === 'boolean') return val ? 'true' : 'false';
-  if (val instanceof Date) return val.toISOString();
+  if (val instanceof Date) return formatLocalDateFallback(val);
   return String(val).trim();
 }
 
@@ -147,78 +169,18 @@ function escapeCsvCell(value: string): string {
   return value;
 }
 
-async function normalizeRecordsIncremental(
+async function normalizeRecordsToTuplesIncremental(
   rawRows: Array<Record<string, unknown>>,
   startPct: number,
   endPct: number,
   onProgress?: ProgressCallback,
   stageLabel?: string,
-  extraTransform?: (cleanRow: Record<string, string>) => void,
-  forcedColumns?: string[]
+  fixedColumns?: Array<{ name: string; value: string }>,
+  forcePlus45?: boolean
 ): Promise<{
   columns: string[];
-  rows: Array<Record<string, string>>;
+  rowTuples: string[][];
 }> {
-  const colSet = new Set<string>(forcedColumns ?? []);
-  const sampleLimit = Math.min(rawRows.length, 500);
-  for (let i = 0; i < sampleLimit; i++) {
-    for (const key of Object.keys(rawRows[i])) {
-      if (key) colSet.add(key);
-    }
-  }
-  for (let i = sampleLimit; i < rawRows.length; i++) {
-    for (const key of Object.keys(rawRows[i])) {
-      if (key && !colSet.has(key)) colSet.add(key);
-    }
-  }
-  if (forcedColumns) {
-    for (const fc of forcedColumns) {
-      colSet.add(fc);
-    }
-  }
-
-  const columns = Array.from(colSet);
-  const total = rawRows.length;
-  if (total === 0) {
-    onProgress?.(roundDecimalPct(endPct), stageLabel);
-    return { columns, rows: [] };
-  }
-
-  const rows: Array<Record<string, string>> = new Array(total);
-  const tickCount = Math.min(25, Math.max(1, Math.ceil(total / 150)));
-  const batchSize = Math.max(1, Math.ceil(total / tickCount));
-
-  for (let startIdx = 0; startIdx < total; startIdx += batchSize) {
-    const endIdx = Math.min(total, startIdx + batchSize);
-    for (let i = startIdx; i < endIdx; i++) {
-      const raw = rawRows[i];
-      const clean: Record<string, string> = {};
-      for (let c = 0; c < columns.length; c++) {
-        const col = columns[c];
-        clean[col] = normalizeCellValue(raw[col]);
-      }
-      if (extraTransform) {
-        extraTransform(clean);
-      }
-      rows[i] = clean;
-    }
-
-    const ratio = endIdx / total;
-    const pct = roundDecimalPct(startPct + ratio * (endPct - startPct));
-    onProgress?.(pct, stageLabel);
-    await nextFrame();
-  }
-
-  return { columns, rows };
-}
-
-async function serializeRawRowsToCleanCsvIncremental(
-  rawRows: Array<Record<string, unknown>>,
-  startPct: number,
-  endPct: number,
-  onProgress?: ProgressCallback,
-  stageLabel = 'Converting to clean CSV'
-): Promise<string> {
   const colSet = new Set<string>();
   const sampleLimit = Math.min(rawRows.length, 500);
   for (let i = 0; i < sampleLimit; i++) {
@@ -231,33 +193,54 @@ async function serializeRawRowsToCleanCsvIncremental(
       if (key && !colSet.has(key)) colSet.add(key);
     }
   }
-  const columns = Array.from(colSet);
-  if (columns.length === 0) {
-    onProgress?.(roundDecimalPct(endPct), stageLabel);
-    return '';
+  if (forcePlus45) {
+    for (const existing of Array.from(colSet)) {
+      if (existing.trim().toLowerCase() === 'clm_mapping') {
+        colSet.delete(existing);
+      }
+    }
+    colSet.add('CLM_Mapping');
+  }
+  if (fixedColumns) {
+    for (const fc of fixedColumns) {
+      colSet.add(fc.name);
+    }
   }
 
+  const columns = Array.from(colSet);
   const total = rawRows.length;
-  const lines: string[] = new Array(total + 1);
-  lines[0] = columns.map(escapeCsvCell).join(',');
-
   if (total === 0) {
     onProgress?.(roundDecimalPct(endPct), stageLabel);
-    return lines[0];
+    return { columns, rowTuples: [] };
   }
 
-  const tickCount = Math.min(18, Math.max(1, Math.ceil(total / 200)));
+  const clmIdx = forcePlus45 ? columns.indexOf('CLM_Mapping') : -1;
+  const fixedPairs = (fixedColumns ?? []).map((fc) => ({
+    idx: columns.indexOf(fc.name),
+    value: fc.value,
+  }));
+
+  const rowTuples: string[][] = new Array(total);
+  const tickCount = Math.min(25, Math.max(1, Math.ceil(total / 2500)));
   const batchSize = Math.max(1, Math.ceil(total / tickCount));
 
   for (let startIdx = 0; startIdx < total; startIdx += batchSize) {
     const endIdx = Math.min(total, startIdx + batchSize);
     for (let i = startIdx; i < endIdx; i++) {
       const raw = rawRows[i];
-      const cells = new Array<string>(columns.length);
+      const tuple = new Array<string>(columns.length);
       for (let c = 0; c < columns.length; c++) {
-        cells[c] = escapeCsvCell(normalizeCellValue(raw[columns[c]]));
+        tuple[c] = normalizeCellValue(raw[columns[c]]);
       }
-      lines[i + 1] = cells.join(',');
+      if (clmIdx >= 0) {
+        tuple[clmIdx] = 'plus_80_sec_lead';
+      }
+      for (let f = 0; f < fixedPairs.length; f++) {
+        if (fixedPairs[f].idx >= 0) {
+          tuple[fixedPairs[f].idx] = fixedPairs[f].value;
+        }
+      }
+      rowTuples[i] = tuple;
     }
 
     const ratio = endIdx / total;
@@ -266,7 +249,7 @@ async function serializeRawRowsToCleanCsvIncremental(
     await nextFrame();
   }
 
-  return lines.join('\n');
+  return { columns, rowTuples };
 }
 
 async function readFileBytesFast(
@@ -326,44 +309,41 @@ function parseCsvRawWithPapa(
 }
 
 function canonicalizePlus45Dataset(dataset: CachedSourceDataset): CachedSourceDataset {
-  const existingClmCols = dataset.columns.filter(
-    (c) => c.trim().toLowerCase() === 'clm_mapping'
-  );
-  const filteredCols = dataset.columns.filter(
-    (c) => c.trim().toLowerCase() !== 'clm_mapping'
-  );
-  const columns = [...filteredCols, 'CLM_Mapping'];
-
-  const rows = dataset.rows.map((row) => {
-    const nextRow: Record<string, string> = {};
-    for (const col of filteredCols) {
-      nextRow[col] = row[col] ?? '';
+  const keepIndices: number[] = [];
+  const filteredCols: string[] = [];
+  for (let c = 0; c < dataset.columns.length; c++) {
+    if (dataset.columns[c].trim().toLowerCase() !== 'clm_mapping') {
+      keepIndices.push(c);
+      filteredCols.push(dataset.columns[c]);
     }
-    // Remove case-variant leftovers and map CLM_Mapping to plus_80_sec_lead
-    void existingClmCols;
-    nextRow.CLM_Mapping = 'plus_80_sec_lead';
-    return nextRow;
+  }
+  const columns = [...filteredCols, 'CLM_Mapping'];
+  const rowTuples = dataset.rowTuples.map((src) => {
+    const next = new Array<string>(columns.length);
+    for (let k = 0; k < keepIndices.length; k++) {
+      next[k] = src[keepIndices[k]] ?? '';
+    }
+    next[columns.length - 1] = 'plus_80_sec_lead';
+    return next;
   });
 
   return {
     ...dataset,
     columns,
-    rows,
+    rowTuples,
   };
 }
 
 function extractRowNormalizedMsisdns(
   columns: string[],
-  rows: Array<Record<string, string>>,
-  segment: SegmentId,
-  key: string
+  rowTuples: string[][],
 ): string[] {
-  if (rows.length === 0 || columns.length === 0) return [];
-  const phoneCol = detectPhoneColumn({ key, segment, columns, rows });
-  if (!phoneCol) return new Array(rows.length).fill('');
-  const out = new Array<string>(rows.length);
-  for (let i = 0; i < rows.length; i++) {
-    out[i] = normalizeMsisdn11(rows[i][phoneCol] || '');
+  if (rowTuples.length === 0 || columns.length === 0) return [];
+  const phoneColIdx = detectPhoneColumnFromTuples(columns, rowTuples);
+  if (phoneColIdx < 0) return new Array(rowTuples.length).fill('');
+  const out = new Array<string>(rowTuples.length);
+  for (let i = 0; i < rowTuples.length; i++) {
+    out[i] = normalizeMsisdn11(rowTuples[i]?.[phoneColIdx] || '');
   }
   return out;
 }
@@ -374,6 +354,7 @@ interface PrecomputedWorkerData {
   callRecords?: PreParsedCallRecord[];
   callHasDateCol?: boolean;
   zeroServedMask?: Uint8Array;
+  neverAnsMsisdns?: string[];
   plus45Canonicalized?: boolean;
 }
 
@@ -389,6 +370,7 @@ function applyPostProcessingRules(
 
   cachedDatasets[def.key] = dataset;
   cachedFilterCache = null;
+  cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
 
   // Pre-index MSISDN sets once during processing so Page 2 switches in <1ms
@@ -397,32 +379,40 @@ function applyPostProcessingRules(
       cachedCallHasDateCol = Boolean(precomputed.callHasDateCol);
       cachedCallRecords = precomputed.callRecords;
     } else {
-      const phoneCol = detectPhoneColumn(dataset);
-      const dateCol = detectDateColumn(dataset);
-      cachedCallHasDateCol = Boolean(dateCol);
+      const phoneColIdx = detectPhoneColumn(dataset);
+      const dateColIdx = detectDateColumn(dataset);
+      const statusColIdx = dataset.columns.indexOf('call_status');
+      cachedCallHasDateCol = dateColIdx >= 0;
       const records: PreParsedCallRecord[] = [];
-      if (phoneCol) {
-        for (const row of dataset.rows) {
-          const msisdn = normalizeMsisdn11(row[phoneCol] || '');
+      if (phoneColIdx >= 0 && statusColIdx >= 0) {
+        for (let i = 0; i < dataset.rowTuples.length; i++) {
+          const tuple = dataset.rowTuples[i];
+          const msisdn = normalizeMsisdn11(tuple[phoneColIdx] || '');
           if (!msisdn) continue;
-          const status = (row.call_status || '').trim();
+          const status = (tuple[statusColIdx] || '').trim();
           if (status !== 'Dialed' && status !== 'Answered') continue;
-          const dateIso = dateCol ? parseCellDateToIso(row[dateCol] || '') : null;
+          const dateIso = dateColIdx >= 0 ? parseCellDateToIso(tuple[dateColIdx] || '') : null;
           records.push({ msisdn, status, dateIso });
         }
       }
       cachedCallRecords = records;
     }
+  } else if (def.key.toLowerCase() === 'call_mapping_data') {
+    const list = precomputed?.neverAnsMsisdns ?? extractNeverAnsMsisdns(dataset);
+    cachedStaticMsisdnLists.never_ans_list = list;
+    cachedStaticMsisdnSets.never_ans_list = new Set(list);
   } else {
     const dndSpec = DND_EXCLUDE_SPECS.find((s) => s.sourceKey === def.key);
     if (dndSpec) {
-      cachedStaticMsisdnLists[dndSpec.id] =
-        precomputed?.uniqueMsisdns ?? extractUniqueMsisdns(dataset);
+      const list = precomputed?.uniqueMsisdns ?? extractUniqueMsisdns(dataset);
+      cachedStaticMsisdnLists[dndSpec.id] = list;
+      cachedStaticMsisdnSets[dndSpec.id] = new Set(list);
     }
     const leadSpec = LEAD_SOURCE_SPECS.find((s) => s.sourceKey === def.key);
     if (leadSpec) {
-      cachedStaticMsisdnLists[leadSpec.id] =
-        precomputed?.uniqueMsisdns ?? extractUniqueMsisdns(dataset);
+      const list = precomputed?.uniqueMsisdns ?? extractUniqueMsisdns(dataset);
+      cachedStaticMsisdnLists[leadSpec.id] = list;
+      cachedStaticMsisdnSets[leadSpec.id] = new Set(list);
     }
     if (
       def.isCustom &&
@@ -431,8 +421,9 @@ function applyPostProcessingRules(
         def.segment === 'retention_raw' ||
         def.segment === 'acquisition_raw')
     ) {
-      cachedStaticMsisdnLists[def.key] =
-        precomputed?.uniqueMsisdns ?? extractUniqueMsisdns(dataset);
+      const list = precomputed?.uniqueMsisdns ?? extractUniqueMsisdns(dataset);
+      cachedStaticMsisdnLists[def.key] = list;
+      cachedStaticMsisdnSets[def.key] = new Set(list);
     }
   }
 
@@ -440,42 +431,41 @@ function applyPostProcessingRules(
   if (def.key === 'main_cohort') {
     const allMsisdns =
       precomputed?.rowMsisdns ??
-      extractRowNormalizedMsisdns(
-        dataset.columns,
-        dataset.rows,
-        dataset.segment,
-        dataset.key
-      );
+      extractRowNormalizedMsisdns(dataset.columns, dataset.rowTuples);
 
-    const retentionRows: Array<Record<string, string>> = [];
+    const retentionTuples: string[][] = [];
     const retentionMsisdns: string[] = [];
-    const zeroServedRows: Array<Record<string, string>> = [];
+    const zeroServedTuples: string[][] = [];
     const zeroServedMsisdns: string[] = [];
 
     if (precomputed?.zeroServedMask) {
       const mask = precomputed.zeroServedMask;
-      for (let i = 0; i < dataset.rows.length; i++) {
+      for (let i = 0; i < dataset.rowTuples.length; i++) {
         if (mask[i] === 1) {
-          zeroServedRows.push(dataset.rows[i]);
+          zeroServedTuples.push(dataset.rowTuples[i]);
           zeroServedMsisdns.push(allMsisdns[i] || '');
         } else {
-          retentionRows.push(dataset.rows[i]);
+          retentionTuples.push(dataset.rowTuples[i]);
           retentionMsisdns.push(allMsisdns[i] || '');
         }
       }
     } else {
-      const statusCol =
-        dataset.columns.find((c) => c === 'Customer_Status_Details') ??
-        dataset.columns.find((c) => c.trim().toLowerCase() === 'customer_status_details');
+      let statusColIdx = dataset.columns.indexOf('Customer_Status_Details');
+      if (statusColIdx < 0) {
+        statusColIdx = dataset.columns.findIndex(
+          (c) => c.trim().toLowerCase() === 'customer_status_details'
+        );
+      }
 
-      for (let i = 0; i < dataset.rows.length; i++) {
-        const row = dataset.rows[i];
-        const statusVal = statusCol ? (row[statusCol] || '').trim().toLowerCase() : '';
+      for (let i = 0; i < dataset.rowTuples.length; i++) {
+        const tuple = dataset.rowTuples[i];
+        const statusVal =
+          statusColIdx >= 0 ? (tuple[statusColIdx] || '').trim().toLowerCase() : '';
         if (statusVal === '0 served cold') {
-          zeroServedRows.push(row);
+          zeroServedTuples.push(tuple);
           zeroServedMsisdns.push(allMsisdns[i] || '');
         } else {
-          retentionRows.push(row);
+          retentionTuples.push(tuple);
           retentionMsisdns.push(allMsisdns[i] || '');
         }
       }
@@ -484,13 +474,13 @@ function applyPostProcessingRules(
     cachedLeadDatasets.retention_lead = {
       id: 'retention_lead',
       columns: dataset.columns,
-      rows: retentionRows,
+      rowTuples: retentionTuples,
       rowMsisdns: retentionMsisdns,
     };
     cachedLeadDatasets.zero_served_lead = {
       id: 'zero_served_lead',
       columns: dataset.columns,
-      rows: zeroServedRows,
+      rowTuples: zeroServedTuples,
       rowMsisdns: zeroServedMsisdns,
     };
     return dataset;
@@ -501,25 +491,22 @@ function applyPostProcessingRules(
       cachedLeadDatasets.plus_80_sec_lead = {
         id: 'plus_80_sec_lead',
         columns: dataset.columns,
-        rows: dataset.rows,
+        rowTuples: dataset.rowTuples,
         rowMsisdns: precomputed.rowMsisdns,
       };
       return dataset;
     }
 
-    const mappedRows = dataset.rows.filter(
-      (row) => row.CLM_Mapping === 'plus_80_sec_lead'
-    );
+    const clmIdx = dataset.columns.indexOf('CLM_Mapping');
+    const mappedTuples =
+      clmIdx >= 0
+        ? dataset.rowTuples.filter((tuple) => tuple[clmIdx] === 'plus_80_sec_lead')
+        : dataset.rowTuples;
     cachedLeadDatasets.plus_80_sec_lead = {
       id: 'plus_80_sec_lead',
       columns: dataset.columns,
-      rows: mappedRows,
-      rowMsisdns: extractRowNormalizedMsisdns(
-        dataset.columns,
-        mappedRows,
-        dataset.segment,
-        dataset.key
-      ),
+      rowTuples: mappedTuples,
+      rowMsisdns: extractRowNormalizedMsisdns(dataset.columns, mappedTuples),
     };
     return dataset;
   }
@@ -537,189 +524,16 @@ function applyPostProcessingRules(
     cachedLeadDatasets[leadId] = {
       id: leadId,
       columns: dataset.columns,
-      rows: dataset.rows,
+      rowTuples: dataset.rowTuples,
       rowMsisdns:
         precomputed?.rowMsisdns ??
-        extractRowNormalizedMsisdns(
-          dataset.columns,
-          dataset.rows,
-          dataset.segment,
-          dataset.key
-        ),
+        extractRowNormalizedMsisdns(dataset.columns, dataset.rowTuples),
     };
   }
   return dataset;
 }
 
 const CONVERT_TO_CSV_XLSX_KEYS = new Set<string>(['main_cohort', 'internal_cold_raw']);
-
-async function parseExcelBytesViaCsvFirst(
-  def: PathFieldDefinition,
-  targetPath: string,
-  bytes: Uint8Array,
-  fileName: string,
-  startTime: number,
-  onProgress?: ProgressCallback
-): Promise<FileLoadResult> {
-  let simPct = 26.0;
-  onProgress?.(simPct, 'Loading workbook');
-  await nextFrame();
-
-  const ticker = window.setInterval(() => {
-    simPct = Math.min(44.8, roundDecimalPct(simPct + 1.3));
-    onProgress?.(simPct, 'Loading workbook');
-  }, 55);
-
-  let workbook: XLSX.WorkBook;
-  try {
-    workbook = XLSX.read(bytes, {
-      type: 'array',
-      dense: true,
-      cellStyles: false,
-      cellFormula: false,
-      cellHTML: false,
-    });
-  } finally {
-    window.clearInterval(ticker);
-  }
-
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) {
-    throw new Error(`No worksheets found in ${fileName}`);
-  }
-
-  // Step 1: Convert XLSX sheet into CSV format in memory
-  let convPct = 46.0;
-  onProgress?.(convPct, 'Converting XLSX to CSV');
-  await nextFrame();
-
-  const convTicker = window.setInterval(() => {
-    convPct = Math.min(57.6, roundDecimalPct(convPct + 1.2));
-    onProgress?.(convPct, 'Converting XLSX to CSV');
-  }, 55);
-
-  let convertedCsvText = '';
-  try {
-    convertedCsvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName], {
-      FS: ',',
-      RS: '\n',
-      blankrows: false,
-    });
-  } finally {
-    window.clearInterval(convTicker);
-  }
-
-  onProgress?.(60.0, 'Reading converted CSV');
-  await nextFrame();
-
-  // Step 2: Read & parse from that converted CSV
-  const parsedFromCsv = parseCsvRawWithPapa(convertedCsvText, { autoSep: false });
-  onProgress?.(68.5, 'Parsing converted CSV');
-  await nextFrame();
-
-  // Step 3: Normalize rows incrementally & apply downstream split/mapping rules
-  const normalized = await normalizeRecordsIncremental(
-    parsedFromCsv.rawRows,
-    68.5,
-    99.2,
-    onProgress,
-    'Applying lead rules'
-  );
-
-  const dataset: CachedSourceDataset = {
-    key: def.key,
-    segment: def.segment,
-    columns: normalized.columns,
-    rows: normalized.rows,
-  };
-  applyPostProcessingRules(def, dataset);
-  onProgress?.(100, 'Done');
-
-  return {
-    key: def.key,
-    segment: def.segment,
-    fileType: def.fileType,
-    path: targetPath,
-    status: 'success',
-    rowCount: normalized.rows.length,
-    loadTimeMs: Math.round(performance.now() - startTime),
-    columns: normalized.columns,
-    detectedSeparator: ',',
-    sourceMode: 'browser_upload',
-    uploadedFileName: fileName,
-  };
-}
-
-async function parseAllCityColdViaCleanCsv(
-  def: PathFieldDefinition,
-  targetPath: string,
-  bytes: Uint8Array,
-  fileName: string,
-  startTime: number,
-  onProgress?: ProgressCallback
-): Promise<FileLoadResult> {
-  // Step 1: Decode raw latin1 bytes & auto-detect original delimiter
-  onProgress?.(26.5, 'Decoding latin1 CSV');
-  await nextFrame();
-
-  const rawText = new TextDecoder('iso-8859-1').decode(bytes);
-  onProgress?.(32.0, 'Detecting delimiter');
-  await nextFrame();
-
-  const parsedRaw = parseCsvRawWithPapa(rawText, { autoSep: true });
-  onProgress?.(44.0, 'Converting to clean CSV');
-  await nextFrame();
-
-  // Step 2: Convert / standardize into a clean UTF-8 comma-separated CSV buffer
-  const cleanCsvText = await serializeRawRowsToCleanCsvIncremental(
-    parsedRaw.rawRows,
-    44.0,
-    66.0,
-    onProgress,
-    'Converting to clean CSV'
-  );
-
-  const cleanCsvBuffer = new TextEncoder().encode(cleanCsvText);
-  onProgress?.(70.5, 'Reading converted CSV');
-  await nextFrame();
-
-  // Step 3: Read & parse directly from the converted clean CSV buffer
-  const standardizedText = new TextDecoder('utf-8').decode(cleanCsvBuffer);
-  const parsedClean = parseCsvRawWithPapa(standardizedText, { autoSep: false });
-  onProgress?.(77.5, 'Parsing converted CSV');
-  await nextFrame();
-
-  const normalized = await normalizeRecordsIncremental(
-    parsedClean.rawRows,
-    77.5,
-    99.2,
-    onProgress,
-    'Finalizing external_aqn_lead'
-  );
-
-  const dataset: CachedSourceDataset = {
-    key: def.key,
-    segment: def.segment,
-    columns: normalized.columns,
-    rows: normalized.rows,
-  };
-  applyPostProcessingRules(def, dataset);
-  onProgress?.(100, 'Done');
-
-  return {
-    key: def.key,
-    segment: def.segment,
-    fileType: def.fileType,
-    path: targetPath,
-    status: 'success',
-    rowCount: normalized.rows.length,
-    loadTimeMs: Math.round(performance.now() - startTime),
-    columns: normalized.columns,
-    detectedSeparator: parsedRaw.detectedSeparator,
-    sourceMode: 'browser_upload',
-    uploadedFileName: fileName,
-  };
-}
 
 async function parseExcelBytesIncremental(
   def: PathFieldDefinition,
@@ -729,10 +543,6 @@ async function parseExcelBytesIncremental(
   startTime: number,
   onProgress?: ProgressCallback
 ): Promise<FileLoadResult> {
-  if (CONVERT_TO_CSV_XLSX_KEYS.has(def.key)) {
-    return parseExcelBytesViaCsvFirst(def, targetPath, bytes, fileName, startTime, onProgress);
-  }
-
   let simPct = 36.0;
   onProgress?.(simPct, 'Loading workbook');
   await nextFrame();
@@ -747,6 +557,7 @@ async function parseExcelBytesIncremental(
     workbook = XLSX.read(bytes, {
       type: 'array',
       dense: true,
+      cellDates: true,
       cellStyles: false,
       cellFormula: false,
       cellHTML: false,
@@ -790,29 +601,46 @@ async function parseExcelBytesIncremental(
     onProgress?.(78.0, 'Normalizing rows');
     await nextFrame();
 
-    const combined: Array<Record<string, unknown>> = new Array(sheet1Raw.length + sheet2Raw.length);
-    for (let i = 0; i < sheet1Raw.length; i++) {
-      combined[i] = { ...sheet1Raw[i], call_status: 'Dialed' };
-    }
-    for (let i = 0; i < sheet2Raw.length; i++) {
-      combined[sheet1Raw.length + i] = { ...sheet2Raw[i], call_status: 'Answered' };
-    }
-
-    const normalized = await normalizeRecordsIncremental(
-      combined,
+    const ds1 = await normalizeRecordsToTuplesIncremental(
+      sheet1Raw,
       78.0,
-      99.2,
+      88.0,
       onProgress,
-      'Normalizing rows',
-      undefined,
-      ['call_status']
+      'Normalizing Dialed rows',
+      [{ name: 'call_status', value: 'Dialed' }]
     );
+    const ds2 = await normalizeRecordsToTuplesIncremental(
+      sheet2Raw,
+      88.0,
+      98.5,
+      onProgress,
+      'Normalizing Answered rows',
+      [{ name: 'call_status', value: 'Answered' }]
+    );
+
+    const colSet = new Set<string>(ds1.columns);
+    for (const c of ds2.columns) colSet.add(c);
+    const columns = Array.from(colSet);
+    const ds1Map = ds1.columns.map((c) => columns.indexOf(c));
+    const ds2Map = ds2.columns.map((c) => columns.indexOf(c));
+    const rowTuples: string[][] = [];
+
+    for (const src of ds1.rowTuples) {
+      const aligned = new Array<string>(columns.length).fill('');
+      for (let i = 0; i < ds1Map.length; i++) aligned[ds1Map[i]] = src[i] ?? '';
+      rowTuples.push(aligned);
+    }
+    for (const src of ds2.rowTuples) {
+      const aligned = new Array<string>(columns.length).fill('');
+      for (let i = 0; i < ds2Map.length; i++) aligned[ds2Map[i]] = src[i] ?? '';
+      rowTuples.push(aligned);
+    }
 
     const dataset: CachedSourceDataset = {
       key: def.key,
       segment: def.segment,
-      columns: normalized.columns,
-      rows: normalized.rows,
+      columns,
+      rowTuples,
     };
     applyPostProcessingRules(def, dataset);
     onProgress?.(100, 'Done');
@@ -823,11 +651,11 @@ async function parseExcelBytesIncremental(
       fileType: def.fileType,
       path: targetPath,
       status: 'success',
-      rowCount: normalized.rows.length,
+      rowCount: rowTuples.length,
       loadTimeMs: Math.round(performance.now() - startTime),
-      columns: normalized.columns,
-      dialedCount: sheet1Raw.length,
-      answeredCount: sheet2Raw.length,
+      columns,
+      dialedCount: ds1.rowTuples.length,
+      answeredCount: ds2.rowTuples.length,
       sourceMode: 'browser_upload',
       uploadedFileName: fileName,
     };
@@ -845,27 +673,25 @@ async function parseExcelBytesIncremental(
   await nextFrame();
 
   const isPlus45 = def.key === 'plus_45';
-  const normalized = await normalizeRecordsIncremental(
+  const normalized = await normalizeRecordsToTuplesIncremental(
     rawRows,
     74.0,
     99.2,
     onProgress,
     'Normalizing rows',
+    undefined,
     isPlus45
-      ? (row) => {
-          row.CLM_Mapping = 'plus_80_sec_lead';
-        }
-      : undefined,
-    isPlus45 ? ['CLM_Mapping'] : undefined
   );
 
   const dataset: CachedSourceDataset = {
     key: def.key,
     segment: def.segment,
     columns: normalized.columns,
-    rows: normalized.rows,
+    rowTuples: normalized.rowTuples,
   };
-  const finalDataset = applyPostProcessingRules(def, dataset);
+  const finalDataset = applyPostProcessingRules(def, dataset, {
+    plus45Canonicalized: isPlus45,
+  });
   onProgress?.(100, 'Done');
 
   return {
@@ -874,7 +700,7 @@ async function parseExcelBytesIncremental(
     fileType: def.fileType,
     path: targetPath,
     status: 'success',
-    rowCount: finalDataset.rows.length,
+    rowCount: finalDataset.rowTuples.length,
     loadTimeMs: Math.round(performance.now() - startTime),
     columns: finalDataset.columns,
     sourceMode: 'browser_upload',
@@ -884,7 +710,7 @@ async function parseExcelBytesIncremental(
 
 interface WorkerTaskResult {
   columns: string[];
-  rows: Array<Record<string, string>>;
+  rowTuples: string[][];
   detectedSeparator?: string;
   dialedCount?: number;
   answeredCount?: number;
@@ -893,13 +719,14 @@ interface WorkerTaskResult {
   callRecords?: PreParsedCallRecord[];
   callHasDateCol?: boolean;
   zeroServedMask?: Uint8Array;
+  neverAnsMsisdns?: string[];
 }
 
 export function getWorkerConcurrency(): number {
   if (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) {
-    return Math.min(6, Math.max(3, navigator.hardwareConcurrency));
+    return Math.min(16, Math.max(8, navigator.hardwareConcurrency * 2));
   }
-  return 4;
+  return 8;
 }
 
 interface ActiveWorkerSlot {
@@ -928,7 +755,7 @@ function createWorkerSlot(): ActiveWorkerSlot {
 
 export function warmParseWorkerPool(): void {
   if (typeof Worker === 'undefined') return;
-  const targetWarm = Math.min(3, getWorkerConcurrency());
+  const targetWarm = Math.min(6, getWorkerConcurrency());
   while (allWorkerSlots.size < targetWarm) {
     idleWorkerSlots.push(createWorkerSlot());
   }
@@ -1041,7 +868,6 @@ async function runParseWorkerTask(
       if (settled) return;
       settled = true;
       cleanupListeners();
-      // Terminate all workers immediately so any heavy synchronous XLSX.read stops right away
       terminateWorkerPool();
       reject(new DOMException('Cancelled', 'AbortError'));
     };
@@ -1077,7 +903,7 @@ async function runParseWorkerTask(
         releaseWorkerSlot(slot);
         resolve({
           columns: msg.columns,
-          rows: msg.rows,
+          rowTuples: msg.rowTuples,
           detectedSeparator: msg.detectedSeparator,
           dialedCount: msg.dialedCount,
           answeredCount: msg.answeredCount,
@@ -1086,6 +912,7 @@ async function runParseWorkerTask(
           callRecords: msg.callRecords,
           callHasDateCol: msg.callHasDateCol,
           zeroServedMask: msg.zeroServedMask,
+          neverAnsMsisdns: msg.neverAnsMsisdns,
         });
         return;
       }
@@ -1125,6 +952,7 @@ function getWorkerComputeFlags(
   computeUniqueMsisdns: boolean;
   computeCallRecords: boolean;
   computeMainCohortSplit: boolean;
+  computeNeverAnsMsisdns: boolean;
 } {
   if (key === 'previous_month') {
     return {
@@ -1132,6 +960,16 @@ function getWorkerComputeFlags(
       computeUniqueMsisdns: false,
       computeCallRecords: true,
       computeMainCohortSplit: false,
+      computeNeverAnsMsisdns: false,
+    };
+  }
+  if (key.toLowerCase() === 'call_mapping_data') {
+    return {
+      computeRowMsisdns: false,
+      computeUniqueMsisdns: false,
+      computeCallRecords: false,
+      computeMainCohortSplit: false,
+      computeNeverAnsMsisdns: true,
     };
   }
   const isDnd = DND_EXCLUDE_SPECS.some((s) => s.sourceKey === key);
@@ -1156,6 +994,7 @@ function getWorkerComputeFlags(
     computeUniqueMsisdns: isDnd || isLeadSummary || isCustomMsisdnSegment,
     computeCallRecords: false,
     computeMainCohortSplit: key === 'main_cohort',
+    computeNeverAnsMsisdns: false,
   };
 }
 
@@ -1179,11 +1018,16 @@ export async function processLocalFileClient(
     const isConvertXlsx = CONVERT_TO_CSV_XLSX_KEYS.has(def.key);
     const isAllCityCold = def.key === 'external_cold_main_raw';
     const lowerName = file.name.toLowerCase();
+    const isExcelExt =
+      lowerName.endsWith('.xlsx') ||
+      lowerName.endsWith('.xls') ||
+      lowerName.endsWith('.xlsb');
     const isCsv =
-      def.fileType === 'CSV' ||
-      def.fileType === 'GOOGLE SHEET - AUTO' ||
-      lowerName.endsWith('.csv') ||
-      lowerName.endsWith('.txt');
+      !isExcelExt &&
+      (def.fileType === 'CSV' ||
+        def.fileType === 'GOOGLE SHEET - AUTO' ||
+        lowerName.endsWith('.csv') ||
+        lowerName.endsWith('.txt'));
 
     if (typeof Worker !== 'undefined') {
       const computeFlags = getWorkerComputeFlags(def.key, def.segment, def.isCustom);
@@ -1204,7 +1048,7 @@ export async function processLocalFileClient(
           ...computeFlags,
         },
         4.0,
-        isCsv ? 'Parsing CSV' : 'Loading workbook',
+        isCsv ? 'Streaming CSV' : 'Loading workbook',
         onProgress,
         signal
       );
@@ -1217,7 +1061,7 @@ export async function processLocalFileClient(
         key: def.key,
         segment: def.segment,
         columns: workerOut.columns,
-        rows: workerOut.rows,
+        rowTuples: workerOut.rowTuples,
       };
       const finalDataset = applyPostProcessingRules(def, dataset, {
         rowMsisdns: workerOut.rowMsisdns,
@@ -1225,6 +1069,7 @@ export async function processLocalFileClient(
         callRecords: workerOut.callRecords,
         callHasDateCol: workerOut.callHasDateCol,
         zeroServedMask: workerOut.zeroServedMask,
+        neverAnsMsisdns: workerOut.neverAnsMsisdns,
         plus45Canonicalized: def.key === 'plus_45',
       });
       onProgress?.(100, 'Done', totalSteps);
@@ -1235,7 +1080,7 @@ export async function processLocalFileClient(
         fileType: def.fileType,
         path: targetPath,
         status: 'success',
-        rowCount: finalDataset.rows.length,
+        rowCount: finalDataset.rowTuples.length,
         loadTimeMs: Math.round(performance.now() - start),
         columns: finalDataset.columns,
         detectedSeparator: workerOut.detectedSeparator,
@@ -1248,40 +1093,32 @@ export async function processLocalFileClient(
 
     // Main-thread fallback when Web Workers are unavailable
     const bytes = await readFileBytesFast(file, onProgress, 'Reading file', signal);
-    if (isAllCityCold && isCsv) {
-      const res = await parseAllCityColdViaCleanCsv(def, targetPath, bytes, file.name, start, onProgress);
-      onProgress?.(100, 'Done', totalSteps);
-      return res;
-    }
-
     if (isCsv) {
-      const decoder = new TextDecoder('utf-8');
+      const decoder = new TextDecoder(isAllCityCold ? 'iso-8859-1' : 'utf-8');
       onProgress?.(38.5, 'Decoding CSV');
       const text = decoder.decode(bytes);
       onProgress?.(46.0, 'Parsing CSV');
       const parsedRaw = parseCsvRawWithPapa(text, { autoSep: true });
       const isPlus45 = def.key === 'plus_45';
-      const normalized = await normalizeRecordsIncremental(
+      const normalized = await normalizeRecordsToTuplesIncremental(
         parsedRaw.rawRows,
         58.0,
         99.2,
         onProgress,
         isPlus45 ? 'Mapping CLM_Mapping' : 'Normalizing rows',
+        undefined,
         isPlus45
-          ? (row) => {
-              row.CLM_Mapping = 'plus_80_sec_lead';
-            }
-          : undefined,
-        isPlus45 ? ['CLM_Mapping'] : undefined
       );
 
       const dataset: CachedSourceDataset = {
         key: def.key,
         segment: def.segment,
         columns: normalized.columns,
-        rows: normalized.rows,
+        rowTuples: normalized.rowTuples,
       };
-      const finalDataset = applyPostProcessingRules(def, dataset);
+      const finalDataset = applyPostProcessingRules(def, dataset, {
+        plus45Canonicalized: isPlus45,
+      });
       onProgress?.(100, 'Done', totalSteps);
 
       return {
@@ -1290,7 +1127,7 @@ export async function processLocalFileClient(
         fileType: def.fileType,
         path: targetPath,
         status: 'success',
-        rowCount: finalDataset.rows.length,
+        rowCount: finalDataset.rowTuples.length,
         loadTimeMs: Math.round(performance.now() - start),
         columns: finalDataset.columns,
         detectedSeparator: parsedRaw.detectedSeparator,
@@ -1299,7 +1136,14 @@ export async function processLocalFileClient(
       };
     }
 
-    const res = await parseExcelBytesIncremental(def, targetPath, bytes, file.name, start, onProgress);
+    const res = await parseExcelBytesIncremental(
+      def,
+      targetPath,
+      bytes,
+      file.name,
+      start,
+      onProgress
+    );
     onProgress?.(100, 'Done', totalSteps);
     return res;
   } catch (err) {
@@ -1320,6 +1164,112 @@ export async function processLocalFileClient(
       sourceMode: 'browser_upload',
       uploadedFileName: file.name,
     };
+  }
+}
+
+async function fetchCsvUrlAsFile(
+  url: string,
+  onProgress?: ProgressCallback,
+  signal?: AbortSignal,
+  stageLabel = 'Downloading CSV'
+): Promise<File> {
+  const controller = new AbortController();
+  const INACTIVITY_TIMEOUT_MS = 60000;
+  let timeoutId = window.setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+
+  const resetInactivityTimer = () => {
+    window.clearTimeout(timeoutId);
+    timeoutId = window.setTimeout(() => controller.abort(), INACTIVITY_TIMEOUT_MS);
+  };
+
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      mode: 'cors',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${response.statusText} fetching Google Sheet CSV`);
+    }
+
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      throw new Error(
+        'Google Sheet returned HTML instead of CSV. Ensure sharing is set to "Anyone with the link can view".'
+      );
+    }
+
+    const contentLength = Number(response.headers.get('content-length') || '0');
+
+    if (response.body) {
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+      let received = 0;
+      let streamPct = 5.0;
+      let lastReportAt = 0;
+      let checkedHtmlHeader = false;
+
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new DOMException('Cancelled', 'AbortError');
+        }
+        resetInactivityTimer();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          if (!checkedHtmlHeader) {
+            checkedHtmlHeader = true;
+            const headSample = new TextDecoder('utf-8')
+              .decode(value.subarray(0, Math.min(value.byteLength, 512)))
+              .trimStart()
+              .toLowerCase();
+            if (headSample.startsWith('<!doctype html') || headSample.startsWith('<html')) {
+              await reader.cancel().catch(() => {});
+              throw new Error(
+                'Google Sheet returned HTML instead of CSV. Ensure sharing is set to "Anyone with the link can view".'
+              );
+            }
+          }
+          received += value.byteLength;
+          chunks.push(new Uint8Array(value));
+          const now = performance.now();
+          if (now - lastReportAt >= 50) {
+            lastReportAt = now;
+            if (contentLength > 0) {
+              streamPct = roundDecimalPct(5.0 + Math.min(1, received / contentLength) * 45.0);
+            } else {
+              streamPct = Math.min(48.5, roundDecimalPct(streamPct + 2.0));
+            }
+            onProgress?.(streamPct, stageLabel, 0);
+          }
+        }
+      }
+
+      return new File(chunks, 'sheet.csv', { type: 'text/csv;charset=utf-8' });
+    }
+
+    onProgress?.(25.0, stageLabel, 0);
+    const blob = await response.blob();
+    const headText = (await blob.slice(0, 512).text()).trimStart().toLowerCase();
+    if (headText.startsWith('<!doctype html') || headText.startsWith('<html')) {
+      throw new Error(
+        'Google Sheet returned HTML instead of CSV. Ensure sharing is set to "Anyone with the link can view".'
+      );
+    }
+    return new File([blob], 'sheet.csv', { type: 'text/csv;charset=utf-8' });
+  } finally {
+    window.clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -1354,99 +1304,26 @@ export async function processGoogleSheetClient(
     }
 
     onProgress?.(2.0, 'Fetching Google Sheet', 0);
-
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-    let response: Response;
-    try {
-      response = await fetch(trimmedUrl, {
-        method: 'GET',
-        mode: 'cors',
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-    } finally {
-      window.clearTimeout(timeoutId);
-      signal?.removeEventListener('abort', onExternalAbort);
-    }
+    const csvFile = await fetchCsvUrlAsFile(trimmedUrl, onProgress, signal, 'Downloading CSV');
 
     if (signal?.aborted) {
       throw new DOMException('Cancelled', 'AbortError');
     }
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} ${response.statusText} fetching Google Sheet CSV`);
-    }
-
-    const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    const contentLength = Number(response.headers.get('content-length') || '0');
-
-    let csvText = '';
-    if (response.body) {
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let received = 0;
-      let streamPct = 5.0;
-      let lastReportAt = 0;
-
-      while (true) {
-        if (signal?.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new DOMException('Cancelled', 'AbortError');
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          received += value.byteLength;
-          csvText += decoder.decode(value, { stream: true });
-          const now = performance.now();
-          if (now - lastReportAt >= 50) {
-            lastReportAt = now;
-            if (contentLength > 0) {
-              streamPct = roundDecimalPct(5.0 + Math.min(1, received / contentLength) * 45.0);
-            } else {
-              streamPct = Math.min(48.5, roundDecimalPct(streamPct + 3.0));
-            }
-            onProgress?.(streamPct, 'Downloading CSV', 0);
-          }
-        }
-      }
-      csvText += decoder.decode();
-    } else {
-      onProgress?.(25.0, 'Downloading CSV', 0);
-      csvText = await response.text();
-    }
-
-    if (signal?.aborted) {
-      throw new DOMException('Cancelled', 'AbortError');
-    }
-
-    onProgress?.(52.0, 'Parsing CSV', 1);
-
-    if (
-      contentType.includes('text/html') ||
-      csvText.trimStart().toLowerCase().startsWith('<!doctype html') ||
-      csvText.trimStart().toLowerCase().startsWith('<html')
-    ) {
-      throw new Error(
-        'Google Sheet returned HTML instead of CSV. Ensure sharing is set to "Anyone with the link can view".'
-      );
-    }
+    onProgress?.(52.0, 'Streaming CSV', 1);
 
     let columns: string[] = [];
-    let rows: Array<Record<string, string>> = [];
+    let rowTuples: string[][] = [];
     let detectedSeparator = ',';
     let uniqueMsisdns: string[] | undefined;
+    let neverAnsMsisdns: string[] | undefined;
 
     if (typeof Worker !== 'undefined') {
       const computeFlags = getWorkerComputeFlags(def.key, def.segment, def.isCustom);
       const workerOut = await runParseWorkerTask(
-        { kind: 'csv_standard', text: csvText, ...computeFlags },
+        { kind: 'csv_standard', file: csvFile, ...computeFlags },
         52.0,
-        'Parsing CSV',
+        'Streaming CSV',
         (pct, stage) => {
           const step = pct >= 70 ? 2 : 1;
           onProgress?.(pct, stage, step);
@@ -1454,15 +1331,17 @@ export async function processGoogleSheetClient(
         signal
       );
       columns = workerOut.columns;
-      rows = workerOut.rows;
+      rowTuples = workerOut.rowTuples;
       detectedSeparator = workerOut.detectedSeparator || ',';
       uniqueMsisdns = workerOut.uniqueMsisdns;
+      neverAnsMsisdns = workerOut.neverAnsMsisdns;
     } else {
+      const csvText = await csvFile.text();
       const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: false });
       detectedSeparator = parsedRaw.detectedSeparator;
       onProgress?.(60.0, 'Normalizing rows', 2);
 
-      const normalized = await normalizeRecordsIncremental(
+      const normalized = await normalizeRecordsToTuplesIncremental(
         parsedRaw.rawRows,
         60.0,
         99.2,
@@ -1470,7 +1349,7 @@ export async function processGoogleSheetClient(
         'Normalizing rows'
       );
       columns = normalized.columns;
-      rows = normalized.rows;
+      rowTuples = normalized.rowTuples;
     }
 
     if (signal?.aborted) {
@@ -1481,9 +1360,9 @@ export async function processGoogleSheetClient(
       key: def.key,
       segment: def.segment,
       columns,
-      rows,
+      rowTuples,
     };
-    applyPostProcessingRules(def, dataset, { uniqueMsisdns });
+    applyPostProcessingRules(def, dataset, { uniqueMsisdns, neverAnsMsisdns });
     onProgress?.(100, 'Done', totalSteps);
 
     return {
@@ -1492,7 +1371,7 @@ export async function processGoogleSheetClient(
       fileType: def.fileType,
       path: trimmedUrl,
       status: 'success',
-      rowCount: rows.length,
+      rowCount: rowTuples.length,
       loadTimeMs: Math.round(performance.now() - start),
       columns,
       detectedSeparator,
@@ -1592,6 +1471,7 @@ export function getAvailableDndOptionGroups(
       'acquisition_ans',
       'retention_dial',
       'retention_ans',
+      'never_ans_list',
       ...customExcludePathIds,
       ...customDndSources.map((s) => s.id),
     ],
@@ -1632,6 +1512,7 @@ function resolveDndCacheKey(id: MsisdnListId): MsisdnListId {
   if (lower === 'acquisition_ans') return 'acquisition_ans';
   if (lower === 'retention_dial') return 'retention_dial';
   if (lower === 'retention_ans') return 'retention_ans';
+  if (lower === 'never_ans_list') return 'never_ans_list';
   if (lower === 'main_cohort') return 'main_cohort';
   if (lower === 'new_reg') return 'new_reg';
   if (lower === 'plus_45') return 'plus_45';
@@ -1640,25 +1521,110 @@ function resolveDndCacheKey(id: MsisdnListId): MsisdnListId {
   return trimmed;
 }
 
+function getDndExcludeSets(cleanIds: MsisdnListId[]): Array<Set<string>> {
+  const sets: Array<Set<string>> = [];
+  for (let i = 0; i < cleanIds.length; i++) {
+    const dndId = resolveDndCacheKey(cleanIds[i]);
+    let set = cachedMsisdnSets[dndId] ?? cachedStaticMsisdnSets[dndId];
+    if (!set) {
+      const list = cachedMsisdnLists[dndId] ?? cachedStaticMsisdnLists[dndId];
+      if (list && list.length > 0) {
+        set = new Set(list);
+        cachedMsisdnSets[dndId] = set;
+      }
+    }
+    if (set && set.size > 0) {
+      sets.push(set);
+    }
+  }
+  return sets;
+}
+
+function getFilteredLeadCountsFast(
+  leadId: ReadyLeadListId,
+  mappedDndIds: MsisdnListId[],
+  filtersKey: string
+): { rawCount: number; rowCount: number; excludedCount: number } | null {
+  const lead = cachedLeadDatasets[leadId];
+  if (!lead) return null;
+
+  const rawCount = lead.rowTuples.length;
+  const cleanIds = mappedDndIds.filter(Boolean);
+  if (cleanIds.length === 0 || rawCount === 0) {
+    return { rawCount, rowCount: rawCount, excludedCount: 0 };
+  }
+
+  const cacheKey = `${leadId}|${cleanIds.join(',')}|${filtersKey}`;
+  const cachedCount = cachedLeadCountsCache.get(cacheKey);
+  if (cachedCount) return cachedCount;
+
+  const cachedFull = cachedLeadFilteredRowsCache.get(cacheKey);
+  if (cachedFull) {
+    const keptCount = cachedFull.indices ? cachedFull.indices.length : cachedFull.rawCount;
+    const summary = {
+      rawCount: cachedFull.rawCount,
+      rowCount: keptCount,
+      excludedCount: cachedFull.excludedCount,
+    };
+    cachedLeadCountsCache.set(cacheKey, summary);
+    return summary;
+  }
+
+  const excludeSets = getDndExcludeSets(cleanIds);
+  if (excludeSets.length === 0) {
+    const summary = { rawCount, rowCount: rawCount, excludedCount: 0 };
+    cachedLeadCountsCache.set(cacheKey, summary);
+    return summary;
+  }
+
+  let excludedCount = 0;
+  const rowMsisdns = lead.rowMsisdns;
+  const numSets = excludeSets.length;
+
+  if (numSets === 1) {
+    const s0 = excludeSets[0];
+    for (let i = 0; i < rowMsisdns.length; i++) {
+      const m = rowMsisdns[i];
+      if (m && s0.has(m)) excludedCount++;
+    }
+  } else {
+    for (let i = 0; i < rowMsisdns.length; i++) {
+      const m = rowMsisdns[i];
+      if (!m) continue;
+      for (let s = 0; s < numSets; s++) {
+        if (excludeSets[s].has(m)) {
+          excludedCount++;
+          break;
+        }
+      }
+    }
+  }
+
+  const summary = {
+    rawCount,
+    rowCount: rawCount - excludedCount,
+    excludedCount,
+  };
+  cachedLeadCountsCache.set(cacheKey, summary);
+  return summary;
+}
+
 function getFilteredLeadDataset(
   leadId: ReadyLeadListId,
   mappedDndIds: MsisdnListId[],
   filters?: CallDetailsFilterConfig
-): {
-  columns: string[];
-  rows: Array<Record<string, string>>;
-  rawCount: number;
-  excludedCount: number;
-} | null {
+): FilteredLeadEntry | null {
   const lead = cachedLeadDatasets[leadId];
   if (!lead) return null;
 
+  const rawCount = lead.rowTuples.length;
   const cleanIds = mappedDndIds.filter(Boolean);
   if (cleanIds.length === 0) {
     return {
       columns: lead.columns,
-      rows: lead.rows,
-      rawCount: lead.rows.length,
+      rowTuples: lead.rowTuples,
+      indices: null,
+      rawCount,
       excludedCount: 0,
     };
   }
@@ -1672,40 +1638,55 @@ function getFilteredLeadDataset(
   const cached = cachedLeadFilteredRowsCache.get(cacheKey);
   if (cached) return cached;
 
-  const excludeSet = new Set<string>();
-  for (const rawDndId of cleanIds) {
-    const dndId = resolveDndCacheKey(rawDndId);
-    const list = cachedMsisdnLists[dndId] ?? cachedStaticMsisdnLists[dndId] ?? [];
-    for (let i = 0; i < list.length; i++) {
-      excludeSet.add(list[i]);
-    }
-  }
-
-  if (excludeSet.size === 0) {
-    const out = {
+  const excludeSets = getDndExcludeSets(cleanIds);
+  if (excludeSets.length === 0) {
+    const out: FilteredLeadEntry = {
       columns: lead.columns,
-      rows: lead.rows,
-      rawCount: lead.rows.length,
+      rowTuples: lead.rowTuples,
+      indices: null,
+      rawCount,
       excludedCount: 0,
     };
     cachedLeadFilteredRowsCache.set(cacheKey, out);
     return out;
   }
 
-  const cleanRows: Array<Record<string, string>> = [];
-  for (let i = 0; i < lead.rows.length; i++) {
-    const msisdn = lead.rowMsisdns[i];
-    if (msisdn && excludeSet.has(msisdn)) {
-      continue;
+  const tempIndices: number[] = [];
+  const rowMsisdns = lead.rowMsisdns;
+  const numSets = excludeSets.length;
+
+  if (numSets === 1) {
+    const s0 = excludeSets[0];
+    for (let i = 0; i < rawCount; i++) {
+      const m = rowMsisdns[i];
+      if (m && s0.has(m)) continue;
+      tempIndices.push(i);
     }
-    cleanRows.push(lead.rows[i]);
+  } else {
+    for (let i = 0; i < rawCount; i++) {
+      const m = rowMsisdns[i];
+      let matched = false;
+      if (m) {
+        for (let s = 0; s < numSets; s++) {
+          if (excludeSets[s].has(m)) {
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        tempIndices.push(i);
+      }
+    }
   }
 
-  const out = {
+  const indices = Int32Array.from(tempIndices);
+  const out: FilteredLeadEntry = {
     columns: lead.columns,
-    rows: cleanRows,
-    rawCount: lead.rows.length,
-    excludedCount: lead.rows.length - cleanRows.length,
+    rowTuples: lead.rowTuples,
+    indices,
+    rawCount,
+    excludedCount: rawCount - indices.length,
   };
   cachedLeadFilteredRowsCache.set(cacheKey, out);
   return out;
@@ -1720,16 +1701,17 @@ export function getReadyLeadSummaries(
   if (filters) {
     computeClientMsisdnLists(filters, customDndSources, customPaths);
   }
+  const filtersKey = filters ? JSON.stringify(filters) : 'static';
   return READY_LEAD_SPECS.map((spec) => {
     const mappedDndIds = dndMappings?.[spec.id] ?? [];
-    const filtered = getFilteredLeadDataset(spec.id, mappedDndIds, filters);
+    const counts = getFilteredLeadCountsFast(spec.id, mappedDndIds, filtersKey);
     return {
       id: spec.id,
       sourceLabel: spec.sourceLabel,
       ruleNote: spec.ruleNote,
-      rawRowCount: filtered?.rawCount ?? 0,
-      rowCount: filtered?.rows.length ?? 0,
-      excludedCount: filtered?.excludedCount ?? 0,
+      rawRowCount: counts?.rawCount ?? 0,
+      rowCount: counts?.rowCount ?? 0,
+      excludedCount: counts?.excludedCount ?? 0,
       mappedDndIds,
       isLoaded: Boolean(cachedLeadDatasets[spec.id]),
     };
@@ -1749,14 +1731,29 @@ export type DatasetPreviewTarget =
 
 function resolveDatasetForTarget(target: DatasetPreviewTarget): {
   columns: string[];
-  rows: Array<Record<string, string>>;
+  rowTuples: string[][];
+  indices: Int32Array | null;
 } | null {
   if (target.kind === 'source') {
     const ds = cachedDatasets[target.key];
-    return ds ? { columns: ds.columns, rows: ds.rows } : null;
+    return ds ? { columns: ds.columns, rowTuples: ds.rowTuples, indices: null } : null;
   }
   const filtered = getFilteredLeadDataset(target.id, target.dndIds ?? [], target.filters);
-  return filtered ? { columns: filtered.columns, rows: filtered.rows } : null;
+  return filtered
+    ? {
+        columns: filtered.columns,
+        rowTuples: filtered.rowTuples,
+        indices: filtered.indices,
+      }
+    : null;
+}
+
+function tupleToRecord(columns: string[], tuple: string[]): Record<string, string> {
+  const rec: Record<string, string> = {};
+  for (let c = 0; c < columns.length; c++) {
+    rec[columns[c]] = tuple[c] ?? '';
+  }
+  return rec;
 }
 
 export function getDatasetPreview(
@@ -1780,18 +1777,59 @@ export function getDatasetPreview(
     };
   }
 
+  const { columns, rowTuples, indices } = ds;
+  const totalRows = indices ? indices.length : rowTuples.length;
   const trimmed = search.trim().toLowerCase();
-  const filtered = trimmed
-    ? ds.rows.filter((row) =>
-        ds.columns.some((col) => (row[col] || '').toLowerCase().includes(trimmed))
-      )
-    : ds.rows;
 
-  const totalRows = ds.rows.length;
-  const filteredRows = filtered.length;
+  let matchedIndices: number[] | null = null;
+  if (trimmed) {
+    matchedIndices = [];
+    const colCount = columns.length;
+    if (indices) {
+      for (let i = 0; i < indices.length; i++) {
+        const tuple = rowTuples[indices[i]];
+        for (let c = 0; c < colCount; c++) {
+          const val = tuple[c];
+          if (val && val.toLowerCase().includes(trimmed)) {
+            matchedIndices.push(indices[i]);
+            break;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < rowTuples.length; i++) {
+        const tuple = rowTuples[i];
+        for (let c = 0; c < colCount; c++) {
+          const val = tuple[c];
+          if (val && val.toLowerCase().includes(trimmed)) {
+            matchedIndices.push(i);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const filteredRows = matchedIndices ? matchedIndices.length : totalRows;
   const totalPages = Math.max(1, Math.ceil(filteredRows / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const startIdx = (safePage - 1) * pageSize;
+  const endIdx = Math.min(filteredRows, startIdx + pageSize);
+
+  const pageRows: Array<Record<string, string>> = [];
+  if (matchedIndices) {
+    for (let i = startIdx; i < endIdx; i++) {
+      pageRows.push(tupleToRecord(columns, rowTuples[matchedIndices[i]]));
+    }
+  } else if (indices) {
+    for (let i = startIdx; i < endIdx; i++) {
+      pageRows.push(tupleToRecord(columns, rowTuples[indices[i]]));
+    }
+  } else {
+    for (let i = startIdx; i < endIdx; i++) {
+      pageRows.push(tupleToRecord(columns, rowTuples[i]));
+    }
+  }
 
   return {
     title: target.title,
@@ -1801,40 +1839,99 @@ export function getDatasetPreview(
     totalRows,
     filteredRows,
     totalPages,
-    columns: ds.columns,
-    rows: filtered.slice(startIdx, startIdx + pageSize),
+    columns,
+    rows: pageRows,
   };
+}
+
+export function getDatasetExportBlob(target: DatasetPreviewTarget): Blob | null {
+  const ds = resolveDatasetForTarget(target);
+  if (!ds || ds.columns.length === 0) return null;
+
+  const { columns, rowTuples, indices } = ds;
+  const colCount = columns.length;
+  const totalCount = indices ? indices.length : rowTuples.length;
+  const BATCH_LINES = 8192;
+  const blobParts: BlobPart[] = [columns.map(escapeCsvCell).join(',')];
+
+  let batch: string[] = [];
+  for (let i = 0; i < totalCount; i++) {
+    const tuple = rowTuples[indices ? indices[i] : i];
+    const cells = new Array<string>(colCount);
+    for (let c = 0; c < colCount; c++) {
+      cells[c] = escapeCsvCell(tuple[c] ?? '');
+    }
+    batch.push(cells.join(','));
+    if (batch.length >= BATCH_LINES) {
+      blobParts.push('\n' + batch.join('\n'));
+      batch = [];
+    }
+  }
+  if (batch.length > 0) {
+    blobParts.push('\n' + batch.join('\n'));
+  }
+
+  return new Blob(blobParts, { type: 'text/csv;charset=utf-8;' });
 }
 
 export function getDatasetExportCsv(target: DatasetPreviewTarget): string {
   const ds = resolveDatasetForTarget(target);
   if (!ds || ds.columns.length === 0) return '';
-  const lines: string[] = [ds.columns.map(escapeCsvCell).join(',')];
-  for (const row of ds.rows) {
-    lines.push(ds.columns.map((col) => escapeCsvCell(row[col] ?? '')).join(','));
+  const { columns, rowTuples, indices } = ds;
+  const colCount = columns.length;
+  const totalCount = indices ? indices.length : rowTuples.length;
+  const lines: string[] = new Array(totalCount + 1);
+  lines[0] = columns.map(escapeCsvCell).join(',');
+  for (let i = 0; i < totalCount; i++) {
+    const tuple = rowTuples[indices ? indices[i] : i];
+    const cells = new Array<string>(colCount);
+    for (let c = 0; c < colCount; c++) {
+      cells[c] = escapeCsvCell(tuple[c] ?? '');
+    }
+    lines[i + 1] = cells.join(',');
   }
   return lines.join('\n');
 }
 
 // ---------- Page 2: MSISDN Normalization & Date Filtering (Client Memory) ----------
 
-function detectPhoneColumn(ds: CachedSourceDataset): string | null {
-  return detectPhoneColumnFromRows(ds.columns, ds.rows);
+function detectPhoneColumn(ds: CachedSourceDataset): number {
+  return detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
 }
 
-function detectDateColumn(ds: CachedSourceDataset): string | null {
-  return detectDateColumnFromRows(ds.columns, ds.rows);
+function detectDateColumn(ds: CachedSourceDataset): number {
+  return detectDateColumnFromTuples(ds.columns, ds.rowTuples);
 }
 
 function extractUniqueMsisdns(ds: CachedSourceDataset | undefined): string[] {
-  if (!ds || ds.rows.length === 0) return [];
-  const phoneCol = detectPhoneColumn(ds);
-  if (!phoneCol) return [];
+  if (!ds || ds.rowTuples.length === 0) return [];
+  const phoneColIdx = detectPhoneColumn(ds);
+  if (phoneColIdx < 0) return [];
   const seen = new Set<string>();
-  for (let i = 0; i < ds.rows.length; i++) {
-    const normalized = normalizeMsisdn11(ds.rows[i][phoneCol] || '');
+  for (let i = 0; i < ds.rowTuples.length; i++) {
+    const normalized = normalizeMsisdn11(ds.rowTuples[i]?.[phoneColIdx] || '');
     if (normalized) {
       seen.add(normalized);
+    }
+  }
+  return Array.from(seen);
+}
+
+function extractNeverAnsMsisdns(ds: CachedSourceDataset | undefined): string[] {
+  if (!ds || ds.rowTuples.length === 0) return [];
+  const phoneColIdx = detectPhoneColumn(ds);
+  const tpColIdx = ds.columns.findIndex((c) => {
+    const n = c.trim().toLowerCase();
+    return n === 'time_period' || n === 'time period';
+  });
+  if (phoneColIdx < 0 || tpColIdx < 0) return [];
+  const seen = new Set<string>();
+  for (let i = 0; i < ds.rowTuples.length; i++) {
+    const tuple = ds.rowTuples[i];
+    const tp = (tuple[tpColIdx] || '').trim().toLowerCase();
+    if (tp === 'never_answer' || tp === 'never answer') {
+      const normalized = normalizeMsisdn11(tuple[phoneColIdx] || '');
+      if (normalized) seen.add(normalized);
     }
   }
   return Array.from(seen);
@@ -1892,54 +1989,54 @@ export async function processCustomDndSourceClient(
 
     if (source.fileType === 'URL' || /^https?:\/\//i.test(source.path.trim())) {
       onProgress?.(10, 'Fetching custom DND URL');
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 20000);
-      const onExternalAbort = () => controller.abort();
-      signal?.addEventListener('abort', onExternalAbort, { once: true });
-
-      let response: Response;
-      try {
-        response = await fetch(source.path.trim(), {
-          method: 'GET',
-          mode: 'cors',
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-      } finally {
-        window.clearTimeout(timeoutId);
-        signal?.removeEventListener('abort', onExternalAbort);
-      }
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText}`);
-      }
-      const csvText = await response.text();
+      const csvFile = await fetchCsvUrlAsFile(
+        source.path.trim(),
+        onProgress,
+        signal,
+        'Downloading custom DND CSV'
+      );
       if (typeof Worker !== 'undefined') {
         const out = await runParseWorkerTask(
-          { kind: 'csv_standard', text: csvText, computeUniqueMsisdns: true },
+          { kind: 'csv_standard', file: csvFile, computeUniqueMsisdns: true },
           55,
-          'Parsing CSV',
+          'Streaming CSV',
           onProgress,
           signal
         );
         msisdns = out.uniqueMsisdns ?? [];
       } else {
+        const csvText = await csvFile.text();
         const parsedRaw = parseCsvRawWithPapa(csvText, { autoSep: true });
-        const normalized = await normalizeRecordsIncremental(parsedRaw.rawRows, 60, 95, onProgress, 'Extracting MSISDNs');
+        const normalized = await normalizeRecordsToTuplesIncremental(
+          parsedRaw.rawRows,
+          60,
+          95,
+          onProgress,
+          'Extracting MSISDNs'
+        );
         msisdns = extractUniqueMsisdns({
           key: virtualDef.key,
           segment: 'system_excludes',
           columns: normalized.columns,
-          rows: normalized.rows,
+          rowTuples: normalized.rowTuples,
         });
       }
     } else if (file) {
       const lower = file.name.toLowerCase();
-      const isCsv = source.fileType === 'CSV' || lower.endsWith('.csv') || lower.endsWith('.txt');
+      const isExcelExt =
+        lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.xlsb');
+      const isCsv =
+        !isExcelExt &&
+        (source.fileType === 'CSV' || lower.endsWith('.csv') || lower.endsWith('.txt'));
       if (typeof Worker !== 'undefined') {
         const out = await runParseWorkerTask(
-          { kind: isCsv ? 'csv_standard' : 'xlsx_single', file, computeUniqueMsisdns: true },
+          {
+            kind: isCsv ? 'csv_standard' : 'xlsx_single',
+            file,
+            computeUniqueMsisdns: true,
+          },
           10,
-          isCsv ? 'Parsing CSV' : 'Decoding XLSX',
+          isCsv ? 'Streaming CSV' : 'Decoding XLSX',
           onProgress,
           signal
         );
@@ -1947,36 +2044,52 @@ export async function processCustomDndSourceClient(
       } else {
         const bytes = await readFileBytesFast(file, onProgress, 'Reading file', signal);
         let columns: string[] = [];
-        let rows: Array<Record<string, string>> = [];
+        let rowTuples: string[][] = [];
         if (isCsv) {
           const text = new TextDecoder('utf-8').decode(bytes);
           const parsedRaw = parseCsvRawWithPapa(text, { autoSep: true });
-          const normalized = await normalizeRecordsIncremental(parsedRaw.rawRows, 45, 95, onProgress, 'Extracting MSISDNs');
+          const normalized = await normalizeRecordsToTuplesIncremental(
+            parsedRaw.rawRows,
+            45,
+            95,
+            onProgress,
+            'Extracting MSISDNs'
+          );
           columns = normalized.columns;
-          rows = normalized.rows;
+          rowTuples = normalized.rowTuples;
         } else {
           const workbook = XLSX.read(bytes, {
             type: 'array',
             dense: true,
+            cellDates: true,
             cellStyles: false,
             cellFormula: false,
             cellHTML: false,
           });
           const firstSheet = workbook.SheetNames[0];
           if (!firstSheet) throw new Error(`No worksheets found in ${file.name}`);
-          const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheet], {
-            defval: '',
-            raw: false,
-          });
-          const normalized = await normalizeRecordsIncremental(rawRows, 65, 95, onProgress, 'Extracting MSISDNs');
+          const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+            workbook.Sheets[firstSheet],
+            {
+              defval: '',
+              raw: false,
+            }
+          );
+          const normalized = await normalizeRecordsToTuplesIncremental(
+            rawRows,
+            65,
+            95,
+            onProgress,
+            'Extracting MSISDNs'
+          );
           columns = normalized.columns;
-          rows = normalized.rows;
+          rowTuples = normalized.rowTuples;
         }
         msisdns = extractUniqueMsisdns({
           key: virtualDef.key,
           segment: 'system_excludes',
           columns,
-          rows,
+          rowTuples,
         });
       }
     } else {
@@ -1984,7 +2097,9 @@ export async function processCustomDndSourceClient(
     }
 
     cachedStaticMsisdnLists[source.id] = msisdns;
+    cachedStaticMsisdnSets[source.id] = new Set(msisdns);
     cachedFilterCache = null;
+    cachedLeadCountsCache.clear();
     cachedLeadFilteredRowsCache.clear();
     onProgress?.(100, 'Done');
     return { rowCount: msisdns.length };
@@ -2097,6 +2212,14 @@ export function computeClientMsisdnLists(
   nextLists.retention_dial = Array.from(retDialSet);
   nextLists.retention_ans = Array.from(retAnsSet);
 
+  cachedMsisdnSets = {
+    ...cachedStaticMsisdnSets,
+    acquisition_dial: acqDialSet,
+    acquisition_ans: acqAnsSet,
+    retention_dial: retDialSet,
+    retention_ans: retAnsSet,
+  };
+
   const callSpecs: Array<{ id: DndListId; label: string }> = [
     { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.acquisition_dial.days}d)` },
     { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.acquisition_ans.days}d)` },
@@ -2114,6 +2237,16 @@ export function computeClientMsisdnLists(
       isLoaded: Boolean(prevDs),
     });
   }
+
+  const neverAnsList = cachedStaticMsisdnLists.never_ans_list ?? [];
+  nextLists.never_ans_list = neverAnsList;
+  dndLists.push({
+    id: 'never_ans_list',
+    group: 'dnd',
+    sourceLabel: 'call_mapping_data (Time_Period IN Never_Answer)',
+    rowCount: neverAnsList.length,
+    isLoaded: Boolean(cachedDatasets.call_mapping_data),
+  });
 
   const readyMsisdnLists: MsisdnListSummary[] = [];
   for (const spec of LEAD_SOURCE_SPECS) {
@@ -2149,7 +2282,7 @@ export function computeClientMsisdnLists(
     dndLists,
     readyMsisdnLists,
     callDetailsLoaded: Boolean(prevDs),
-    callDetailsRows: prevDs?.rows.length ?? 0,
+    callDetailsRows: prevDs?.rowTuples.length ?? 0,
     computedAt: new Date().toISOString(),
   };
 

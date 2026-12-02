@@ -44,7 +44,7 @@ export const SEGMENTS: SegmentDefinition[] = [
     title: 'Segment 4: Telesales Called Customers File',
     shortLabel: 'Called Customers',
     tabLabel: 'Previous Month (Dial / Answer)',
-    description: '1 Local File',
+    description: '2 Local Files',
   },
   {
     id: 'acquisition_excludes',
@@ -164,6 +164,14 @@ export const PATH_DEFINITIONS: BuiltInPathFieldDefinition[] = [
     ruleNote: 'Sheet1 = Dialed | Sheet2 = Answered',
     defaultPath: 'H:/My Drive/Python/Telesales_Lead/Extra_File/Call_Details_For_TS_Cohort.xlsx',
   },
+  {
+    key: 'call_mapping_data',
+    segment: 'previous_month',
+    fileType: 'XLSX',
+    label: 'Call Mapping Data',
+    ruleNote: 'never_ans_list = Time_Period IN Never_Answer',
+    defaultPath: 'H:/My Drive/Python/Telesales_Lead/Extra_File/call_mapping_data.xlsx',
+  },
 
   // Segment 5: For Acquisition Lead Exclude File (2 Local Files)
   {
@@ -205,7 +213,7 @@ export const LOCAL_STORAGE_DND_MAPPINGS_KEY = 'telesales_lead_engine_dnd_mapping
 export const LOCAL_STORAGE_CUSTOM_DND_KEY = 'telesales_lead_engine_custom_dnd_v1';
 
 export function inferFileTypeFromPath(rawPath: string): FileTypeTag {
-  const trimmed = (rawPath || '').trim().toLowerCase();
+  const trimmed = (rawPath || '').trim().replace(/^["']+|["']+$/g, '').trim().toLowerCase();
   if (/^https?:\/\//.test(trimmed)) return 'GOOGLE SHEET - AUTO';
   if (trimmed.endsWith('.csv') || trimmed.endsWith('.txt')) return 'CSV';
   return 'XLSX';
@@ -402,6 +410,14 @@ export const DND_SOURCE_DEFINITIONS: DndSourceDefinition[] = [
     defaultSourceHint: 'Call_Details_For_TS_Cohort.xlsx',
     category: 'call_details',
   },
+  {
+    id: 'never_ans_list',
+    displayKey: 'never_ans_list',
+    pathKey: 'call_mapping_data',
+    label: 'Never Answer (Time_Period IN Never_Answer)',
+    defaultSourceHint: 'call_mapping_data.xlsx',
+    category: 'call_details',
+  },
 ];
 
 export const ALL_BUILT_IN_DND_IDS: DndListId[] = DND_SOURCE_DEFINITIONS.map((d) => d.id);
@@ -570,6 +586,9 @@ export function canonicalizeDndId(raw: string): MsisdnListId {
   }
   if (lower === 'external_cold_main_raw' || lower === 'external_cold') {
     return 'external_cold';
+  }
+  if (lower === 'never_ans_list') {
+    return 'never_ans_list';
   }
   const builtIn = DND_SOURCE_DEFINITIONS.find(
     (d) => d.id.toLowerCase() === lower || d.displayKey.toLowerCase() === lower

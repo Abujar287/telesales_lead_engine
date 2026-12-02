@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  FolderOpen,
   Plus,
   RotateCcw,
   Save,
@@ -25,7 +26,16 @@ import type {
   PathMap,
   ReadyLeadListId,
   SegmentId,
+  StagedMatchInfo,
 } from '../types';
+
+function stripWrappingQuotes(raw: string): string {
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+function fileStem(fileName: string): string {
+  return fileName.replace(/\.[^/.]+$/, '').trim();
+}
 
 interface PathConfigDrawerProps {
   isOpen: boolean;
@@ -34,6 +44,7 @@ interface PathConfigDrawerProps {
   customPaths: CustomPathDefinition[];
   dndMappings: Partial<LeadDndMappingMap>;
   customDndSources: CustomDndSource[];
+  stagedMatches?: Partial<Record<string, StagedMatchInfo>>;
   isSaving: boolean;
   onClose: () => void;
   onSavePaths: (
@@ -41,6 +52,7 @@ interface PathConfigDrawerProps {
     nextCustomPaths?: CustomPathDefinition[],
     options?: { keepOpen?: boolean }
   ) => Promise<void>;
+  onStageManualFile?: (key: string, file: File) => void;
   onResetDefaults: () => Promise<void>;
   onChangeDndMapping: (leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => void;
   onResetAllDndMappings: () => void;
@@ -93,7 +105,10 @@ const SOURCE_PATH_GROUPS: Array<{
   {
     id: 'previous_month',
     sourceLabel: 'Telesales Called Customers File',
-    rows: [{ key: 'previous_month', displayName: 'Call_Details_For_TS_Cohort' }],
+    rows: [
+      { key: 'previous_month', displayName: 'Call_Details_For_TS_Cohort' },
+      { key: 'call_mapping_data', displayName: 'call_mapping_data' },
+    ],
   },
 ];
 
@@ -142,16 +157,23 @@ function buildDndTextMap(
   return out;
 }
 
-export function PathConfigDrawer({
+export function PathConfigDrawer(props: PathConfigDrawerProps) {
+  if (!props.isOpen) return null;
+  return <PathConfigDrawerInner {...props} />;
+}
+
+function PathConfigDrawerInner({
   isOpen,
   initialSection = 'paths',
   paths,
   customPaths,
   dndMappings,
   customDndSources,
+  stagedMatches = {},
   isSaving,
   onClose,
   onSavePaths,
+  onStageManualFile,
   onResetDefaults,
   onChangeDndMapping,
   onResetAllDndMappings,
@@ -173,13 +195,19 @@ export function PathConfigDrawer({
   const [newPathSegment, setNewPathSegment] = useState<SegmentId>('system_excludes');
   const [newPathFileName, setNewPathFileName] = useState('');
   const [newPathValue, setNewPathValue] = useState('');
+  const [newPathPickedFile, setNewPathPickedFile] = useState<File | null>(null);
   const [newPathError, setNewPathError] = useState<string | null>(null);
   const [newDndSourceSegment, setNewDndSourceSegment] =
     useState<SegmentId>('system_excludes');
   const [newDndSourceName, setNewDndSourceName] = useState('');
   const [newDndSourcePath, setNewDndSourcePath] = useState('');
+  const [newDndPickedFile, setNewDndPickedFile] = useState<File | null>(null);
   const [newDndSourceError, setNewDndSourceError] = useState<string | null>(null);
   const [justSavedNote, setJustSavedNote] = useState<string | null>(null);
+  const rowFileInputRef = useRef<HTMLInputElement | null>(null);
+  const rowFileTargetKeyRef = useRef<{ key: string; kind: 'builtin' | 'custom' } | null>(null);
+  const newPathFileInputRef = useRef<HTMLInputElement | null>(null);
+  const newDndFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -362,9 +390,9 @@ export function PathConfigDrawer({
   }, [draftCustomPaths]);
 
   const handleAddNewPathSubmit = async () => {
-    const rawName = newPathFileName.trim();
+    const rawName = newPathFileName.trim() || (newPathPickedFile ? fileStem(newPathPickedFile.name) : '');
     const cleanKey = rawName.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_.-]/g, '');
-    const cleanPath = newPathValue.trim();
+    const cleanPath = stripWrappingQuotes(newPathValue) || (newPathPickedFile ? newPathPickedFile.name : '');
 
     let resolvedSegment: SegmentId = newPathSegment;
     let resolvedCustomSourceLabel: string | undefined;
@@ -386,11 +414,11 @@ export function PathConfigDrawer({
     }
 
     if (!cleanKey) {
-      setNewPathError('Enter a File Name (e.g. vip_dnd_list).');
+      setNewPathError('Enter a File Name (e.g. vip_dnd_list) or browse a file.');
       return;
     }
     if (!cleanPath) {
-      setNewPathError('Enter a local file path or Google Sheet CSV URL.');
+      setNewPathError('Enter a local file path, Google Sheet URL, or select a file.');
       return;
     }
     const existingBuiltIn = PATH_DEFINITIONS.some(
@@ -415,9 +443,13 @@ export function PathConfigDrawer({
 
     const nextCustom = [...draftCustomPaths, newItem];
     setDraftCustomPaths(nextCustom);
+    if (newPathPickedFile && onStageManualFile) {
+      onStageManualFile(cleanKey, newPathPickedFile);
+    }
     setNewPathFileName('');
     setNewPathValue('');
     setNewCustomSourceName('');
+    setNewPathPickedFile(null);
     if (resolvedCustomSourceLabel) {
       setNewPathSourceSelection(`custom_group:${resolvedCustomSourceLabel}`);
     }
@@ -428,16 +460,16 @@ export function PathConfigDrawer({
   };
 
   const handleAddDndSourceSubmit = async (autoSelectForLeadId?: ReadyLeadListId | null) => {
-    const rawName = newDndSourceName.trim();
+    const rawName = newDndSourceName.trim() || (newDndPickedFile ? fileStem(newDndPickedFile.name) : '');
     const cleanKey = rawName.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_.-]/g, '');
-    const cleanPath = newDndSourcePath.trim();
+    const cleanPath = stripWrappingQuotes(newDndSourcePath) || (newDndPickedFile ? newDndPickedFile.name : '');
 
     if (!cleanKey) {
-      setNewDndSourceError('Enter a Source name (e.g. vip_dnd_list).');
+      setNewDndSourceError('Enter a Source name (e.g. vip_dnd_list) or select a file.');
       return;
     }
     if (!cleanPath) {
-      setNewDndSourceError('Enter a local file path or Google Sheet CSV URL.');
+      setNewDndSourceError('Enter a local file path, Google Sheet URL, or select a file.');
       return;
     }
     const existingBuiltIn = PATH_DEFINITIONS.some(
@@ -461,8 +493,12 @@ export function PathConfigDrawer({
 
     const nextCustom = [...draftCustomPaths, newItem];
     setDraftCustomPaths(nextCustom);
+    if (newDndPickedFile && onStageManualFile) {
+      onStageManualFile(cleanKey, newDndPickedFile);
+    }
     setNewDndSourceName('');
     setNewDndSourcePath('');
+    setNewDndPickedFile(null);
     setNewDndSourceError(null);
     setShowAddDndSource(false);
     await onSavePaths(draftPaths, nextCustom, { keepOpen: true });
@@ -624,6 +660,26 @@ export function PathConfigDrawer({
 
               {showAddPath && (
                 <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-2.5">
+                  <input
+                    ref={newPathFileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        setNewPathPickedFile(file);
+                        if (!newPathFileName.trim()) {
+                          setNewPathFileName(fileStem(file.name));
+                        }
+                        if (!newPathValue.trim()) {
+                          setNewPathValue(file.name);
+                        }
+                        setNewPathError(null);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-900">Add New Source Path</span>
                     <button
@@ -631,6 +687,7 @@ export function PathConfigDrawer({
                       onClick={() => {
                         setShowAddPath(false);
                         setNewPathError(null);
+                        setNewPathPickedFile(null);
                       }}
                       className="text-[11px] text-slate-500 hover:text-slate-800"
                     >
@@ -687,14 +744,30 @@ export function PathConfigDrawer({
                       <label className="block text-[10px] font-medium text-slate-500 mb-1">
                         Path (Local File or Google Sheet URL)
                       </label>
-                      <input
-                        type="text"
-                        value={newPathValue}
-                        onChange={(e) => setNewPathValue(e.target.value)}
-                        placeholder="H:/My Drive/.../file.xlsx"
-                        aria-label="New path value"
-                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newPathValue}
+                          onChange={(e) => setNewPathValue(e.target.value)}
+                          placeholder="H:/My Drive/.../file.xlsx"
+                          aria-label="New path value"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => newPathFileInputRef.current?.click()}
+                          title="Select file from computer"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                          <span>Browse</span>
+                        </button>
+                      </div>
+                      {newPathPickedFile && (
+                        <p className="mt-1 font-mono text-[10px] font-medium text-emerald-700">
+                          Selected: {newPathPickedFile.name}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -751,6 +824,42 @@ export function PathConfigDrawer({
                   </div>
                 </div>
               )}
+
+              <input
+                ref={rowFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv,.txt"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  const target = rowFileTargetKeyRef.current;
+                  if (file && target) {
+                    if (target.kind === 'builtin') {
+                      setDraftPaths((prev) => ({
+                        ...prev,
+                        [target.key as PathKey]: prev[target.key as PathKey]?.trim()
+                          ? prev[target.key as PathKey]
+                          : file.name,
+                      }));
+                    } else {
+                      setDraftCustomPaths((prev) =>
+                        prev.map((cp) =>
+                          cp.key === target.key
+                            ? {
+                                ...cp,
+                                path: cp.path.trim() ? cp.path : file.name,
+                                fileType: inferFileTypeFromPath(cp.path.trim() || file.name),
+                              }
+                            : cp
+                        )
+                      );
+                    }
+                    onStageManualFile?.(target.key, file);
+                    flashSaved(`Selected ${file.name}`);
+                    e.target.value = '';
+                  }
+                }}
+              />
 
               <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
                 <div className="overflow-x-auto">
@@ -857,6 +966,33 @@ export function PathConfigDrawer({
                                         : 'text-slate-800'
                                     }`}
                                   />
+                                  {!isUrl && (
+                                    <>
+                                      {stagedMatches[row.key]?.file && (
+                                        <span
+                                          title={`Selected: ${stagedMatches[row.key]?.file?.name}`}
+                                          className="shrink-0 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700"
+                                        >
+                                          Selected
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          rowFileTargetKeyRef.current = {
+                                            key: row.key,
+                                            kind: row.kind,
+                                          };
+                                          rowFileInputRef.current?.click();
+                                        }}
+                                        title={`Select file for ${row.displayName}`}
+                                        aria-label={`Select file for ${row.displayName}`}
+                                        className="shrink-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                                      >
+                                        Browse
+                                      </button>
+                                    </>
+                                  )}
                                   {row.kind === 'custom' && (
                                     <button
                                       type="button"
@@ -935,6 +1071,33 @@ export function PathConfigDrawer({
                                         : 'text-slate-800'
                                     }`}
                                   />
+                                  {!isUrl && (
+                                    <>
+                                      {stagedMatches[row.key]?.file && (
+                                        <span
+                                          title={`Selected: ${stagedMatches[row.key]?.file?.name}`}
+                                          className="shrink-0 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700"
+                                        >
+                                          Selected
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          rowFileTargetKeyRef.current = {
+                                            key: row.key,
+                                            kind: 'custom',
+                                          };
+                                          rowFileInputRef.current?.click();
+                                        }}
+                                        title={`Select file for ${row.key}`}
+                                        aria-label={`Select file for ${row.key}`}
+                                        className="shrink-0 rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                                      >
+                                        Browse
+                                      </button>
+                                    </>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => void handleRemoveCustomPath(row.key)}
@@ -1048,14 +1211,50 @@ export function PathConfigDrawer({
                       <label className="block text-[10px] font-medium text-slate-500 mb-1">
                         File Path or Google Sheet URL
                       </label>
-                      <input
-                        type="text"
-                        value={newDndSourcePath}
-                        onChange={(e) => setNewDndSourcePath(e.target.value)}
-                        placeholder="H:/My Drive/.../vip_dnd.xlsx"
-                        aria-label="New DND source path"
-                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={newDndFileInputRef}
+                          type="file"
+                          accept=".xlsx,.xls,.csv,.txt"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              setNewDndPickedFile(file);
+                              if (!newDndSourceName.trim()) {
+                                setNewDndSourceName(fileStem(file.name));
+                              }
+                              if (!newDndSourcePath.trim()) {
+                                setNewDndSourcePath(file.name);
+                              }
+                              setNewDndSourceError(null);
+                              e.target.value = '';
+                            }
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={newDndSourcePath}
+                          onChange={(e) => setNewDndSourcePath(e.target.value)}
+                          placeholder="H:/My Drive/.../vip_dnd.xlsx"
+                          aria-label="New DND source path"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => newDndFileInputRef.current?.click()}
+                          title="Select file from computer"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                          <span>Browse</span>
+                        </button>
+                      </div>
+                      {newDndPickedFile && (
+                        <p className="mt-1 font-mono text-[10px] font-medium text-emerald-700">
+                          Selected: {newDndPickedFile.name}
+                        </p>
+                      )}
                     </div>
                   </div>
 

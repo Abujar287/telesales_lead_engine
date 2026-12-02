@@ -22,6 +22,7 @@ export type PathKey =
   | 'manual_exclude_xlsx'
   | 'manual_exclude'
   | 'previous_month'
+  | 'call_mapping_data'
   | 'ordered_customer'
   | 'out_of_area';
 
@@ -222,7 +223,8 @@ export type DndListId =
   | 'acquisition_dial'
   | 'acquisition_ans'
   | 'retention_dial'
-  | 'retention_ans';
+  | 'retention_ans'
+  | 'never_ans_list';
 
 export type ReadyMsisdnListId =
   | 'main_cohort'
