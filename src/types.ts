@@ -151,7 +151,31 @@ export interface PreviewTarget {
   sourceKey: string;
 }
 
-export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads' | 'final_lead';
+export type AppPage = 'loader' | 'dnd_lists' | 'ready_leads' | 'clm_wise' | 'final_lead';
+
+export type ClmMappingId =
+  | 'appliance_17_to_21'
+  | 'appliance_22_to_26'
+  | 'ac_17_to_21'
+  | 'ac_22_to_26'
+  | 'cleaning_17_to_21'
+  | 'cleaning_22_to_26'
+  | 'beauty_17_to_21'
+  | 'beauty_22_to_26'
+  | 'shifting_renovation_vehicle_healthcare_17_to_21'
+  | 'shifting_renovation_vehicle_healthcare_22_to_26'
+  | 'other_sbu_lead_17_to_21'
+  | 'other_sbu_lead_22_to_26'
+  | 'zero_served_lead_17_to_21'
+  | 'zero_served_lead_22_to_26'
+  | 'reg_this_month'
+  | 'info_call_lead'
+  | 'internal_aqn_lead'
+  | 'external_aqn_lead'
+  | 'ib_call_lead'
+  | 'plus_80_sec_lead';
+
+export type RetentionClmBucketId = ClmMappingId;
 
 export type ReadyLeadListId =
   | 'retention_lead'
@@ -162,6 +186,26 @@ export type ReadyLeadListId =
   | 'external_aqn_lead'
   | 'ib_called_non_ordered_lead'
   | 'plus_80_sec_lead';
+
+export interface ClmMappingDefinition {
+  id: ClmMappingId;
+  listName: ReadyLeadListId;
+  sourceLabel: string;
+  ruleNote: string;
+}
+
+export type RetentionClmDefinition = ClmMappingDefinition;
+
+export interface ClmMappingSummary {
+  id: ClmMappingId;
+  listName: ReadyLeadListId;
+  sourceLabel: string;
+  ruleNote: string;
+  rowCount: number;
+  isLoaded: boolean;
+}
+
+export type RetentionClmSummary = ClmMappingSummary;
 
 export interface ReadyLeadSummary {
   id: ReadyLeadListId;

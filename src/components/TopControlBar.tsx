@@ -17,6 +17,7 @@ export function TopControlBar({
     { id: 'loader', label: 'Import Data' },
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
     { id: 'ready_leads', label: 'After Exclude' },
+    { id: 'clm_wise', label: 'CLM Wise' },
     { id: 'final_lead', label: 'Final Lead' },
   ];
 

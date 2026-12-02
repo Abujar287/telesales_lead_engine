@@ -1,5 +1,7 @@
 import type {
   BuiltInPathFieldDefinition,
+  ClmMappingDefinition,
+  ClmMappingId,
   CustomDndSource,
   CustomPathDefinition,
   DndListId,
@@ -10,6 +12,8 @@ import type {
   PathKey,
   PathMap,
   ReadyLeadListId,
+  RetentionClmBucketId,
+  RetentionClmDefinition,
   SegmentDefinition,
 } from '../types';
 
@@ -247,6 +251,142 @@ export interface ReadyLeadDefinition {
   isPrimary?: boolean;
 }
 
+export const CLM_MAPPING_DEFINITIONS: ClmMappingDefinition[] = [
+  // 12 retention_lead rows
+  {
+    id: 'appliance_17_to_21',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Appliance Solution · Last_Served_Year 2017–2021',
+  },
+  {
+    id: 'appliance_22_to_26',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Appliance Solution · Last_Served_Year 2022–2026',
+  },
+  {
+    id: 'ac_17_to_21',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = AC Care · Last_Served_Year 2017–2021',
+  },
+  {
+    id: 'ac_22_to_26',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = AC Care · Last_Served_Year 2022–2026',
+  },
+  {
+    id: 'cleaning_17_to_21',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Cleaning Solution · Last_Served_Year 2017–2021',
+  },
+  {
+    id: 'cleaning_22_to_26',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Cleaning Solution · Last_Served_Year 2022–2026',
+  },
+  {
+    id: 'beauty_17_to_21',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Glow by Sheba · Last_Served_Year 2017–2021',
+  },
+  {
+    id: 'beauty_22_to_26',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Main_SBU = Glow by Sheba · Last_Served_Year 2022–2026',
+  },
+  {
+    id: 'shifting_renovation_vehicle_healthcare_17_to_21',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Renovation / Vehicle / Shifting / Health and Care · 2017–2021',
+  },
+  {
+    id: 'shifting_renovation_vehicle_healthcare_22_to_26',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Renovation / Vehicle / Shifting / Health and Care · 2022–2026',
+  },
+  {
+    id: 'other_sbu_lead_17_to_21',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Other Main_SBU · Last_Served_Year 2017–2021',
+  },
+  {
+    id: 'other_sbu_lead_22_to_26',
+    listName: 'retention_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: 'Other Main_SBU · Last_Served_Year 2022–2026',
+  },
+
+  // 2 zero_served_lead rows
+  {
+    id: 'zero_served_lead_17_to_21',
+    listName: 'zero_served_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: '0 Served cold · Last_Served_Year 2017–2021',
+  },
+  {
+    id: 'zero_served_lead_22_to_26',
+    listName: 'zero_served_lead',
+    sourceLabel: 'Main Cohort.xlsx',
+    ruleNote: '0 Served cold · Last_Served_Year 2022–2026',
+  },
+
+  // 6 acquisition leads
+  {
+    id: 'reg_this_month',
+    listName: 'new_reg_lead',
+    sourceLabel: 'new_reg.xlsx',
+    ruleNote: 'New registrations',
+  },
+  {
+    id: 'info_call_lead',
+    listName: 'info_call_lead',
+    sourceLabel: 'info_calls.xlsx',
+    ruleNote: 'Information calls',
+  },
+  {
+    id: 'internal_aqn_lead',
+    listName: 'internal_aqn_lead',
+    sourceLabel: 'Internal Cold Call Raw.xlsx',
+    ruleNote: 'Internal cold calls',
+  },
+  {
+    id: 'external_aqn_lead',
+    listName: 'external_aqn_lead',
+    sourceLabel: 'All City Cold.csv',
+    ruleNote: 'External cold calls',
+  },
+  {
+    id: 'ib_call_lead',
+    listName: 'ib_called_non_ordered_lead',
+    sourceLabel: 'ib_called_non_ordered_lead.csv',
+    ruleNote: 'Inbound called non-ordered',
+  },
+  {
+    id: 'plus_80_sec_lead',
+    listName: 'plus_80_sec_lead',
+    sourceLabel: 'plus_45.csv',
+    ruleNote: 'Duration >= 80s',
+  },
+];
+
+export const RETENTION_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
+  (d) => d.listName === 'retention_lead'
+);
+
+export const ZERO_SERVED_CLM_DEFINITIONS: ClmMappingDefinition[] = CLM_MAPPING_DEFINITIONS.filter(
+  (d) => d.listName === 'zero_served_lead'
+);
+
 export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [
   {
     id: 'retention_lead',
@@ -254,7 +394,7 @@ export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [
     defaultSourceHint: 'Main Cohort.xlsx',
     dynamicSourceHint: 'Main Cohort On ({Selected_Date}).xlsx',
     fileType: 'XLSX',
-    ruleNote: 'Customer_Status_Details != "0 Served cold"',
+    ruleNote: 'Customer_Status_Details != "0 Served cold" · 12 CLM segments',
     isPrimary: true,
   },
   {
@@ -468,15 +608,7 @@ export const INITIAL_DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
 
 // [PERSISTED_DND_MAPPINGS_START]
 export const DEFAULT_DND_MAPPINGS: LeadDndMappingMap = {
-  retention_lead: [
-    'metabase_dnd',
-    'kam',
-    'manual_exclude_xlsx',
-    'manual_exclude_gsheet',
-    'recent_ordered_customer',
-    'retention_dial',
-    'retention_ans',
-  ],
+  retention_lead: [...RETENTION_DEFAULT_DND],
   zero_served_lead: [
     'metabase_dnd',
     'kam',

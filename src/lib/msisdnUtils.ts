@@ -368,3 +368,59 @@ export function detectDateColumnFromTuples(
   }
   return bestHits > 0 ? bestIdx : -1;
 }
+
+export const RETENTION_CLM_LIST_IDS = [
+  'appliance_17_to_21',
+  'appliance_22_to_26',
+  'ac_17_to_21',
+  'ac_22_to_26',
+  'cleaning_17_to_21',
+  'cleaning_22_to_26',
+  'beauty_17_to_21',
+  'beauty_22_to_26',
+  'shifting_renovation_vehicle_healthcare_17_to_21',
+  'shifting_renovation_vehicle_healthcare_22_to_26',
+  'other_sbu_lead_17_to_21',
+  'other_sbu_lead_22_to_26',
+] as const;
+
+export function parseLastServedYear(rawVal: string): number | null {
+  const trimmed = (rawVal || '').trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (Number.isFinite(num)) {
+    const yr = Math.floor(num);
+    if (yr >= 1900 && yr <= 2100) return yr;
+  }
+  const match = /\b(19\d{2}|20\d{2})\b/.exec(trimmed);
+  if (match) {
+    return Number(match[1]);
+  }
+  return null;
+}
+
+/**
+ * Returns 1..12 matching RETENTION_CLM_LIST_IDS[idx - 1], or 255 if Last_Served_Year is outside 2017..2026.
+ */
+export function getRetentionClmBucketIndex(mainSbuRaw: string, lastServedYearRaw: string): number {
+  const year = parseLastServedYear(lastServedYearRaw);
+  if (year === null || year < 2017 || year > 2026) return 255;
+
+  const yearOffset = year >= 2022 ? 1 : 0;
+  const sbu = (mainSbuRaw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+  if (sbu === 'appliance solution') return 1 + yearOffset;
+  if (sbu === 'ac care') return 3 + yearOffset;
+  if (sbu === 'cleaning solution') return 5 + yearOffset;
+  if (sbu === 'glow by sheba') return 7 + yearOffset;
+  if (
+    sbu === 'renovation solution' ||
+    sbu === 'vehicle solution' ||
+    sbu === 'shifting solution' ||
+    sbu === 'health and care' ||
+    sbu === 'health & care'
+  ) {
+    return 9 + yearOffset;
+  }
+  return 11 + yearOffset;
+}

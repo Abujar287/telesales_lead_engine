@@ -1,10 +1,13 @@
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import {
+  RETENTION_CLM_LIST_IDS,
   createDateParserWithCache,
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
+  getRetentionClmBucketIndex,
   normalizeMsisdn11,
+  parseLastServedYear,
 } from './msisdnUtils';
 
 export interface WorkerPrecomputedCallRecord {
@@ -55,6 +58,8 @@ export type WorkerOutboundMessage =
       callRecords?: WorkerPrecomputedCallRecord[];
       callHasDateCol?: boolean;
       zeroServedMask?: Uint8Array;
+      mainCohortBucketCodes?: Uint8Array;
+      mainCohortClmApplied?: boolean;
       neverAnsMsisdns?: string[];
     }
   | {
@@ -615,6 +620,8 @@ function buildPrecomputedOutputsFromTuples(
   callRecords?: WorkerPrecomputedCallRecord[];
   callHasDateCol?: boolean;
   zeroServedMask?: Uint8Array;
+  mainCohortBucketCodes?: Uint8Array;
+  mainCohortClmApplied?: boolean;
   neverAnsMsisdns?: string[];
 } {
   const out: {
@@ -623,6 +630,8 @@ function buildPrecomputedOutputsFromTuples(
     callRecords?: WorkerPrecomputedCallRecord[];
     callHasDateCol?: boolean;
     zeroServedMask?: Uint8Array;
+    mainCohortBucketCodes?: Uint8Array;
+    mainCohortClmApplied?: boolean;
     neverAnsMsisdns?: string[];
   } = {};
 
@@ -673,19 +682,54 @@ function buildPrecomputedOutputsFromTuples(
     let statusColIdx = columns.indexOf('Customer_Status_Details');
     if (statusColIdx < 0) {
       statusColIdx = columns.findIndex(
-        (c) => c.trim().toLowerCase() === 'customer_status_details'
+        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'customerstatusdetails'
       );
     }
+    const sbuColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'mainsbu'
+    );
+    const yearColIdx = columns.findIndex(
+      (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
+    );
+    let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    if (clmColIdx < 0) {
+      clmColIdx = columns.length;
+      columns.push('clm_mapping');
+    }
+
     const mask = new Uint8Array(rowTuples.length);
-    if (statusColIdx >= 0) {
-      for (let i = 0; i < rowTuples.length; i++) {
-        const raw = rowTuples[i][statusColIdx];
-        if (raw && raw.trim().toLowerCase() === '0 served cold') {
-          mask[i] = 1;
+    const bucketCodes = new Uint8Array(rowTuples.length);
+    for (let i = 0; i < rowTuples.length; i++) {
+      const tuple = rowTuples[i];
+      const statusRaw = statusColIdx >= 0 ? tuple[statusColIdx] : '';
+      if (statusRaw && statusRaw.trim().toLowerCase() === '0 served cold') {
+        mask[i] = 1;
+        const yearVal = yearColIdx >= 0 ? tuple[yearColIdx] || '' : '';
+        const yr = parseLastServedYear(yearVal);
+        if (yr !== null && yr >= 2017 && yr <= 2021) {
+          bucketCodes[i] = 101;
+          tuple[clmColIdx] = 'zero_served_lead_17_to_21';
+        } else if (yr !== null && yr >= 2022 && yr <= 2026) {
+          bucketCodes[i] = 102;
+          tuple[clmColIdx] = 'zero_served_lead_22_to_26';
+        } else {
+          bucketCodes[i] = 0;
+          tuple[clmColIdx] = '';
         }
+      } else {
+        const sbuVal = sbuColIdx >= 0 ? tuple[sbuColIdx] || '' : '';
+        const yearVal = yearColIdx >= 0 ? tuple[yearColIdx] || '' : '';
+        const code = getRetentionClmBucketIndex(sbuVal, yearVal);
+        bucketCodes[i] = code;
+        tuple[clmColIdx] =
+          code >= 1 && code <= RETENTION_CLM_LIST_IDS.length
+            ? RETENTION_CLM_LIST_IDS[code - 1]
+            : '';
       }
     }
     out.zeroServedMask = mask;
+    out.mainCohortBucketCodes = bucketCodes;
+    out.mainCohortClmApplied = true;
   }
 
   if (req.computeNeverAnsMsisdns) {
@@ -763,9 +807,9 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
         normalized.columns,
         normalized.rowTuples
       );
-      const transfer: Transferable[] = precomputed.zeroServedMask
-        ? [precomputed.zeroServedMask.buffer]
-        : [];
+      const transfer: Transferable[] = [];
+      if (precomputed.zeroServedMask) transfer.push(precomputed.zeroServedMask.buffer);
+      if (precomputed.mainCohortBucketCodes) transfer.push(precomputed.mainCohortBucketCodes.buffer);
 
       workerSelf.postMessage(
         {
@@ -1012,14 +1056,21 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
         parsed.rowTuples
       );
 
-      workerSelf.postMessage({
-        type: 'done',
-        jobId,
-        columns: parsed.columns,
-        rowTuples: parsed.rowTuples,
-        detectedSeparator: parsed.detectedSeparator,
-        ...precomputed,
-      });
+      const transfer: Transferable[] = [];
+      if (precomputed.zeroServedMask) transfer.push(precomputed.zeroServedMask.buffer);
+      if (precomputed.mainCohortBucketCodes) transfer.push(precomputed.mainCohortBucketCodes.buffer);
+
+      workerSelf.postMessage(
+        {
+          type: 'done',
+          jobId,
+          columns: parsed.columns,
+          rowTuples: parsed.rowTuples,
+          detectedSeparator: parsed.detectedSeparator,
+          ...precomputed,
+        },
+        transfer
+      );
     }
   } catch (err) {
     workerSelf.postMessage({

@@ -727,7 +727,11 @@ function PathConfigDrawerInner({
                         onChange={(e) => {
                           const val = e.target.value;
                           setNewPathSourceSelection(val);
-                          if (val !== '__new_source__' && !val.startsWith('custom_group:')) {
+                          if (val === '__new_source__') {
+                            setNewPathSegment((prev) =>
+                              prev === 'retention_raw' ? 'retention_raw' : 'system_excludes'
+                            );
+                          } else if (!val.startsWith('custom_group:')) {
                             setNewPathSegment(val as SegmentId);
                           }
                         }}
@@ -818,19 +822,21 @@ function PathConfigDrawerInner({
 
                       <div>
                         <label className="block text-[10px] font-medium text-slate-600 mb-1">
-                          Source Role / Type
+                          Source Role
                         </label>
                         <select
-                          value={newPathSegment}
+                          value={
+                            newPathSegment === 'retention_raw' ||
+                            newPathSegment === 'acquisition_raw'
+                              ? 'retention_raw'
+                              : 'system_excludes'
+                          }
                           onChange={(e) => setNewPathSegment(e.target.value as SegmentId)}
-                          aria-label="New source type"
+                          aria-label="Source Role"
                           className="w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                         >
-                          <option value="system_excludes">Exclude File (DND)</option>
-                          <option value="acquisition_excludes">Acquisition Exclude (DND)</option>
-                          <option value="acquisition_raw">Acquisition Lead Raw File</option>
-                          <option value="retention_raw">Retention Lead Raw File</option>
-                          <option value="previous_month">Telesales Called Customers File</option>
+                          <option value="system_excludes">DND List</option>
+                          <option value="retention_raw">Ready MSISDN List</option>
                         </select>
                       </div>
                     </div>
@@ -1025,7 +1031,12 @@ function PathConfigDrawerInner({
                                   {row.kind === 'custom' && (
                                     <>
                                       <select
-                                        value={group.id}
+                                        value={
+                                          group.id === 'retention_raw' ||
+                                          group.id === 'acquisition_raw'
+                                            ? 'retention_raw'
+                                            : 'system_excludes'
+                                        }
                                         onChange={(e) => {
                                           const nextSeg = e.target.value as SegmentId;
                                           setDraftCustomPaths((prev) =>
@@ -1037,11 +1048,8 @@ function PathConfigDrawerInner({
                                         aria-label={`Role for ${row.displayName}`}
                                         className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 focus:border-blue-500 focus:outline-none"
                                       >
-                                        <option value="retention_raw">Lead: Retention</option>
-                                        <option value="acquisition_raw">Lead: Acquisition</option>
-                                        <option value="system_excludes">DND: System</option>
-                                        <option value="acquisition_excludes">DND: Acq</option>
-                                        <option value="previous_month">Called</option>
+                                        <option value="system_excludes">DND List</option>
+                                        <option value="retention_raw">Ready MSISDN List</option>
                                       </select>
                                       <button
                                         type="button"
@@ -1149,7 +1157,12 @@ function PathConfigDrawerInner({
                                     </>
                                   )}
                                   <select
-                                    value={row.segment}
+                                    value={
+                                      row.segment === 'retention_raw' ||
+                                      row.segment === 'acquisition_raw'
+                                        ? 'retention_raw'
+                                        : 'system_excludes'
+                                    }
                                     onChange={(e) => {
                                       const nextSeg = e.target.value as SegmentId;
                                       setDraftCustomPaths((prev) =>
@@ -1161,11 +1174,8 @@ function PathConfigDrawerInner({
                                     aria-label={`Role for ${row.key}`}
                                     className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 focus:border-blue-500 focus:outline-none"
                                   >
-                                    <option value="retention_raw">Lead: Retention</option>
-                                    <option value="acquisition_raw">Lead: Acquisition</option>
-                                    <option value="system_excludes">DND: System</option>
-                                    <option value="acquisition_excludes">DND: Acq</option>
-                                    <option value="previous_month">Called</option>
+                                    <option value="system_excludes">DND List</option>
+                                    <option value="retention_raw">Ready MSISDN List</option>
                                   </select>
                                   <button
                                     type="button"
@@ -1247,18 +1257,21 @@ function PathConfigDrawerInner({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="block text-[10px] font-medium text-slate-500 mb-1">
-                        Source Group
+                        Source Role
                       </label>
                       <select
-                        value={newDndSourceSegment}
+                        value={
+                          newDndSourceSegment === 'retention_raw' ||
+                          newDndSourceSegment === 'acquisition_raw'
+                            ? 'retention_raw'
+                            : 'system_excludes'
+                        }
                         onChange={(e) => setNewDndSourceSegment(e.target.value as SegmentId)}
-                        aria-label="New DND source group"
+                        aria-label="New DND source role"
                         className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
                       >
-                        <option value="system_excludes">Exclude File (System DND)</option>
-                        <option value="acquisition_excludes">Acquisition Exclude</option>
-                        <option value="acquisition_raw">Acquisition Raw (Lead MSISDN)</option>
-                        <option value="retention_raw">Retention Raw (Lead MSISDN)</option>
+                        <option value="system_excludes">DND List</option>
+                        <option value="retention_raw">Ready MSISDN List</option>
                       </select>
                     </div>
 

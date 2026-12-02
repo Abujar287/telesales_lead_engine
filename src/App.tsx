@@ -3,6 +3,7 @@ import { LeadDatasetPreviewModal } from './components/LeadDatasetPreviewModal';
 import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
+import { PageClmWise } from './components/PageClmWise';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
 import { SegmentPathsModal } from './components/SegmentPathsModal';
 import { SequentialProcessTable } from './components/SequentialProcessTable';
@@ -98,14 +99,25 @@ function cloneInitialDndMappings(): LeadDndMappingMap {
   return copy;
 }
 
+const VALID_READY_LEAD_SET = new Set<string>(READY_LEAD_DEFINITIONS.map((d) => d.id));
+
 function normalizeDndMappings(
-  raw: Partial<LeadDndMappingMap>
+  raw: Partial<LeadDndMappingMap> & Record<string, unknown>
 ): Partial<LeadDndMappingMap> {
   const out: Partial<LeadDndMappingMap> = {};
   for (const [leadKey, arr] of Object.entries(raw)) {
-    if (!Array.isArray(arr)) continue;
+    if (!VALID_READY_LEAD_SET.has(leadKey) || !Array.isArray(arr)) continue;
     out[leadKey as ReadyLeadListId] = Array.from(
       new Set(arr.map((id) => (id === 'partner_ordered' ? 'ordered_customer' : id)))
+    );
+  }
+  if (!out.retention_lead && Array.isArray(raw.appliance_17_to_21)) {
+    out.retention_lead = Array.from(
+      new Set(
+        raw.appliance_17_to_21
+          .filter((v): v is string => typeof v === 'string')
+          .map((id) => (id === 'partner_ordered' ? 'ordered_customer' : id))
+      )
     );
   }
   return out;
@@ -1245,7 +1257,6 @@ export default function App() {
     [localPathDefinitions, stagedMatches]
   );
 
-  const retentionMappedIds = dndMappings.retention_lead ?? [];
   const totalDndRulesCount = useMemo(
     () =>
       READY_LEAD_DEFINITIONS.reduce(
@@ -1254,15 +1265,6 @@ export default function App() {
       ),
     [dndMappings]
   );
-
-  const retentionDndPreviewText = useMemo(() => {
-    if (retentionMappedIds.length === 0) return 'None active';
-    const labels = retentionMappedIds.map((id) => {
-      const def = DND_SOURCE_DEFINITIONS.find((d) => d.id === id);
-      return def?.displayKey ?? id;
-    });
-    return labels.join(', ');
-  }, [retentionMappedIds]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -1338,12 +1340,12 @@ export default function App() {
                 setDrawerSection('dnd');
                 setIsDrawerOpen(true);
               }}
-              title={`Active retention_lead DND: ${retentionDndPreviewText}`}
+              title="Open DND Mapping configuration"
               className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:border-blue-400 hover:bg-blue-50/40 whitespace-nowrap"
             >
-              <span className="font-mono font-semibold text-slate-900">retention_lead DND</span>
+              <span className="font-mono font-semibold text-slate-900">DND Mapping</span>
               <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-700 tabular-nums">
-                {retentionMappedIds.length} active
+                {READY_LEAD_DEFINITIONS.length} leads
               </span>
               <span className="text-slate-300">·</span>
               <span className="font-mono text-[11px] text-slate-500 tabular-nums">
@@ -1403,6 +1405,19 @@ export default function App() {
               customDndSources={customDndSources}
               customPaths={customPaths}
               onChangeDndMapping={handleChangeLeadDnd}
+            />
+          </div>
+        )}
+
+        {visitedPages.has('clm_wise') && (
+          <div className={activePage === 'clm_wise' ? '' : 'hidden'}>
+            <PageClmWise
+              dataVersion={dataVersion}
+              isProcessing={isProcessing}
+              filters={callDetailsFilters}
+              dndMappings={dndMappings}
+              customDndSources={customDndSources}
+              customPaths={customPaths}
             />
           </div>
         )}

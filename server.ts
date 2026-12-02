@@ -149,6 +149,16 @@ function sanitizeDndMappings(input: unknown): Partial<LeadDndMappingMap> | undef
       );
     }
   }
+  if (!out.retention_lead && Array.isArray(record.appliance_17_to_21)) {
+    hasAny = true;
+    out.retention_lead = Array.from(
+      new Set(
+        record.appliance_17_to_21.filter(
+          (v): v is string => typeof v === 'string' && v.trim().length > 0
+        )
+      )
+    );
+  }
   return hasAny ? out : undefined;
 }
 

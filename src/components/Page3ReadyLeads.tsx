@@ -9,6 +9,8 @@ import {
 import {
   getAvailableDndOptionGroups,
   getReadyLeadSummaries,
+  getRetentionClmSummaries,
+  getZeroServedClmSummaries,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
 import type {
@@ -20,6 +22,7 @@ import type {
   ReadyLeadListId,
 } from '../types';
 import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
+import { RetentionClmModal } from './RetentionClmModal';
 
 interface Page3ReadyLeadsProps {
   dataVersion: number;
@@ -54,6 +57,7 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
   onChangeDndMapping,
 }: Page3ReadyLeadsProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
+  const [activeClmModalLeadId, setActiveClmModalLeadId] = useState<ReadyLeadListId | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
   const [dropdownSearch, setDropdownSearch] = useState<string>('');
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -62,7 +66,10 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
     if (!isActivePage && menuAnchor) {
       setMenuAnchor(null);
     }
-  }, [isActivePage, menuAnchor]);
+    if (!isActivePage && activeClmModalLeadId) {
+      setActiveClmModalLeadId(null);
+    }
+  }, [isActivePage, menuAnchor, activeClmModalLeadId]);
 
   const optionGroups = useMemo(
     () => getAvailableDndOptionGroups(customDndSources, customPaths),
@@ -73,6 +80,26 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
     void dataVersion;
     return getReadyLeadSummaries(dndMappings, filters, customDndSources, customPaths);
   }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+
+  const retentionClmItems = useMemo(() => {
+    void dataVersion;
+    return getRetentionClmSummaries(dndMappings, filters, customDndSources, customPaths);
+  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+
+  const zeroServedClmItems = useMemo(() => {
+    void dataVersion;
+    return getZeroServedClmSummaries(dndMappings, filters, customDndSources, customPaths);
+  }, [dataVersion, dndMappings, filters, customDndSources, customPaths]);
+
+  const retentionLeadSummary = useMemo(
+    () => leads.find((l) => l.id === 'retention_lead') ?? null,
+    [leads]
+  );
+
+  const zeroServedLeadSummary = useMemo(
+    () => leads.find((l) => l.id === 'zero_served_lead') ?? null,
+    [leads]
+  );
 
   const totalRawRows = useMemo(
     () => leads.reduce((sum, item) => sum + item.rawRowCount, 0),
@@ -349,11 +376,37 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
 
                 return (
                   <tr key={item.id} className="hover:bg-slate-50/70">
-                    {/* 1. List Name (clean identifier only) */}
+                    {/* 1. List Name (retention_lead & zero_served_lead open CLM breakdown popup) */}
                     <td className="py-2.5 pl-5 pr-3 align-middle whitespace-nowrap">
-                      <code className="font-mono text-xs font-semibold text-slate-900">
-                        {item.id}
-                      </code>
+                      {item.id === 'retention_lead' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveClmModalLeadId('retention_lead')}
+                          title="View 12 clm_mapping segments"
+                          className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                        >
+                          <span>{item.id}</span>
+                          <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
+                            12 CLM
+                          </span>
+                        </button>
+                      ) : item.id === 'zero_served_lead' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveClmModalLeadId('zero_served_lead')}
+                          title="View 2 clm_mapping segments"
+                          className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 -ml-1.5 font-mono text-xs font-semibold text-blue-700 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                        >
+                          <span>{item.id}</span>
+                          <span className="rounded border border-blue-200 bg-blue-50 px-1 py-0 text-[10px] font-semibold text-blue-700">
+                            2 CLM
+                          </span>
+                        </button>
+                      ) : (
+                        <code className="font-mono text-xs font-semibold text-slate-900">
+                          {item.id}
+                        </code>
+                      )}
                     </td>
 
                     {/* 2. File Source */}
@@ -593,6 +646,36 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
           </div>
         </div>
       )}
+
+      <RetentionClmModal
+        isOpen={activeClmModalLeadId !== null}
+        leadId={activeClmModalLeadId ?? 'retention_lead'}
+        isProcessing={isProcessing}
+        suspendEscape={Boolean(previewTarget)}
+        totalAfterExclude={
+          activeClmModalLeadId === 'zero_served_lead'
+            ? zeroServedLeadSummary?.rowCount ?? 0
+            : retentionLeadSummary?.rowCount ?? 0
+        }
+        items={
+          activeClmModalLeadId === 'zero_served_lead'
+            ? zeroServedClmItems
+            : retentionClmItems
+        }
+        onClose={() => setActiveClmModalLeadId(null)}
+        onPreviewClm={(clmItem) => {
+          const cleanSource = formatCleanSourceName(clmItem.sourceLabel);
+          setPreviewTarget({
+            kind: 'clm_mapping',
+            clmId: clmItem.id,
+            listName: clmItem.listName,
+            title: clmItem.id,
+            subtitle: `${clmItem.listName} · ${cleanSource} · ${clmItem.ruleNote}`,
+            dndIds: dndMappings[clmItem.listName] ?? [],
+            filters,
+          });
+        }}
+      />
 
       <LeadDatasetPreviewModal
         target={previewTarget}

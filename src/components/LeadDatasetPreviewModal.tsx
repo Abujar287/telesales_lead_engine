@@ -53,7 +53,12 @@ export function LeadDatasetPreviewModal({ target, onClose }: LeadDatasetPreviewM
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const safeName = target.kind === 'lead' ? target.id : target.key;
+    const safeName =
+      target.kind === 'lead'
+        ? target.id
+        : target.kind === 'retention_clm' || target.kind === 'clm_mapping'
+        ? target.clmId
+        : target.key;
     link.href = url;
     link.download = `${safeName}.csv`;
     document.body.appendChild(link);
@@ -64,7 +69,7 @@ export function LeadDatasetPreviewModal({ target, onClose }: LeadDatasetPreviewM
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="dataset-preview-title"

@@ -2,6 +2,8 @@ import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import type {
   CallDetailsFilterConfig,
+  ClmMappingId,
+  ClmMappingSummary,
   CustomDndSource,
   CustomPathDefinition,
   DatasetPreviewResponse,
@@ -17,8 +19,15 @@ import type {
   ReadyLeadListId,
   ReadyLeadSummary,
   ReadyMsisdnListId,
+  RetentionClmBucketId,
+  RetentionClmSummary,
   SegmentId,
 } from '../types';
+import {
+  CLM_MAPPING_DEFINITIONS,
+  RETENTION_CLM_DEFINITIONS,
+  ZERO_SERVED_CLM_DEFINITIONS,
+} from './defaultPaths';
 
 export interface CachedSourceDataset {
   key: string;
@@ -32,6 +41,7 @@ export interface CachedLeadDataset {
   columns: string[];
   rowTuples: string[][];
   rowMsisdns: string[];
+  rowBucketCodes?: Uint8Array;
 }
 
 import type {
@@ -40,10 +50,13 @@ import type {
   WorkerRequest,
 } from './parseWorker';
 import {
+  RETENTION_CLM_LIST_IDS,
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
+  getRetentionClmBucketIndex,
   normalizeMsisdn11,
   parseCellDateToIso,
+  parseLastServedYear,
 } from './msisdnUtils';
 
 export type ProgressCallback = (
@@ -97,6 +110,7 @@ let cachedLeadCountsCache = new Map<
   { rawCount: number; rowCount: number; excludedCount: number }
 >();
 let cachedLeadFilteredRowsCache = new Map<string, FilteredLeadEntry>();
+let cachedRetentionClmCountsCache = new Map<string, number[]>();
 
 export function resetClientDatasets(): void {
   cachedDatasets = {};
@@ -110,6 +124,7 @@ export function resetClientDatasets(): void {
   cachedLeadDatasets = {};
   cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
+  cachedRetentionClmCountsCache.clear();
 }
 
 function roundDecimalPct(val: number): number {
@@ -354,6 +369,8 @@ interface PrecomputedWorkerData {
   callRecords?: PreParsedCallRecord[];
   callHasDateCol?: boolean;
   zeroServedMask?: Uint8Array;
+  mainCohortBucketCodes?: Uint8Array;
+  mainCohortClmApplied?: boolean;
   neverAnsMsisdns?: string[];
   plus45Canonicalized?: boolean;
 }
@@ -372,6 +389,7 @@ function applyPostProcessingRules(
   cachedFilterCache = null;
   cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
+  cachedRetentionClmCountsCache.clear();
 
   // Pre-index MSISDN sets once during processing so Page 2 switches in <1ms
   if (def.key === 'previous_month') {
@@ -427,107 +445,161 @@ function applyPostProcessingRules(
     }
   }
 
-  // Main Cohort split logic on Customer_Status_Details
+  // Main Cohort split logic on Customer_Status_Details + Main_SBU + Last_Served_Year -> clm_mapping
   if (def.key === 'main_cohort') {
     const allMsisdns =
       precomputed?.rowMsisdns ??
       extractRowNormalizedMsisdns(dataset.columns, dataset.rowTuples);
 
-    const retentionTuples: string[][] = [];
-    const retentionMsisdns: string[] = [];
-    const zeroServedTuples: string[][] = [];
-    const zeroServedMsisdns: string[] = [];
+    let columns = dataset.columns;
+    let bucketCodes = precomputed?.mainCohortBucketCodes;
 
-    if (precomputed?.zeroServedMask) {
-      const mask = precomputed.zeroServedMask;
-      for (let i = 0; i < dataset.rowTuples.length; i++) {
-        if (mask[i] === 1) {
-          zeroServedTuples.push(dataset.rowTuples[i]);
-          zeroServedMsisdns.push(allMsisdns[i] || '');
-        } else {
-          retentionTuples.push(dataset.rowTuples[i]);
-          retentionMsisdns.push(allMsisdns[i] || '');
-        }
-      }
-    } else {
-      let statusColIdx = dataset.columns.indexOf('Customer_Status_Details');
+    if (!precomputed?.mainCohortClmApplied || !bucketCodes) {
+      let statusColIdx = columns.indexOf('Customer_Status_Details');
       if (statusColIdx < 0) {
-        statusColIdx = dataset.columns.findIndex(
-          (c) => c.trim().toLowerCase() === 'customer_status_details'
+        statusColIdx = columns.findIndex(
+          (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'customerstatusdetails'
         );
       }
+      const sbuColIdx = columns.findIndex(
+        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'mainsbu'
+      );
+      const yearColIdx = columns.findIndex(
+        (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'lastservedyear'
+      );
+      let clmColIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+      if (clmColIdx < 0) {
+        columns = [...columns, 'clm_mapping'];
+        clmColIdx = columns.length - 1;
+        dataset.columns = columns;
+      }
 
+      bucketCodes = new Uint8Array(dataset.rowTuples.length);
       for (let i = 0; i < dataset.rowTuples.length; i++) {
         const tuple = dataset.rowTuples[i];
         const statusVal =
           statusColIdx >= 0 ? (tuple[statusColIdx] || '').trim().toLowerCase() : '';
         if (statusVal === '0 served cold') {
-          zeroServedTuples.push(tuple);
-          zeroServedMsisdns.push(allMsisdns[i] || '');
+          const yearVal = yearColIdx >= 0 ? tuple[yearColIdx] || '' : '';
+          const yr = parseLastServedYear(yearVal);
+          if (yr !== null && yr >= 2017 && yr <= 2021) {
+            bucketCodes[i] = 101;
+            tuple[clmColIdx] = 'zero_served_lead_17_to_21';
+          } else if (yr !== null && yr >= 2022 && yr <= 2026) {
+            bucketCodes[i] = 102;
+            tuple[clmColIdx] = 'zero_served_lead_22_to_26';
+          } else {
+            bucketCodes[i] = 0;
+            tuple[clmColIdx] = '';
+          }
         } else {
-          retentionTuples.push(tuple);
-          retentionMsisdns.push(allMsisdns[i] || '');
+          const sbuVal = sbuColIdx >= 0 ? tuple[sbuColIdx] || '' : '';
+          const yearVal = yearColIdx >= 0 ? tuple[yearColIdx] || '' : '';
+          const code = getRetentionClmBucketIndex(sbuVal, yearVal);
+          bucketCodes[i] = code;
+          tuple[clmColIdx] =
+            code >= 1 && code <= RETENTION_CLM_LIST_IDS.length
+              ? RETENTION_CLM_LIST_IDS[code - 1]
+              : '';
         }
+      }
+    }
+
+    const zeroServedTuples: string[][] = [];
+    const zeroServedMsisdns: string[] = [];
+    const zeroServedCodes: number[] = [];
+    const retentionTuples: string[][] = [];
+    const retentionMsisdns: string[] = [];
+    const retentionCodes: number[] = [];
+
+    const mask = precomputed?.zeroServedMask;
+    for (let i = 0; i < dataset.rowTuples.length; i++) {
+      const code = bucketCodes[i];
+      const isZero = mask ? mask[i] === 1 : (code === 0 || code === 101 || code === 102);
+      if (isZero) {
+        zeroServedTuples.push(dataset.rowTuples[i]);
+        zeroServedMsisdns.push(allMsisdns[i] || '');
+        zeroServedCodes.push(code);
+      } else {
+        retentionTuples.push(dataset.rowTuples[i]);
+        retentionMsisdns.push(allMsisdns[i] || '');
+        retentionCodes.push(code);
       }
     }
 
     cachedLeadDatasets.retention_lead = {
       id: 'retention_lead',
-      columns: dataset.columns,
+      columns,
       rowTuples: retentionTuples,
       rowMsisdns: retentionMsisdns,
+      rowBucketCodes: Uint8Array.from(retentionCodes),
     };
+
     cachedLeadDatasets.zero_served_lead = {
       id: 'zero_served_lead',
-      columns: dataset.columns,
+      columns,
       rowTuples: zeroServedTuples,
       rowMsisdns: zeroServedMsisdns,
+      rowBucketCodes: Uint8Array.from(zeroServedCodes),
     };
     return dataset;
   }
 
   if (def.key === 'plus_45') {
-    if (precomputed?.plus45Canonicalized && precomputed.rowMsisdns) {
-      cachedLeadDatasets.plus_80_sec_lead = {
-        id: 'plus_80_sec_lead',
-        columns: dataset.columns,
-        rowTuples: dataset.rowTuples,
-        rowMsisdns: precomputed.rowMsisdns,
-      };
-      return dataset;
+    let columns = dataset.columns;
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    if (clmIdx < 0) {
+      columns = [...columns, 'clm_mapping'];
+      clmIdx = columns.length - 1;
+      dataset.columns = columns;
+    }
+    for (let i = 0; i < dataset.rowTuples.length; i++) {
+      dataset.rowTuples[i][clmIdx] = 'plus_80_sec_lead';
     }
 
-    const clmIdx = dataset.columns.indexOf('CLM_Mapping');
-    const mappedTuples =
-      clmIdx >= 0
-        ? dataset.rowTuples.filter((tuple) => tuple[clmIdx] === 'plus_80_sec_lead')
-        : dataset.rowTuples;
+    const mappedTuples = dataset.rowTuples;
     cachedLeadDatasets.plus_80_sec_lead = {
       id: 'plus_80_sec_lead',
-      columns: dataset.columns,
+      columns,
       rowTuples: mappedTuples,
-      rowMsisdns: extractRowNormalizedMsisdns(dataset.columns, mappedTuples),
+      rowMsisdns:
+        precomputed?.rowMsisdns ??
+        extractRowNormalizedMsisdns(columns, mappedTuples),
     };
     return dataset;
   }
 
-  const sourceToLeadMap: Record<string, ReadyLeadListId | undefined> = {
-    new_reg: 'new_reg_lead',
-    info_call: 'info_call_lead',
-    internal_cold_raw: 'internal_aqn_lead',
-    external_cold_main_raw: 'external_aqn_lead',
-    ib_call: 'ib_called_non_ordered_lead',
+  const sourceToLeadMap: Record<
+    string,
+    { leadId: ReadyLeadListId; clmValue: string } | undefined
+  > = {
+    new_reg: { leadId: 'new_reg_lead', clmValue: 'reg_this_month' },
+    info_call: { leadId: 'info_call_lead', clmValue: 'info_call_lead' },
+    internal_cold_raw: { leadId: 'internal_aqn_lead', clmValue: 'internal_aqn_lead' },
+    external_cold_main_raw: { leadId: 'external_aqn_lead', clmValue: 'external_aqn_lead' },
+    ib_call: { leadId: 'ib_called_non_ordered_lead', clmValue: 'ib_call_lead' },
   };
 
-  const leadId = sourceToLeadMap[def.key];
-  if (leadId) {
-    cachedLeadDatasets[leadId] = {
-      id: leadId,
-      columns: dataset.columns,
+  const leadEntry = sourceToLeadMap[def.key];
+  if (leadEntry) {
+    let columns = dataset.columns;
+    let clmIdx = columns.findIndex((c) => c.trim().toLowerCase() === 'clm_mapping');
+    if (clmIdx < 0) {
+      columns = [...columns, 'clm_mapping'];
+      clmIdx = columns.length - 1;
+      dataset.columns = columns;
+    }
+    for (let i = 0; i < dataset.rowTuples.length; i++) {
+      dataset.rowTuples[i][clmIdx] = leadEntry.clmValue;
+    }
+
+    cachedLeadDatasets[leadEntry.leadId] = {
+      id: leadEntry.leadId,
+      columns,
       rowTuples: dataset.rowTuples,
       rowMsisdns:
         precomputed?.rowMsisdns ??
-        extractRowNormalizedMsisdns(dataset.columns, dataset.rowTuples),
+        extractRowNormalizedMsisdns(columns, dataset.rowTuples),
     };
   }
   return dataset;
@@ -738,6 +810,8 @@ interface WorkerTaskResult {
   callRecords?: PreParsedCallRecord[];
   callHasDateCol?: boolean;
   zeroServedMask?: Uint8Array;
+  mainCohortBucketCodes?: Uint8Array;
+  mainCohortClmApplied?: boolean;
   neverAnsMsisdns?: string[];
 }
 
@@ -931,6 +1005,8 @@ async function runParseWorkerTask(
           callRecords: msg.callRecords,
           callHasDateCol: msg.callHasDateCol,
           zeroServedMask: msg.zeroServedMask,
+          mainCohortBucketCodes: msg.mainCohortBucketCodes,
+          mainCohortClmApplied: msg.mainCohortClmApplied,
           neverAnsMsisdns: msg.neverAnsMsisdns,
         });
         return;
@@ -1088,6 +1164,8 @@ export async function processLocalFileClient(
         callRecords: workerOut.callRecords,
         callHasDateCol: workerOut.callHasDateCol,
         zeroServedMask: workerOut.zeroServedMask,
+        mainCohortBucketCodes: workerOut.mainCohortBucketCodes,
+        mainCohortClmApplied: workerOut.mainCohortClmApplied,
         neverAnsMsisdns: workerOut.neverAnsMsisdns,
         plus45Canonicalized: def.key === 'plus_45',
       });
@@ -1435,7 +1513,7 @@ const READY_LEAD_SPECS: Array<{
   {
     id: 'retention_lead',
     sourceLabel: 'Main Cohort.xlsx',
-    ruleNote: 'CSV-first · Customer_Status_Details != "0 Served cold"',
+    ruleNote: 'CSV-first · Customer_Status_Details != "0 Served cold" · 12 CLM segments',
   },
   {
     id: 'zero_served_lead',
@@ -1737,11 +1815,161 @@ export function getReadyLeadSummaries(
   });
 }
 
+export function getClmMappingSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): ClmMappingSummary[] {
+  if (filters) {
+    computeClientMsisdnLists(filters, customDndSources, customPaths);
+  }
+
+  // Retention lead CLM counts
+  const retentionLead = cachedLeadDatasets.retention_lead;
+  const retentionDndIds = (dndMappings?.retention_lead ?? []).filter(Boolean);
+  const filtersKey = filters ? JSON.stringify(filters) : 'static';
+  const retCacheKey = `retention_clm|${retentionDndIds.join(',')}|${filtersKey}`;
+
+  let retBucketCounts = retentionLead ? cachedRetentionClmCountsCache.get(retCacheKey) : undefined;
+  if (retentionLead && !retBucketCounts) {
+    retBucketCounts = new Array<number>(RETENTION_CLM_LIST_IDS.length).fill(0);
+    const codes = retentionLead.rowBucketCodes;
+    if (codes) {
+      const filtered = getFilteredLeadDataset('retention_lead', retentionDndIds, filters);
+      if (filtered) {
+        if (filtered.indices) {
+          const idxs = filtered.indices;
+          for (let i = 0; i < idxs.length; i++) {
+            const code = codes[idxs[i]];
+            if (code >= 1 && code <= RETENTION_CLM_LIST_IDS.length) {
+              retBucketCounts[code - 1]++;
+            }
+          }
+        } else {
+          for (let i = 0; i < codes.length; i++) {
+            const code = codes[i];
+            if (code >= 1 && code <= RETENTION_CLM_LIST_IDS.length) {
+              retBucketCounts[code - 1]++;
+            }
+          }
+        }
+      }
+    }
+    cachedRetentionClmCountsCache.set(retCacheKey, retBucketCounts);
+  }
+
+  // Zero served lead CLM counts (zero_served_lead_17_to_21 = 101, zero_served_lead_22_to_26 = 102)
+  const zeroLead = cachedLeadDatasets.zero_served_lead;
+  const zeroDndIds = (dndMappings?.zero_served_lead ?? []).filter(Boolean);
+  const zeroCacheKey = `zero_clm|${zeroDndIds.join(',')}|${filtersKey}`;
+  let zeroBucketCounts = zeroLead ? cachedRetentionClmCountsCache.get(zeroCacheKey) : undefined;
+  if (zeroLead && !zeroBucketCounts) {
+    zeroBucketCounts = [0, 0];
+    const codes = zeroLead.rowBucketCodes;
+    if (codes) {
+      const filtered = getFilteredLeadDataset('zero_served_lead', zeroDndIds, filters);
+      if (filtered) {
+        if (filtered.indices) {
+          const idxs = filtered.indices;
+          for (let i = 0; i < idxs.length; i++) {
+            const code = codes[idxs[i]];
+            if (code === 101) zeroBucketCounts[0]++;
+            else if (code === 102) zeroBucketCounts[1]++;
+          }
+        } else {
+          for (let i = 0; i < codes.length; i++) {
+            const code = codes[i];
+            if (code === 101) zeroBucketCounts[0]++;
+            else if (code === 102) zeroBucketCounts[1]++;
+          }
+        }
+      }
+    }
+    cachedRetentionClmCountsCache.set(zeroCacheKey, zeroBucketCounts);
+  }
+
+  return CLM_MAPPING_DEFINITIONS.map((def) => {
+    if (def.listName === 'retention_lead') {
+      const idx = RETENTION_CLM_LIST_IDS.indexOf(def.id as any);
+      return {
+        id: def.id,
+        listName: def.listName,
+        sourceLabel: def.sourceLabel,
+        ruleNote: def.ruleNote,
+        rowCount: retBucketCounts && idx >= 0 ? retBucketCounts[idx] : 0,
+        isLoaded: Boolean(retentionLead),
+      };
+    }
+    if (def.listName === 'zero_served_lead') {
+      const idx = def.id === 'zero_served_lead_17_to_21' ? 0 : 1;
+      return {
+        id: def.id,
+        listName: def.listName,
+        sourceLabel: def.sourceLabel,
+        ruleNote: def.ruleNote,
+        rowCount: zeroBucketCounts ? zeroBucketCounts[idx] : 0,
+        isLoaded: Boolean(zeroLead),
+      };
+    }
+
+    const leadDnd = (dndMappings?.[def.listName] ?? []).filter(Boolean);
+    const counts = getFilteredLeadCountsFast(def.listName, leadDnd, filtersKey);
+    return {
+      id: def.id,
+      listName: def.listName,
+      sourceLabel: def.sourceLabel,
+      ruleNote: def.ruleNote,
+      rowCount: counts?.rowCount ?? 0,
+      isLoaded: Boolean(cachedLeadDatasets[def.listName]),
+    };
+  });
+}
+
+export function getRetentionClmSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): ClmMappingSummary[] {
+  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+    (s) => s.listName === 'retention_lead'
+  );
+}
+
+export function getZeroServedClmSummaries(
+  dndMappings?: Partial<LeadDndMappingMap>,
+  filters?: CallDetailsFilterConfig,
+  customDndSources: CustomDndSource[] = [],
+  customPaths: CustomPathDefinition[] = []
+): ClmMappingSummary[] {
+  return getClmMappingSummaries(dndMappings, filters, customDndSources, customPaths).filter(
+    (s) => s.listName === 'zero_served_lead'
+  );
+}
+
 export type DatasetPreviewTarget =
   | { kind: 'source'; key: string; title: string; subtitle: string }
   | {
       kind: 'lead';
       id: ReadyLeadListId;
+      title: string;
+      subtitle: string;
+      dndIds?: MsisdnListId[];
+      filters?: CallDetailsFilterConfig;
+    }
+  | {
+      kind: 'clm_mapping';
+      clmId: ClmMappingId;
+      listName: ReadyLeadListId;
+      title: string;
+      subtitle: string;
+      dndIds?: MsisdnListId[];
+      filters?: CallDetailsFilterConfig;
+    }
+  | {
+      kind: 'retention_clm';
+      clmId: RetentionClmBucketId;
       title: string;
       subtitle: string;
       dndIds?: MsisdnListId[];
@@ -1757,6 +1985,79 @@ function resolveDatasetForTarget(target: DatasetPreviewTarget): {
     const ds = cachedDatasets[target.key];
     return ds ? { columns: ds.columns, rowTuples: ds.rowTuples, indices: null } : null;
   }
+
+  if (
+    target.kind === 'retention_clm' ||
+    (target.kind === 'clm_mapping' && target.listName === 'retention_lead')
+  ) {
+    const retentionLead = cachedLeadDatasets.retention_lead;
+    if (!retentionLead) return null;
+    const filtered = getFilteredLeadDataset('retention_lead', target.dndIds ?? [], target.filters);
+    if (!filtered) return null;
+    const targetCode = RETENTION_CLM_LIST_IDS.indexOf(target.clmId as any) + 1;
+    const codes = retentionLead.rowBucketCodes;
+    if (targetCode < 1 || !codes) {
+      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+    }
+    const matched: number[] = [];
+    if (filtered.indices) {
+      const idxs = filtered.indices;
+      for (let i = 0; i < idxs.length; i++) {
+        const rIdx = idxs[i];
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    } else {
+      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    }
+    return {
+      columns: filtered.columns,
+      rowTuples: filtered.rowTuples,
+      indices: Int32Array.from(matched),
+    };
+  }
+
+  if (target.kind === 'clm_mapping' && target.listName === 'zero_served_lead') {
+    const zeroLead = cachedLeadDatasets.zero_served_lead;
+    if (!zeroLead) return null;
+    const filtered = getFilteredLeadDataset('zero_served_lead', target.dndIds ?? [], target.filters);
+    if (!filtered) return null;
+    const targetCode = target.clmId === 'zero_served_lead_17_to_21' ? 101 : 102;
+    const codes = zeroLead.rowBucketCodes;
+    if (!codes) {
+      return { columns: filtered.columns, rowTuples: filtered.rowTuples, indices: new Int32Array(0) };
+    }
+    const matched: number[] = [];
+    if (filtered.indices) {
+      const idxs = filtered.indices;
+      for (let i = 0; i < idxs.length; i++) {
+        const rIdx = idxs[i];
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    } else {
+      for (let rIdx = 0; rIdx < codes.length; rIdx++) {
+        if (codes[rIdx] === targetCode) matched.push(rIdx);
+      }
+    }
+    return {
+      columns: filtered.columns,
+      rowTuples: filtered.rowTuples,
+      indices: Int32Array.from(matched),
+    };
+  }
+
+  if (target.kind === 'clm_mapping') {
+    const filtered = getFilteredLeadDataset(target.listName, target.dndIds ?? [], target.filters);
+    return filtered
+      ? {
+          columns: filtered.columns,
+          rowTuples: filtered.rowTuples,
+          indices: filtered.indices,
+        }
+      : null;
+  }
+
   const filtered = getFilteredLeadDataset(target.id, target.dndIds ?? [], target.filters);
   return filtered
     ? {
@@ -2120,6 +2421,7 @@ export async function processCustomDndSourceClient(
     cachedFilterCache = null;
     cachedLeadCountsCache.clear();
     cachedLeadFilteredRowsCache.clear();
+    cachedRetentionClmCountsCache.clear();
     onProgress?.(100, 'Done');
     return { rowCount: msisdns.length };
   } catch (err) {
