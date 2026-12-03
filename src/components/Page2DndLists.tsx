@@ -113,12 +113,13 @@ function buildFilterLabel(f: CallDetailsFilterConfig): string {
 interface FilterRowProps {
   fieldKey: string;
   label: string;
+  subLabel?: string;
   rule: DateRangeRule;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   onChangeRule: (next: DateRangeRule) => void;
 }
 
-function FilterRow({ fieldKey, label, rule, inputRef, onChangeRule }: FilterRowProps) {
+function FilterRow({ fieldKey, label, subLabel, rule, inputRef, onChangeRule }: FilterRowProps) {
   const [daysInput, setDaysInput] = useState<string>(String(rule.days));
 
   useEffect(() => {
@@ -130,7 +131,16 @@ function FilterRow({ fieldKey, label, rule, inputRef, onChangeRule }: FilterRowP
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-[155px_80px_1fr_1fr] items-end gap-2.5 py-2.5">
-      <div className="text-xs font-semibold text-slate-900 pb-1.5 font-mono">{label}</div>
+      <div className="pb-1.5">
+        <div className="text-xs font-semibold text-slate-900 font-mono leading-tight">
+          {label}
+        </div>
+        {subLabel && (
+          <div className="text-[10px] font-medium text-slate-500 font-mono leading-tight mt-0.5">
+            {subLabel}
+          </div>
+        )}
+      </div>
 
       <div>
         <label
@@ -490,13 +500,14 @@ export const Page2DndLists = memo(function Page2DndLists({
                 RETENTION
               </h2>
               <span className="font-mono text-[11px] text-slate-500">
-                Sheet1 = Dial · Sheet2 = Answer
+                Sheet1 = retention_dial · Sheet2 = retention_ans
               </span>
             </div>
             <div className="divide-y divide-slate-100">
               <FilterRow
                 fieldKey="retention_dial"
                 label="Dial (Sheet1)"
+                subLabel="retention_dial"
                 rule={retDraft.dial}
                 onChangeRule={(next) =>
                   setRetDraft((prev) => ({ ...prev, dial: next }))
@@ -505,6 +516,7 @@ export const Page2DndLists = memo(function Page2DndLists({
               <FilterRow
                 fieldKey="retention_ans"
                 label="Answer (Sheet2)"
+                subLabel="retention_ans"
                 rule={retDraft.answer}
                 onChangeRule={(next) =>
                   setRetDraft((prev) => ({ ...prev, answer: next }))

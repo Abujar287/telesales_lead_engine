@@ -30,6 +30,7 @@ import type {
 } from '../types';
 import {
   AUTO_EXTRA_LEAD_COLUMNS,
+  canonicalizeDndId,
   CLM_MAPPING_DEFINITIONS,
   DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST,
   getClmMappingForSubLead,
@@ -61,11 +62,13 @@ import type {
 } from './parseWorker';
 import {
   RETENTION_CLM_LIST_IDS,
+  createDateParserWithCache,
   detectDateColumnFromTuples,
   detectPhoneColumnFromTuples,
   extractYearFromDateOrYear,
   filterRowTuplesByValidMsisdn,
   getRetentionClmBucketIndex,
+  inferDateOrderFromTuples,
   normalizeMsisdn11,
   parseCellDateToIso,
   parseLastServedYear,
@@ -142,6 +145,7 @@ let datasetEpoch = 0;
 let cachedOrderedSummary: { epoch: number; data: OrderedCustomerSummaryData } | null = null;
 let cachedDndPriority: { key: string; data: DndPriorityResult } | null = null;
 let cachedFinalLeadCombinedMap = new Map<string, FinalLeadCombinedResult>();
+let lastKnownCustomPaths: CustomPathDefinition[] = [];
 
 export function resetClientDatasets(): void {
   cachedDatasets = {};
@@ -160,6 +164,7 @@ export function resetClientDatasets(): void {
   cachedOrderedSummary = null;
   cachedDndPriority = null;
   cachedFinalLeadCombinedMap.clear();
+  lastKnownCustomPaths = [];
   datasetEpoch++;
 }
 
@@ -483,6 +488,13 @@ function applyPostProcessingRules(
       const dateColIdx = detectDateColumn(dataset);
       const statusColIdx = dataset.columns.indexOf('call_status');
       cachedCallHasDateCol = dateColIdx >= 0;
+      const preferDmy =
+        dateColIdx >= 0
+          ? inferDateOrderFromTuples(dataset.columns, dataset.rowTuples, dateColIdx)
+          : false;
+      const parseDate = dateColIdx >= 0 ? createDateParserWithCache(preferDmy) : null;
+      let dialedHasDates = false;
+      let answeredHasDates = false;
       const records: PreParsedCallRecord[] = [];
       if (phoneColIdx >= 0 && statusColIdx >= 0) {
         for (let i = 0; i < dataset.rowTuples.length; i++) {
@@ -491,8 +503,19 @@ function applyPostProcessingRules(
           if (!msisdn) continue;
           const status = (tuple[statusColIdx] || '').trim();
           if (status !== 'Dialed' && status !== 'Answered') continue;
-          const dateIso = dateColIdx >= 0 ? parseCellDateToIso(tuple[dateColIdx] || '') : null;
+          const dateIso =
+            dateColIdx >= 0 && parseDate ? parseDate(tuple[dateColIdx] || '') : null;
+          if (dateIso) {
+            if (status === 'Dialed') dialedHasDates = true;
+            else answeredHasDates = true;
+          }
           records.push({ msisdn, status, dateIso });
+        }
+      }
+      if (dateColIdx >= 0 && dialedHasDates !== answeredHasDates) {
+        for (let i = 0; i < records.length; i++) {
+          const r = records[i];
+          r.hasDateCol = r.status === 'Dialed' ? dialedHasDates : answeredHasDates;
         }
       }
       cachedCallRecords = records;
@@ -909,12 +932,29 @@ async function parseExcelBytesIncremental(
   await nextFrame();
 
   if (def.key === 'previous_month') {
+    const matchSheet1Name = (name: string) => {
+      const collapsed = name.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return collapsed === 'sheet1' || collapsed === 'dial' || collapsed === 'dialed';
+    };
+    const matchSheet2Name = (name: string) => {
+      const collapsed = name.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return (
+        collapsed === 'sheet2' ||
+        collapsed === 'answer' ||
+        collapsed === 'answered' ||
+        collapsed === 'ans'
+      );
+    };
     const sheet1Name =
       workbook.SheetNames.find((n) => n === 'Sheet1') ??
-      workbook.SheetNames.find((n) => n.toLowerCase() === 'sheet1');
+      workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'sheet1') ??
+      workbook.SheetNames.find((n) => matchSheet1Name(n)) ??
+      workbook.SheetNames.find((n) => n.toLowerCase().includes('dial'));
     const sheet2Name =
       workbook.SheetNames.find((n) => n === 'Sheet2') ??
-      workbook.SheetNames.find((n) => n.toLowerCase() === 'sheet2');
+      workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'sheet2') ??
+      workbook.SheetNames.find((n) => matchSheet2Name(n)) ??
+      workbook.SheetNames.find((n) => /\b(ans|answer|answered)\b/i.test(n));
 
     if (!sheet1Name && !sheet2Name) {
       throw new Error(
@@ -2071,7 +2111,9 @@ function getFilteredLeadCountsFast(
   if (!lead) return null;
 
   const rawCount = lead.rowTuples.length;
-  const cleanIds = mappedDndIds.filter(Boolean);
+  const cleanIds = Array.from(
+    new Set(mappedDndIds.filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   if (cleanIds.length === 0 || rawCount === 0) {
     return { rawCount, rowCount: rawCount, excludedCount: 0 };
   }
@@ -2147,7 +2189,9 @@ function getFilteredLeadDatasetInternal(
   if (!lead) return null;
 
   const rawCount = lead.rowTuples.length;
-  const cleanIds = mappedDndIds.filter(Boolean);
+  const cleanIds = Array.from(
+    new Set(mappedDndIds.filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   if (cleanIds.length === 0) {
     return {
       columns: lead.columns,
@@ -2263,7 +2307,9 @@ export function getClmMappingSummaries(
 
   // Retention lead CLM counts
   const retentionLead = cachedLeadDatasets.retention_lead;
-  const retentionDndIds = (dndMappings?.retention_lead ?? []).filter(Boolean);
+  const retentionDndIds = Array.from(
+    new Set((dndMappings?.retention_lead ?? []).filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   const filtersKey = buildFiltersKey(filters);
   const retCacheKey = `retention_clm|${retentionDndIds.join(',')}|${filtersKey}`;
 
@@ -2297,7 +2343,9 @@ export function getClmMappingSummaries(
 
   // Zero served lead CLM counts (zero_served_lead_17_to_21 = 101, zero_served_lead_22_to_27 = 102)
   const zeroLead = cachedLeadDatasets.zero_served_lead;
-  const zeroDndIds = (dndMappings?.zero_served_lead ?? []).filter(Boolean);
+  const zeroDndIds = Array.from(
+    new Set((dndMappings?.zero_served_lead ?? []).filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   const zeroCacheKey = `zero_clm|${zeroDndIds.join(',')}|${filtersKey}`;
   let zeroBucketCounts = zeroLead ? cachedRetentionClmCountsCache.get(zeroCacheKey) : undefined;
   if (zeroLead && !zeroBucketCounts) {
@@ -2327,7 +2375,9 @@ export function getClmMappingSummaries(
 
   // Internal AQN lead CLM counts (internal_aqn_lead_17..27 = codes 17..27)
   const internalLead = cachedLeadDatasets.internal_aqn_lead;
-  const internalDndIds = (dndMappings?.internal_aqn_lead ?? []).filter(Boolean);
+  const internalDndIds = Array.from(
+    new Set((dndMappings?.internal_aqn_lead ?? []).filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   const internalCacheKey = `internal_clm|${internalDndIds.join(',')}|${filtersKey}`;
   let internalBucketCounts = internalLead
     ? cachedRetentionClmCountsCache.get(internalCacheKey)
@@ -2369,7 +2419,9 @@ export function getClmMappingSummaries(
   ];
 
   const plus80Lead = cachedLeadDatasets.plus_80_sec_lead;
-  const plus80DndIds = (dndMappings?.plus_80_sec_lead ?? []).filter(Boolean);
+  const plus80DndIds = Array.from(
+    new Set((dndMappings?.plus_80_sec_lead ?? []).filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   const plus80CacheKey = `plus80_clm|${plus80DndIds.join(',')}|${filtersKey}`;
   let plus80BucketCounts = plus80Lead ? cachedRetentionClmCountsCache.get(plus80CacheKey) : undefined;
   if (plus80Lead && !plus80BucketCounts) {
@@ -2401,7 +2453,9 @@ export function getClmMappingSummaries(
 
   // External AQN lead CLM counts (121..127)
   const extLead = cachedLeadDatasets.external_aqn_lead;
-  const extDndIds = (dndMappings?.external_aqn_lead ?? []).filter(Boolean);
+  const extDndIds = Array.from(
+    new Set((dndMappings?.external_aqn_lead ?? []).filter(Boolean).map((id) => canonicalizeDndId(id)))
+  );
   const extCacheKey = `ext_clm|${extDndIds.join(',')}|${filtersKey}`;
   let extBucketCounts = extLead ? cachedRetentionClmCountsCache.get(extCacheKey) : undefined;
   if (extLead && !extBucketCounts) {
@@ -5590,8 +5644,15 @@ export function computeClientMsisdnLists(
   filters: CallDetailsFilterConfig,
   customPaths: CustomPathDefinition[] = []
 ): MsisdnListsResponse {
+  if (customPaths.length > 0) {
+    lastKnownCustomPaths = customPaths;
+  }
+  const effectiveCustomPaths =
+    customPaths.length > 0 ? customPaths : lastKnownCustomPaths;
   const customPathKeyStr =
-    customPaths.length > 0 ? customPaths.map((p) => `${p.key}:${p.segment}`).join(',') : '';
+    effectiveCustomPaths.length > 0
+      ? effectiveCustomPaths.map((p) => `${p.key}:${p.segment}`).join(',')
+      : '';
   const cacheKey = `${buildFiltersKey(filters)}||${customPathKeyStr}`;
   if (cachedFilterCache && cachedFilterCache.key === cacheKey) {
     return cachedFilterCache.response;
@@ -5613,7 +5674,7 @@ export function computeClientMsisdnLists(
     });
   }
 
-  for (const cp of customPaths) {
+  for (const cp of effectiveCustomPaths) {
     if (cp.segment !== 'system_excludes' && cp.segment !== 'acquisition_excludes') continue;
     const ds = cachedDatasets[cp.key];
     const list = cachedStaticMsisdnLists[cp.key] ?? [];
@@ -5658,20 +5719,21 @@ export function computeClientMsisdnLists(
 
     for (let i = 0; i < cachedCallRecords.length; i++) {
       const rec = cachedCallRecords[i];
-      if (hasDate && !rec.dateIso) continue;
+      const rowHasDate = rec.hasDateCol ?? hasDate;
+      if (rowHasDate && !rec.dateIso) continue;
 
       if (rec.status === 'Dialed') {
-        if (!hasDate || (rec.dateIso! >= acqDialStart && rec.dateIso! <= acqDialEnd)) {
+        if (!rowHasDate || (rec.dateIso! >= acqDialStart && rec.dateIso! <= acqDialEnd)) {
           acqDialSet.add(rec.msisdn);
         }
-        if (!hasDate || (rec.dateIso! >= retDialStart && rec.dateIso! <= retDialEnd)) {
+        if (!rowHasDate || (rec.dateIso! >= retDialStart && rec.dateIso! <= retDialEnd)) {
           retDialSet.add(rec.msisdn);
         }
       } else {
-        if (!hasDate || (rec.dateIso! >= acqAnsStart && rec.dateIso! <= acqAnsEnd)) {
+        if (!rowHasDate || (rec.dateIso! >= acqAnsStart && rec.dateIso! <= acqAnsEnd)) {
           acqAnsSet.add(rec.msisdn);
         }
-        if (!hasDate || (rec.dateIso! >= retAnsStart && rec.dateIso! <= retAnsEnd)) {
+        if (!rowHasDate || (rec.dateIso! >= retAnsStart && rec.dateIso! <= retAnsEnd)) {
           retAnsSet.add(rec.msisdn);
         }
       }
@@ -5723,7 +5785,7 @@ export function computeClientMsisdnLists(
     });
   }
 
-  for (const cp of customPaths) {
+  for (const cp of effectiveCustomPaths) {
     if (cp.segment !== 'retention_raw' && cp.segment !== 'acquisition_raw') continue;
     const ds = cachedDatasets[cp.key];
     const list = cachedStaticMsisdnLists[cp.key] ?? [];

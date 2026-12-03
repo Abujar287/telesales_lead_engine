@@ -16,6 +16,7 @@ import {
   parseMappingsFromXlsxFile,
 } from './lib/mappingExcel';
 import {
+  canonicalizeDndId,
   CLM_MAPPING_DEFINITIONS,
   customPathsToFieldDefinitions,
   DEFAULT_CALL_DETAILS_FILTERS,
@@ -160,7 +161,12 @@ function normalizeDndMappings(
   for (const [leadKey, arr] of Object.entries(raw)) {
     if (!VALID_READY_LEAD_SET.has(leadKey) || !Array.isArray(arr)) continue;
     out[leadKey as ReadyLeadListId] = Array.from(
-      new Set(arr.map((id) => (id === 'partner_ordered' ? 'ordered_customer' : id)))
+      new Set(
+        arr
+          .filter((v): v is string => typeof v === 'string')
+          .map((id) => canonicalizeDndId(id))
+          .filter(Boolean)
+      )
     );
   }
   if (!out.retention_lead && Array.isArray(raw.appliance_17_to_21)) {
@@ -168,7 +174,8 @@ function normalizeDndMappings(
       new Set(
         raw.appliance_17_to_21
           .filter((v): v is string => typeof v === 'string')
-          .map((id) => (id === 'partner_ordered' ? 'ordered_customer' : id))
+          .map((id) => canonicalizeDndId(id))
+          .filter(Boolean)
       )
     );
   }
@@ -833,10 +840,13 @@ export default function App() {
   }, []);
 
   const handleChangeLeadDnd = useCallback((leadId: ReadyLeadListId, nextIds: MsisdnListId[]) => {
+    const normalizedIds = Array.from(
+      new Set(nextIds.map((id) => canonicalizeDndId(id)).filter(Boolean))
+    );
     setDndMappings((prev) => {
       const next: Partial<LeadDndMappingMap> = {
         ...prev,
-        [leadId]: Array.from(new Set(nextIds)),
+        [leadId]: normalizedIds,
       };
       saveDndMappings(next);
       void persistConfigToServer({ dndMappings: next });

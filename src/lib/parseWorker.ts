@@ -8,6 +8,7 @@ import {
   detectStrictPhoneColumnFromTuples,
   extractYearFromDateOrYear,
   getRetentionClmBucketIndex,
+  inferDateOrderFromTuples,
   normalizeMsisdn11,
 } from './msisdnUtils';
 import {
@@ -24,6 +25,7 @@ export interface WorkerPrecomputedCallRecord {
   msisdn: string;
   status: 'Dialed' | 'Answered';
   dateIso: string | null;
+  hasDateCol?: boolean;
 }
 
 export type WorkerJobKind =
@@ -566,7 +568,11 @@ class StreamingBatchEmitter {
 
     if (this.req.computeCallRecords) {
       this.dateColIdx = detectDateColumnFromTuples(this.columns, sample);
-      this.parseDate = this.dateColIdx >= 0 ? createDateParserWithCache() : null;
+      const preferDmy =
+        this.dateColIdx >= 0
+          ? inferDateOrderFromTuples(this.columns, sample, this.dateColIdx)
+          : false;
+      this.parseDate = this.dateColIdx >= 0 ? createDateParserWithCache(preferDmy) : null;
     }
 
     this.indicesResolved = true;
@@ -628,8 +634,9 @@ class StreamingBatchEmitter {
       if (callRecords && msisdn && this.callStatusColIdx >= 0) {
         const st = (tuple[this.callStatusColIdx] || '').trim();
         if (st === 'Dialed' || st === 'Answered') {
-          const dateIso = this.parseDate ? this.parseDate(tuple[this.dateColIdx] || '') : null;
-          callRecords.push({ msisdn, status: st, dateIso });
+          const rowHasDate = this.dateColIdx >= 0;
+          const dateIso = rowHasDate && this.parseDate ? this.parseDate(tuple[this.dateColIdx] || '') : null;
+          callRecords.push({ msisdn, status: st, dateIso, hasDateCol: rowHasDate });
         }
       }
       if (zeroServedMask && mainCohortBucketCodes) {
@@ -989,12 +996,31 @@ async function tryStreamXlsxJob(req: WorkerRequest): Promise<EmitterFinalizeResu
   });
 
   if (req.kind === 'xlsx_previous_month') {
+    const matchSheet1 = (name: string) => {
+      const trimmed = name.trim().toLowerCase();
+      const collapsed = trimmed.replace(/[\s_-]+/g, '');
+      return collapsed === 'sheet1' || collapsed === 'dial' || collapsed === 'dialed';
+    };
+    const matchSheet2 = (name: string) => {
+      const trimmed = name.trim().toLowerCase();
+      const collapsed = trimmed.replace(/[\s_-]+/g, '');
+      return (
+        collapsed === 'sheet2' ||
+        collapsed === 'answer' ||
+        collapsed === 'answered' ||
+        collapsed === 'ans'
+      );
+    };
     const sheet1 =
       meta.sheets.find((s) => s.name === 'Sheet1') ??
-      meta.sheets.find((s) => s.name.toLowerCase() === 'sheet1');
+      meta.sheets.find((s) => s.name.trim().toLowerCase() === 'sheet1') ??
+      meta.sheets.find((s) => matchSheet1(s.name)) ??
+      meta.sheets.find((s) => s.name.toLowerCase().includes('dial'));
     const sheet2 =
       meta.sheets.find((s) => s.name === 'Sheet2') ??
-      meta.sheets.find((s) => s.name.toLowerCase() === 'sheet2');
+      meta.sheets.find((s) => s.name.trim().toLowerCase() === 'sheet2') ??
+      meta.sheets.find((s) => matchSheet2(s.name)) ??
+      meta.sheets.find((s) => /\b(ans|answer|answered)\b/i.test(s.name));
 
     if (!sheet1 && !sheet2) {
       throw new Error(
@@ -1212,13 +1238,30 @@ workerSelf.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) =
 
       if (req.kind === 'xlsx_previous_month') {
         postProgress(jobId, 12, 'Reading workbook', 1);
-        const workbook = await readWorkbookForRequestFallback(req, ['Sheet1', 'Sheet2']);
+        const workbook = await readWorkbookForRequestFallback(req);
+        const matchSheet1Name = (name: string) => {
+          const collapsed = name.trim().toLowerCase().replace(/[\s_-]+/g, '');
+          return collapsed === 'sheet1' || collapsed === 'dial' || collapsed === 'dialed';
+        };
+        const matchSheet2Name = (name: string) => {
+          const collapsed = name.trim().toLowerCase().replace(/[\s_-]+/g, '');
+          return (
+            collapsed === 'sheet2' ||
+            collapsed === 'answer' ||
+            collapsed === 'answered' ||
+            collapsed === 'ans'
+          );
+        };
         const sheet1Name =
           workbook.SheetNames.find((n) => n === 'Sheet1') ??
-          workbook.SheetNames.find((n) => n.toLowerCase() === 'sheet1');
+          workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'sheet1') ??
+          workbook.SheetNames.find((n) => matchSheet1Name(n)) ??
+          workbook.SheetNames.find((n) => n.toLowerCase().includes('dial'));
         const sheet2Name =
           workbook.SheetNames.find((n) => n === 'Sheet2') ??
-          workbook.SheetNames.find((n) => n.toLowerCase() === 'sheet2');
+          workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'sheet2') ??
+          workbook.SheetNames.find((n) => matchSheet2Name(n)) ??
+          workbook.SheetNames.find((n) => /\b(ans|answer|answered)\b/i.test(n));
 
         if (!sheet1Name && !sheet2Name) {
           throw new Error(

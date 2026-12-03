@@ -462,10 +462,13 @@ function parseMappingsWorkbook(
       } else if (group === 'acquisition' && key === 'acquisition_ans') {
         cloned.acquisition.acquisition_ans = rule;
         hasCallFilters = true;
-      } else if (group === 'retention' && key === 'dial') {
+      } else if (group === 'retention' && (key === 'dial' || key === 'retention_dial')) {
         cloned.retention.dial = rule;
         hasCallFilters = true;
-      } else if (group === 'retention' && key === 'answer') {
+      } else if (
+        group === 'retention' &&
+        (key === 'answer' || key === 'ans' || key === 'retention_ans')
+      ) {
         cloned.retention.answer = rule;
         hasCallFilters = true;
       }

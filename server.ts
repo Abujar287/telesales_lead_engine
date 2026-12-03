@@ -660,12 +660,29 @@ function parseSourceFromBuffer(
   });
 
   if (def.key === 'previous_month') {
+    const matchSheet1Name = (name: string) => {
+      const collapsed = name.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return collapsed === 'sheet1' || collapsed === 'dial' || collapsed === 'dialed';
+    };
+    const matchSheet2Name = (name: string) => {
+      const collapsed = name.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      return (
+        collapsed === 'sheet2' ||
+        collapsed === 'answer' ||
+        collapsed === 'answered' ||
+        collapsed === 'ans'
+      );
+    };
     const sheet1Name =
       workbook.SheetNames.find((n) => n === 'Sheet1') ??
-      workbook.SheetNames.find((n) => n.toLowerCase() === 'sheet1');
+      workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'sheet1') ??
+      workbook.SheetNames.find((n) => matchSheet1Name(n)) ??
+      workbook.SheetNames.find((n) => n.toLowerCase().includes('dial'));
     const sheet2Name =
       workbook.SheetNames.find((n) => n === 'Sheet2') ??
-      workbook.SheetNames.find((n) => n.toLowerCase() === 'sheet2');
+      workbook.SheetNames.find((n) => n.trim().toLowerCase() === 'sheet2') ??
+      workbook.SheetNames.find((n) => matchSheet2Name(n)) ??
+      workbook.SheetNames.find((n) => /\b(ans|answer|answered)\b/i.test(n));
 
     if (!sheet1Name && !sheet2Name) {
       throw new Error(
@@ -886,8 +903,9 @@ function computeUniqueSystemExcludeNumbers(datasets: CachedSourceDataset[]): num
   return uniqueNumbers.size;
 }
 
-const DATE_COL_EXACT = /^(call_date|called_date|date|created_at|call_time|timestamp|call_dt|dt|dial_date|answer_date|last_call_date|activity_date)$/i;
-const DATE_COL_FUZZY = /(date|time|dt|created|called|dialed|answer)/i;
+const DATE_COL_EXACT = /^(call_date|called_date|date|created_at|call_time|timestamp|call_dt|dt|dial_date|dialed_date|answer_date|answered_date|last_call_date|activity_date|calling_date|date_time|datetime|call_datetime|dial_time|answer_time|dialed_at|answered_at|called_at)$/i;
+const DATE_COL_FUZZY = /(date|time|timestamp|created|(?:^|_)dt(?:$|_))/i;
+const DATE_NON_CALENDAR_COL = /(status|duration|sec|secs|second|seconds|min|mins|minute|minutes|count|cnt|id|agent|name|remark|remarks|note)/i;
 const MONTH_ABBR: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
@@ -910,7 +928,7 @@ function toIsoDateParts(year: number, month: number, day: number): string | null
   return `${year}-${mm}-${dd}`;
 }
 
-function parseCellDateToIso(rawVal: string): string | null {
+function parseCellDateToIso(rawVal: string, preferDmy = false): string | null {
   const s = (rawVal || '').trim();
   if (!s) return null;
 
@@ -930,6 +948,13 @@ function parseCellDateToIso(rawVal: string): string | null {
     }
   }
 
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return null;
+  }
+  if (/^\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[ap]m)?$/i.test(s)) {
+    return null;
+  }
+
   // 3. DD-MMM-YYYY or DD-MMM-YY (e.g. 25-Nov-2026 or 25-Nov-26)
   const monMatch = /^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/](\d{2,4})(?:\s.*)?$/.exec(s);
   if (monMatch) {
@@ -941,25 +966,38 @@ function parseCellDateToIso(rawVal: string): string | null {
     if (month) return toIsoDateParts(year, month, day);
   }
 
-  // 4. Slash/dash numeric dates: M/D/YY, MM/DD/YYYY, DD/MM/YYYY
-  const slashMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s.*)?$/.exec(s);
+  // 4. Slash/dash numeric dates: DD/MM/YYYY, DD-MM-YYYY, MM/DD/YYYY, M/D/YY
+  const slashMatch = /^(\d{1,2})([-/])(\d{1,2})\2(\d{2,4})(?:[T\s].*)?$/.exec(s);
   if (slashMatch) {
     const a = Number(slashMatch[1]);
-    const b = Number(slashMatch[2]);
-    let year = Number(slashMatch[3]);
+    const sep = slashMatch[2];
+    const b = Number(slashMatch[3]);
+    const yearStr = slashMatch[4];
+    let year = Number(yearStr);
     if (year < 100) year += 2000;
-    // If first number > 12 -> DD/MM; if second > 12 -> MM/DD; otherwise SheetJS US default MM/DD
     if (a > 12) {
       return toIsoDateParts(year, b, a);
     }
-    return toIsoDateParts(year, a, b);
+    if (b > 12) {
+      return toIsoDateParts(year, a, b);
+    }
+    if (preferDmy || (sep === '-' && yearStr.length === 4)) {
+      return toIsoDateParts(year, b, a) ?? toIsoDateParts(year, a, b);
+    }
+    return toIsoDateParts(year, a, b) ?? toIsoDateParts(year, b, a);
   }
 
   // 5. Fallback Date.parse
-  const ts = Date.parse(s);
-  if (!Number.isNaN(ts)) {
-    const d = new Date(ts);
-    return toIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  if (/(?:[A-Za-z]{3}|[-/])/.test(s)) {
+    const ts = Date.parse(s);
+    if (!Number.isNaN(ts)) {
+      const d = new Date(ts);
+      const hasExplicitTz = /(?:Z|GMT|UTC|[+-]\d{2}:?\d{2})\s*$/i.test(s);
+      if (hasExplicitTz) {
+        return toIsoDateParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+      }
+      return toIsoDateParts(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    }
   }
   return null;
 }
@@ -993,16 +1031,65 @@ function detectPhoneColumn(ds: CachedSourceDataset): string | null {
 
 function detectDateColumn(ds: CachedSourceDataset): string | null {
   if (ds.columns.length === 0) return null;
-  const exact = ds.columns.find((c) => DATE_COL_EXACT.test(c.trim()));
-  if (exact) return exact;
-  const fuzzy = ds.columns.find((c) => DATE_COL_FUZZY.test(c.trim()));
-  if (fuzzy) return fuzzy;
+  const exactCols: string[] = [];
+  const fuzzyCols: string[] = [];
+  for (const c of ds.columns) {
+    const trimmed = c.trim();
+    if (!trimmed) continue;
+    if (PHONE_COLUMN_PATTERN.test(trimmed) || PHONE_FUZZY_PATTERN.test(trimmed)) continue;
+    const norm = trimmed.toLowerCase().replace(/[\s_-]+/g, '_');
+    if (DATE_COL_EXACT.test(trimmed) || DATE_COL_EXACT.test(norm)) {
+      exactCols.push(c);
+    } else if (
+      (DATE_COL_FUZZY.test(trimmed) || DATE_COL_FUZZY.test(norm)) &&
+      !DATE_NON_CALENDAR_COL.test(norm)
+    ) {
+      fuzzyCols.push(c);
+    }
+  }
 
-  const sample = ds.rows.slice(0, 30);
+  const sample = ds.rows.slice(0, 200);
+  if (sample.length === 0) {
+    return exactCols[0] ?? fuzzyCols[0] ?? null;
+  }
+
+  if (exactCols.length > 0) {
+    let bestCol: string | null = null;
+    let bestHits = 0;
+    for (const col of exactCols) {
+      let hits = 0;
+      for (const row of sample) {
+        if (parseCellDateToIso(row[col] || '')) hits++;
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestCol = col;
+      }
+    }
+    if (bestHits > 0 && bestCol) return bestCol;
+  }
+
+  if (fuzzyCols.length > 0) {
+    let bestCol: string | null = null;
+    let bestHits = 0;
+    for (const col of fuzzyCols) {
+      let hits = 0;
+      for (const row of sample) {
+        if (parseCellDateToIso(row[col] || '')) hits++;
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestCol = col;
+      }
+    }
+    if (bestHits > 0 && bestCol) return bestCol;
+  }
+
   let bestCol: string | null = null;
   let bestHits = 0;
   for (const col of ds.columns) {
-    if (PHONE_COLUMN_PATTERN.test(col.trim())) continue;
+    const trimmed = col.trim();
+    if (PHONE_COLUMN_PATTERN.test(trimmed) || PHONE_FUZZY_PATTERN.test(trimmed)) continue;
     let hits = 0;
     for (const row of sample) {
       if (parseCellDateToIso(row[col] || '')) hits++;
