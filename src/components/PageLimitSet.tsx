@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Eye, Lock } from 'lucide-react';
 import {
   computeEffectiveSelectedLeadMap,
@@ -18,6 +18,7 @@ import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 interface PageLimitSetProps {
   dataVersion: number;
   isProcessing: boolean;
+  isActivePage?: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
   customPaths?: CustomPathDefinition[];
@@ -30,6 +31,7 @@ interface PageLimitSetProps {
 export const PageLimitSet = memo(function PageLimitSet({
   dataVersion,
   isProcessing,
+  isActivePage = true,
   filters,
   dndMappings,
   customPaths = [],
@@ -39,12 +41,43 @@ export const PageLimitSet = memo(function PageLimitSet({
 }: PageLimitSetProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [recentlySavedId, setRecentlySavedId] = useState<string | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clmCacheRef = useRef<{
+    deps: [number, Partial<LeadDndMappingMap>, CallDetailsFilterConfig, CustomPathDefinition[]];
+    value: ReturnType<typeof getClmMappingSummaries>;
+  } | null>(null);
 
   // Compute all CLM mapping summaries (after_exclude rowCount per sub_lead_mapping)
   const clmRows = useMemo(() => {
-    void dataVersion;
-    return getClmMappingSummaries(dndMappings, filters, customPaths);
-  }, [dataVersion, dndMappings, filters, customPaths]);
+    const cached = clmCacheRef.current;
+    if (
+      cached &&
+      Object.is(cached.deps[0], dataVersion) &&
+      Object.is(cached.deps[1], dndMappings) &&
+      Object.is(cached.deps[2], filters) &&
+      Object.is(cached.deps[3], customPaths)
+    ) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = getClmMappingSummaries(dndMappings, filters, customPaths);
+    clmCacheRef.current = {
+      deps: [dataVersion, dndMappings, filters, customPaths],
+      value: nextVal,
+    };
+    return nextVal;
+  }, [dataVersion, dndMappings, filters, customPaths, isActivePage]);
 
   const effectiveSelectedMap = useMemo(
     () => computeEffectiveSelectedLeadMap(clmRows, selectedLeadCounts),
@@ -162,7 +195,11 @@ export const PageLimitSet = memo(function PageLimitSet({
     const num = cleaned === '' ? 0 : parseInt(cleaned, 10);
     onChangeSelectedLeadCount(clmId, num);
     setRecentlySavedId(clmId);
-    setTimeout(() => {
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      savedTimerRef.current = null;
       setRecentlySavedId((prev) => (prev === clmId ? null : prev));
     }, 1200);
   };

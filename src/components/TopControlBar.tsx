@@ -60,6 +60,7 @@ export function TopControlBar({
     { id: 'ready_leads', label: 'After Exclude' },
     { id: 'final_lead', label: 'Final Lead' },
     { id: 'dnd_priority', label: 'DND Priority' },
+    { id: 'ordered_customer_summary', label: 'orderd_customer base summary' },
   ];
 
   return (

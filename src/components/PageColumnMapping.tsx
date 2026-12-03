@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Check, Columns3, Pencil, RotateCcw, Wand2, X } from 'lucide-react';
 import {
   AUTO_EXTRA_LEAD_COLUMNS,
@@ -21,13 +21,185 @@ interface PageColumnMappingProps {
   onBulkReplaceMappings: (next: ListColumnMappingMap) => void;
 }
 
+interface ColumnMappingRowProps {
+  listId: ReadyLeadListId;
+  srcCols: string[];
+  rowMapping: Record<string, string>;
+  autoMatches: Record<string, string | null>;
+  autoExtraSet: Set<string>;
+  editingCol: string | null;
+  manualDraft: string;
+  onChangeManualDraft: (val: string) => void;
+  onStartManualEdit: (listId: ReadyLeadListId, stdCol: string, currentVal: string) => void;
+  onCommitManualEdit: (listId: ReadyLeadListId, stdCol: string) => void;
+  onCancelManualEdit: () => void;
+  onChangeCell: (listName: ReadyLeadListId, targetCol: string, sourceCol: string) => void;
+}
+
+const ColumnMappingRow = memo(function ColumnMappingRow({
+  listId,
+  srcCols,
+  rowMapping,
+  autoMatches,
+  autoExtraSet,
+  editingCol,
+  manualDraft,
+  onChangeManualDraft,
+  onStartManualEdit,
+  onCommitManualEdit,
+  onCancelManualEdit,
+  onChangeCell,
+}: ColumnMappingRowProps) {
+  const srcColSet = useMemo(() => new Set(srcCols), [srcCols]);
+
+  return (
+    <tr className="group hover:bg-slate-50/70">
+      <td className="sticky left-0 z-10 border-r border-slate-300 bg-white py-2.5 pl-5 pr-3 align-middle whitespace-nowrap group-hover:bg-slate-50">
+        <div className="flex items-center justify-between gap-2">
+          <code className="font-mono text-xs font-semibold text-slate-900">{listId}</code>
+          <span
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+              srcCols.length > 0
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : 'border-slate-200 bg-slate-50 text-slate-400'
+            }`}
+          >
+            {srcCols.length > 0 ? `${srcCols.length} cols` : 'empty'}
+          </span>
+        </div>
+      </td>
+
+      {STANDARD_LEAD_COLUMNS.map((stdCol) => {
+        const explicit = rowMapping[stdCol] ?? '';
+        const isAutoRule = autoExtraSet.has(stdCol.toLowerCase());
+        const autoMatched = autoMatches[stdCol] ?? null;
+        const isNone = explicit === COLUMN_MAPPING_NONE_SENTINEL;
+        const isDash = explicit === '-';
+        const isExplicit = Boolean(explicit) && !isNone;
+        const isManualCustom = isExplicit && !isDash && !srcColSet.has(explicit);
+        const isEditing = editingCol === stdCol;
+
+        return (
+          <td
+            key={stdCol}
+            className="border-r border-slate-200 p-1.5 align-middle last:border-r-0"
+          >
+            {isEditing ? (
+              <div className="flex items-center gap-1 min-w-[150px]">
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label={`${listId} ${stdCol} manual mapping`}
+                  value={manualDraft}
+                  onChange={(e) => onChangeManualDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onCommitManualEdit(listId, stdCol);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      onCancelManualEdit();
+                    }
+                  }}
+                  placeholder="Column or value..."
+                  className="w-full min-w-[96px] rounded border border-blue-500 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:outline-hidden focus:ring-1 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  title="Apply manual value"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onCommitManualEdit(listId, stdCol);
+                  }}
+                  className="rounded border border-emerald-300 bg-emerald-50 p-1 text-emerald-700 hover:bg-emerald-100"
+                >
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  title="Cancel manual input"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onCancelManualEdit();
+                  }}
+                  className="rounded border border-slate-200 bg-slate-50 p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 min-w-[150px]">
+                <select
+                  aria-label={`${listId} ${stdCol} column mapping`}
+                  value={explicit}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (nextVal === MANUAL_INPUT_TRIGGER) {
+                      onStartManualEdit(listId, stdCol, explicit);
+                      return;
+                    }
+                    onChangeCell(listId, stdCol, nextVal);
+                  }}
+                  className={`w-full rounded border px-2 py-1 font-mono text-[11px] transition-colors focus:border-blue-600 focus:outline-hidden focus:ring-1 focus:ring-blue-600 ${
+                    isExplicit
+                      ? 'border-blue-400 bg-blue-50/50 font-semibold text-blue-900'
+                      : isNone
+                      ? 'border-slate-200 bg-slate-100 text-slate-400'
+                      : isAutoRule
+                      ? 'border-indigo-200 bg-indigo-50/40 text-indigo-800'
+                      : autoMatched
+                      ? 'border-emerald-300 bg-emerald-50/40 text-emerald-900'
+                      : 'border-slate-200 bg-white text-slate-500'
+                  }`}
+                >
+                  <option value="">
+                    {isAutoRule
+                      ? 'Auto (Rule)'
+                      : autoMatched
+                      ? `Auto (${autoMatched})`
+                      : '— Select —'}
+                  </option>
+                  <option value={COLUMN_MAPPING_NONE_SENTINEL}>— Blank —</option>
+                  <option value="-">-</option>
+                  <option value={MANUAL_INPUT_TRIGGER}>✎ Manual Input...</option>
+                  {isManualCustom && <option value={explicit}>{explicit} (manual)</option>}
+                  {srcCols.map((srcCol) => (
+                    <option key={srcCol} value={srcCol}>
+                      {srcCol}
+                    </option>
+                  ))}
+                </select>
+                {isManualCustom && (
+                  <button
+                    type="button"
+                    title="Edit manual value"
+                    onClick={() => onStartManualEdit(listId, stdCol, explicit)}
+                    className="shrink-0 rounded border border-blue-200 bg-blue-50 p-1 text-blue-700 hover:bg-blue-100"
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+          </td>
+        );
+      })}
+    </tr>
+  );
+});
+
+const EMPTY_ROW_MAPPING: Record<string, string> = {};
+
 export const PageColumnMapping = memo(function PageColumnMapping({
   dataVersion,
   listColumnMappings,
   onChangeCell,
   onBulkReplaceMappings,
 }: PageColumnMappingProps) {
-  const [editingCellKey, setEditingCellKey] = useState<string | null>(null);
+  const [editingCell, setEditingCell] = useState<{
+    listId: ReadyLeadListId;
+    stdCol: string;
+  } | null>(null);
   const [manualDraft, setManualDraft] = useState<string>('');
 
   const listColumnsMap = useMemo(() => {
@@ -48,6 +220,21 @@ export const PageColumnMapping = memo(function PageColumnMapping({
     []
   );
 
+  const autoMatchesByList = useMemo(() => {
+    const map = new Map<ReadyLeadListId, Record<string, string | null>>();
+    for (const def of READY_LEAD_DEFINITIONS) {
+      const cols = listColumnsMap.get(def.id) ?? [];
+      const rowMatches: Record<string, string | null> = {};
+      for (const stdCol of STANDARD_LEAD_COLUMNS) {
+        rowMatches[stdCol] = autoExtraSet.has(stdCol.toLowerCase())
+          ? null
+          : autoMatchSourceColumnForTarget(cols, stdCol);
+      }
+      map.set(def.id, rowMatches);
+    }
+    return map;
+  }, [listColumnsMap, autoExtraSet]);
+
   const stats = useMemo(() => {
     let loadedLists = 0;
     let mappedCells = 0;
@@ -55,11 +242,15 @@ export const PageColumnMapping = memo(function PageColumnMapping({
       const cols = listColumnsMap.get(def.id) ?? [];
       if (cols.length > 0) loadedLists++;
       const rowMap = listColumnMappings[def.id];
+      const rowMatches = autoMatchesByList.get(def.id);
       for (const stdCol of STANDARD_LEAD_COLUMNS) {
         const explicit = rowMap?.[stdCol];
         if (explicit && explicit !== COLUMN_MAPPING_NONE_SENTINEL) {
           mappedCells++;
-        } else if (!explicit && (autoExtraSet.has(stdCol.toLowerCase()) || autoMatchSourceColumnForTarget(cols, stdCol))) {
+        } else if (
+          !explicit &&
+          (autoExtraSet.has(stdCol.toLowerCase()) || rowMatches?.[stdCol])
+        ) {
           mappedCells++;
         }
       }
@@ -70,16 +261,16 @@ export const PageColumnMapping = memo(function PageColumnMapping({
       totalColumns: STANDARD_LEAD_COLUMNS.length,
       mappedCells,
     };
-  }, [listColumnsMap, listColumnMappings, autoExtraSet]);
+  }, [listColumnsMap, listColumnMappings, autoMatchesByList, autoExtraSet]);
 
   const handleAutoMatchAll = () => {
     const next: ListColumnMappingMap = {};
     for (const def of READY_LEAD_DEFINITIONS) {
-      const cols = listColumnsMap.get(def.id) ?? [];
+      const rowMatches = autoMatchesByList.get(def.id);
       const rowMap: Record<string, string> = {};
       for (const stdCol of STANDARD_LEAD_COLUMNS) {
         if (autoExtraSet.has(stdCol.toLowerCase())) continue;
-        const matched = autoMatchSourceColumnForTarget(cols, stdCol);
+        const matched = rowMatches?.[stdCol];
         if (matched) {
           rowMap[stdCol] = matched;
         }
@@ -88,29 +279,39 @@ export const PageColumnMapping = memo(function PageColumnMapping({
         next[def.id] = rowMap;
       }
     }
-    setEditingCellKey(null);
+    setEditingCell(null);
     onBulkReplaceMappings(next);
   };
 
   const handleClearAll = () => {
-    setEditingCellKey(null);
+    setEditingCell(null);
     onBulkReplaceMappings({});
   };
 
-  const startManualEdit = (cellKey: string, currentVal: string) => {
-    const initial =
-      currentVal && currentVal !== COLUMN_MAPPING_NONE_SENTINEL ? currentVal : '';
-    setManualDraft(initial);
-    setEditingCellKey(cellKey);
-  };
+  const startManualEdit = useCallback(
+    (listId: ReadyLeadListId, stdCol: string, currentVal: string) => {
+      const initial =
+        currentVal && currentVal !== COLUMN_MAPPING_NONE_SENTINEL ? currentVal : '';
+      setManualDraft(initial);
+      setEditingCell({ listId, stdCol });
+    },
+    []
+  );
 
-  const commitManualEdit = (listId: ReadyLeadListId, stdCol: string) => {
-    const trimmed = manualDraft.trim();
-    if (trimmed) {
-      onChangeCell(listId, stdCol, trimmed);
-    }
-    setEditingCellKey(null);
-  };
+  const commitManualEdit = useCallback(
+    (listId: ReadyLeadListId, stdCol: string) => {
+      const trimmed = manualDraft.trim();
+      if (trimmed) {
+        onChangeCell(listId, stdCol, trimmed);
+      }
+      setEditingCell(null);
+    },
+    [manualDraft, onChangeCell]
+  );
+
+  const cancelManualEdit = useCallback(() => {
+    setEditingCell(null);
+  }, []);
 
   return (
     <div className="space-y-4">
@@ -180,150 +381,23 @@ export const PageColumnMapping = memo(function PageColumnMapping({
             </thead>
             <tbody className="divide-y divide-slate-200">
               {READY_LEAD_DEFINITIONS.map((def) => {
-                const srcCols = listColumnsMap.get(def.id) ?? [];
-                const rowMapping = listColumnMappings[def.id] ?? {};
-
+                const isRowEditing = editingCell?.listId === def.id;
                 return (
-                  <tr key={def.id} className="group hover:bg-slate-50/70">
-                    <td className="sticky left-0 z-10 border-r border-slate-300 bg-white py-2.5 pl-5 pr-3 align-middle whitespace-nowrap group-hover:bg-slate-50">
-                      <div className="flex items-center justify-between gap-2">
-                        <code className="font-mono text-xs font-semibold text-slate-900">
-                          {def.id}
-                        </code>
-                        <span
-                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
-                            srcCols.length > 0
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                              : 'border-slate-200 bg-slate-50 text-slate-400'
-                          }`}
-                        >
-                          {srcCols.length > 0 ? `${srcCols.length} cols` : 'empty'}
-                        </span>
-                      </div>
-                    </td>
-
-                    {STANDARD_LEAD_COLUMNS.map((stdCol) => {
-                      const cellKey = `${def.id}::${stdCol}`;
-                      const explicit = rowMapping[stdCol] ?? '';
-                      const isAutoRule = autoExtraSet.has(stdCol.toLowerCase());
-                      const autoMatched = isAutoRule
-                        ? null
-                        : autoMatchSourceColumnForTarget(srcCols, stdCol);
-                      const isNone = explicit === COLUMN_MAPPING_NONE_SENTINEL;
-                      const isDash = explicit === '-';
-                      const isExplicit = Boolean(explicit) && !isNone;
-                      const isManualCustom =
-                        isExplicit && !isDash && !srcCols.some((c) => c === explicit);
-                      const isEditing = editingCellKey === cellKey;
-
-                      return (
-                        <td
-                          key={stdCol}
-                          className="border-r border-slate-200 p-1.5 align-middle last:border-r-0"
-                        >
-                          {isEditing ? (
-                            <div className="flex items-center gap-1 min-w-[150px]">
-                              <input
-                                type="text"
-                                autoFocus
-                                aria-label={`${def.id} ${stdCol} manual mapping`}
-                                value={manualDraft}
-                                onChange={(e) => setManualDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    commitManualEdit(def.id, stdCol);
-                                  } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    setEditingCellKey(null);
-                                  }
-                                }}
-                                placeholder="Column or value..."
-                                className="w-full min-w-[96px] rounded border border-blue-500 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:outline-hidden focus:ring-1 focus:ring-blue-600"
-                              />
-                              <button
-                                type="button"
-                                title="Apply manual value"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  commitManualEdit(def.id, stdCol);
-                                }}
-                                className="rounded border border-emerald-300 bg-emerald-50 p-1 text-emerald-700 hover:bg-emerald-100"
-                              >
-                                <Check className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Cancel manual input"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  setEditingCellKey(null);
-                                }}
-                                className="rounded border border-slate-200 bg-slate-50 p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
-                              >
-                                <X className="h-3 w-3" aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1 min-w-[150px]">
-                              <select
-                                aria-label={`${def.id} ${stdCol} column mapping`}
-                                value={explicit}
-                                onChange={(e) => {
-                                  const nextVal = e.target.value;
-                                  if (nextVal === MANUAL_INPUT_TRIGGER) {
-                                    startManualEdit(cellKey, explicit);
-                                    return;
-                                  }
-                                  onChangeCell(def.id, stdCol, nextVal);
-                                }}
-                                className={`w-full rounded border px-2 py-1 font-mono text-[11px] transition-colors focus:border-blue-600 focus:outline-hidden focus:ring-1 focus:ring-blue-600 ${
-                                  isExplicit
-                                    ? 'border-blue-400 bg-blue-50/50 font-semibold text-blue-900'
-                                    : isNone
-                                    ? 'border-slate-200 bg-slate-100 text-slate-400'
-                                    : isAutoRule
-                                    ? 'border-indigo-200 bg-indigo-50/40 text-indigo-800'
-                                    : autoMatched
-                                    ? 'border-emerald-300 bg-emerald-50/40 text-emerald-900'
-                                    : 'border-slate-200 bg-white text-slate-500'
-                                }`}
-                              >
-                                <option value="">
-                                  {isAutoRule
-                                    ? 'Auto (Rule)'
-                                    : autoMatched
-                                    ? `Auto (${autoMatched})`
-                                    : '— Select —'}
-                                </option>
-                                <option value={COLUMN_MAPPING_NONE_SENTINEL}>— Blank —</option>
-                                <option value="-">-</option>
-                                <option value={MANUAL_INPUT_TRIGGER}>✎ Manual Input...</option>
-                                {isManualCustom && (
-                                  <option value={explicit}>{explicit} (manual)</option>
-                                )}
-                                {srcCols.map((srcCol) => (
-                                  <option key={srcCol} value={srcCol}>
-                                    {srcCol}
-                                  </option>
-                                ))}
-                              </select>
-                              {isManualCustom && (
-                                <button
-                                  type="button"
-                                  title="Edit manual value"
-                                  onClick={() => startManualEdit(cellKey, explicit)}
-                                  className="shrink-0 rounded border border-blue-200 bg-blue-50 p-1 text-blue-700 hover:bg-blue-100"
-                                >
-                                  <Pencil className="h-3 w-3" aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
+                  <ColumnMappingRow
+                    key={def.id}
+                    listId={def.id}
+                    srcCols={listColumnsMap.get(def.id) ?? []}
+                    rowMapping={listColumnMappings[def.id] ?? EMPTY_ROW_MAPPING}
+                    autoMatches={autoMatchesByList.get(def.id) ?? EMPTY_ROW_MAPPING}
+                    autoExtraSet={autoExtraSet}
+                    editingCol={isRowEditing ? editingCell.stdCol : null}
+                    manualDraft={isRowEditing ? manualDraft : ''}
+                    onChangeManualDraft={setManualDraft}
+                    onStartManualEdit={startManualEdit}
+                    onCommitManualEdit={commitManualEdit}
+                    onCancelManualEdit={cancelManualEdit}
+                    onChangeCell={onChangeCell}
+                  />
                 );
               })}
             </tbody>

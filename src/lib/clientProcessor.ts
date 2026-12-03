@@ -16,6 +16,8 @@ import type {
   MsisdnListSummary,
   MsisdnListsResponse,
   MsisdnPreviewResponse,
+  OrderedCustomerSummaryData,
+  OrderedCustomerSummaryRow,
   PathFieldDefinition,
   PathKey,
   ReadyLeadListId,
@@ -1091,9 +1093,9 @@ interface WorkerTaskResult {
 
 export function getWorkerConcurrency(): number {
   if (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) {
-    return Math.min(16, Math.max(8, navigator.hardwareConcurrency * 2));
+    return Math.min(4, Math.max(2, navigator.hardwareConcurrency));
   }
-  return 8;
+  return 4;
 }
 
 interface ActiveWorkerSlot {
@@ -1122,7 +1124,7 @@ function createWorkerSlot(): ActiveWorkerSlot {
 
 export function warmParseWorkerPool(): void {
   if (typeof Worker === 'undefined') return;
-  const targetWarm = Math.min(6, getWorkerConcurrency());
+  const targetWarm = Math.min(3, getWorkerConcurrency());
   while (allWorkerSlots.size < targetWarm) {
     idleWorkerSlots.push(createWorkerSlot());
   }
@@ -1179,10 +1181,20 @@ function acquireWorkerSlot(signal?: AbortSignal): Promise<ActiveWorkerSlot> {
   });
 }
 
-function releaseWorkerSlot(slot: ActiveWorkerSlot): void {
+function releaseWorkerSlot(slot: ActiveWorkerSlot, recycle = false): void {
   slot.jobId = null;
   slot.rejectCurrent = null;
   if (!allWorkerSlots.has(slot)) return;
+
+  if (recycle) {
+    slot.worker.terminate();
+    allWorkerSlots.delete(slot);
+    const waiter = waitingWaiters.shift();
+    if (waiter) {
+      waiter(createWorkerSlot());
+    }
+    return;
+  }
 
   const waiter = waitingWaiters.shift();
   if (waiter) {
@@ -1190,6 +1202,18 @@ function releaseWorkerSlot(slot: ActiveWorkerSlot): void {
   } else {
     idleWorkerSlots.push(slot);
   }
+}
+
+function concatUint8Chunks(chunks: Uint8Array[], totalLen: number): Uint8Array | undefined {
+  if (chunks.length === 0) return undefined;
+  if (chunks.length === 1) return chunks[0];
+  const merged = new Uint8Array(totalLen);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    merged.set(chunks[i], offset);
+    offset += chunks[i].length;
+  }
+  return merged;
 }
 
 async function runParseWorkerTask(
@@ -1201,6 +1225,7 @@ async function runParseWorkerTask(
 ): Promise<WorkerTaskResult> {
   const slot = await acquireWorkerSlot(signal);
   const jobId = nextWorkerJobId++;
+  const isHeavyJob = Boolean(request.file && request.file.size > 15 * 1024 * 1024);
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -1213,6 +1238,17 @@ async function runParseWorkerTask(
     let currentPct = initialPct;
     let currentStage = initialStage;
     let currentStep: number | undefined = undefined;
+
+    let streamedColumns: string[] | null = null;
+    const accumulatedTuples: string[][] = [];
+    const accumulatedRowMsisdns: string[] | undefined = request.computeRowMsisdns ? [] : undefined;
+    const accumulatedCallRecords: PreParsedCallRecord[] | undefined = request.computeCallRecords
+      ? []
+      : undefined;
+    const zeroServedChunks: Uint8Array[] = [];
+    let zeroServedTotalLen = 0;
+    const bucketCodeChunks: Uint8Array[] = [];
+    let bucketCodeTotalLen = 0;
 
     const creepTicker = window.setInterval(() => {
       if (settled) return;
@@ -1264,22 +1300,74 @@ async function runParseWorkerTask(
         return;
       }
 
+      if (msg.type === 'remap_columns') {
+        streamedColumns = msg.columns;
+        const targetLen = msg.columns.length;
+        for (let i = 0; i < accumulatedTuples.length; i++) {
+          const row = accumulatedTuples[i];
+          while (row.length < targetLen) row.push('');
+        }
+        return;
+      }
+
+      if (msg.type === 'rows_batch') {
+        if (!streamedColumns) {
+          streamedColumns = msg.columns;
+        }
+        const rows = msg.rowTuples;
+        for (let i = 0; i < rows.length; i++) {
+          accumulatedTuples.push(rows[i]);
+        }
+        if (accumulatedRowMsisdns && msg.rowMsisdns) {
+          const rms = msg.rowMsisdns;
+          for (let i = 0; i < rms.length; i++) {
+            accumulatedRowMsisdns.push(rms[i]);
+          }
+        }
+        if (accumulatedCallRecords && msg.callRecords) {
+          const crs = msg.callRecords;
+          for (let i = 0; i < crs.length; i++) {
+            accumulatedCallRecords.push(crs[i]);
+          }
+        }
+        if (msg.zeroServedMask && msg.zeroServedMask.length > 0) {
+          zeroServedChunks.push(msg.zeroServedMask);
+          zeroServedTotalLen += msg.zeroServedMask.length;
+        }
+        if (msg.mainCohortBucketCodes && msg.mainCohortBucketCodes.length > 0) {
+          bucketCodeChunks.push(msg.mainCohortBucketCodes);
+          bucketCodeTotalLen += msg.mainCohortBucketCodes.length;
+        }
+        return;
+      }
+
       if (msg.type === 'done') {
         settled = true;
         cleanupListeners();
-        releaseWorkerSlot(slot);
+        releaseWorkerSlot(slot, isHeavyJob);
+
+        const finalRowTuples =
+          msg.streamedBatches || accumulatedTuples.length > 0
+            ? accumulatedTuples
+            : (msg.rowTuples ?? []);
+        const finalColumns = streamedColumns ?? msg.columns;
+
         resolve({
-          columns: msg.columns,
-          rowTuples: msg.rowTuples,
+          columns: finalColumns,
+          rowTuples: finalRowTuples,
           detectedSeparator: msg.detectedSeparator,
           dialedCount: msg.dialedCount,
           answeredCount: msg.answeredCount,
-          rowMsisdns: msg.rowMsisdns,
+          rowMsisdns: msg.streamedBatches ? accumulatedRowMsisdns : msg.rowMsisdns,
           uniqueMsisdns: msg.uniqueMsisdns,
-          callRecords: msg.callRecords,
+          callRecords: msg.streamedBatches ? accumulatedCallRecords : msg.callRecords,
           callHasDateCol: msg.callHasDateCol,
-          zeroServedMask: msg.zeroServedMask,
-          mainCohortBucketCodes: msg.mainCohortBucketCodes,
+          zeroServedMask: msg.streamedBatches
+            ? concatUint8Chunks(zeroServedChunks, zeroServedTotalLen)
+            : msg.zeroServedMask,
+          mainCohortBucketCodes: msg.streamedBatches
+            ? concatUint8Chunks(bucketCodeChunks, bucketCodeTotalLen)
+            : msg.mainCohortBucketCodes,
           mainCohortClmApplied: msg.mainCohortClmApplied,
           neverAnsMsisdns: msg.neverAnsMsisdns,
         });
@@ -1289,7 +1377,7 @@ async function runParseWorkerTask(
       if (msg.type === 'error') {
         settled = true;
         cleanupListeners();
-        releaseWorkerSlot(slot);
+        releaseWorkerSlot(slot, isHeavyJob);
         reject(new Error(msg.message));
       }
     };
@@ -1300,6 +1388,8 @@ async function runParseWorkerTask(
       cleanupListeners();
       slot.worker.terminate();
       allWorkerSlots.delete(slot);
+      const waiter = waitingWaiters.shift();
+      if (waiter) waiter(createWorkerSlot());
       reject(new Error(ev.message || 'Worker execution failed'));
     };
 
@@ -4537,7 +4627,7 @@ export async function exportFinalLeadToXlsx(
   wb.lastModifiedBy = 'Telesales Lead Processor';
   wb.created = new Date();
 
-  // 1. main_cohort worksheet (format & border strictly on columns A:Z without resize/height/width overrides)
+  // 1. main_cohort worksheet (columns A:Z width 18, centered middle header #26105B white bold 10.5pt, frozen Row 1 & Col 1)
   const wsMainCohort = wb.addWorksheet('main_cohort');
   wsMainCohort.views = [{ state: 'frozen', xSplit: 1, ySplit: 1, topLeftCell: 'B2', activeCell: 'B2' }];
 
@@ -4616,6 +4706,8 @@ export async function exportFinalLeadToXlsx(
   for (let c = 1; c <= maxStyledCol; c++) {
     const col = wsMainCohort.getColumn(c);
     const isLeft = colLeftAligned[c - 1];
+    col.width = 18;
+    col.font = dataFont;
     col.alignment = {
       vertical: 'middle',
       horizontal: isLeft ? 'left' : 'center',
@@ -4646,7 +4738,7 @@ export async function exportFinalLeadToXlsx(
       };
       cell.alignment = {
         vertical: 'middle',
-        horizontal: 'left',
+        horizontal: 'center',
         wrapText: false,
       };
       cell.border = borderMainCohort;
@@ -5658,3 +5750,436 @@ export function getClientMsisdnExportText(
   }
   return ['MSISDN', ...sourceArr].join('\n');
 }
+
+function isZeroServedStatusLabel(label: string): boolean {
+  const norm = label.trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    norm === '0 served cold' ||
+    norm === '0 served' ||
+    /^0\s*served\b/.test(norm) ||
+    norm === '0'
+  );
+}
+
+export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData {
+  const mainDs = cachedDatasets.main_cohort;
+  const kamSet = cachedMsisdnSets.kam ?? cachedStaticMsisdnSets.kam;
+  const metabaseSet = cachedMsisdnSets.metabase_dnd ?? cachedStaticMsisdnSets.metabase_dnd;
+  const manualGsheetSet =
+    cachedMsisdnSets.manual_exclude_gsheet ?? cachedStaticMsisdnSets.manual_exclude_gsheet;
+  const manualXlsxSet =
+    cachedMsisdnSets.manual_exclude_xlsx ?? cachedStaticMsisdnSets.manual_exclude_xlsx;
+  const neverAnsSet =
+    cachedMsisdnSets.never_ans_list ?? cachedStaticMsisdnSets.never_ans_list;
+
+  const manualUniqueSize = (() => {
+    if (!manualGsheetSet && !manualXlsxSet) return 0;
+    if (!manualGsheetSet) return manualXlsxSet!.size;
+    if (!manualXlsxSet) return manualGsheetSet.size;
+    const union = new Set<string>(manualGsheetSet);
+    for (const num of manualXlsxSet) union.add(num);
+    return union.size;
+  })();
+
+  const dndSourceCounts = {
+    kam: kamSet?.size ?? 0,
+    metabaseDnd: metabaseSet?.size ?? 0,
+    manualExclude: manualUniqueSize,
+    neverAns: neverAnsSet?.size ?? 0,
+  };
+
+  if (!mainDs || mainDs.rowTuples.length === 0) {
+    return {
+      isLoaded: false,
+      totalRows: 0,
+      validMsisdnRows: 0,
+      dndSourceCounts,
+      greaterThanZeroRows: [],
+      zeroServedRows: [],
+      subTotalGreaterThanZero: 0,
+      subTotalGreaterThanZeroRatio: 0,
+      totals: {
+        leadCount: 0,
+        kam: 0,
+        metabaseDnd: 0,
+        manualExclude: 0,
+        neverAns: 0,
+        totalDnd: 0,
+        nonDnd: 0,
+        ratio: 0,
+        count17_21: 0,
+        count22_27: 0,
+      },
+    };
+  }
+
+  const columns = mainDs.columns;
+  const rowTuples = mainDs.rowTuples;
+  const colMap = buildNormColMap(columns);
+  const phoneColIdx = detectPhoneColumnFromTuples(columns, rowTuples);
+  const statusColIdx =
+    colMap.get('customerstatusdetails') ??
+    colMap.get('customerstatusdetail') ??
+    colMap.get('customerstatus') ??
+    -1;
+  const yearColIdx = colMap.get('lastservedyear') ?? colMap.get('year') ?? -1;
+  const maxPlacedColIdx = colMap.get('maxplaceddate') ?? -1;
+
+  interface BucketAcc {
+    customerStatusDetails: string;
+    isZeroServed: boolean;
+    leadCount: number;
+    kam: number;
+    metabaseDnd: number;
+    manualExclude: number;
+    neverAns: number;
+    nonDnd: number;
+    count17_21: number;
+    count22_27: number;
+  }
+
+  const buckets = new Map<string, BucketAcc>();
+  let validMsisdnRows = 0;
+
+  for (let i = 0; i < rowTuples.length; i++) {
+    const tuple = rowTuples[i];
+    const rawStatus = statusColIdx >= 0 ? (tuple[statusColIdx] || '').trim() : '';
+    const statusLabel = rawStatus || '(Blank)';
+    const zeroFlag = isZeroServedStatusLabel(statusLabel);
+
+    let acc = buckets.get(statusLabel);
+    if (!acc) {
+      acc = {
+        customerStatusDetails: statusLabel,
+        isZeroServed: zeroFlag,
+        leadCount: 0,
+        kam: 0,
+        metabaseDnd: 0,
+        manualExclude: 0,
+        neverAns: 0,
+        nonDnd: 0,
+        count17_21: 0,
+        count22_27: 0,
+      };
+      buckets.set(statusLabel, acc);
+    }
+
+    acc.leadCount++;
+
+    const msisdn = phoneColIdx >= 0 ? normalizeMsisdn11(tuple[phoneColIdx] || '') : '';
+    if (msisdn) validMsisdnRows++;
+
+    // Left-join DND priority: KAM -> Metabase_DND -> Manual_Exclude -> Never_Ans
+    if (msisdn && kamSet?.has(msisdn)) {
+      acc.kam++;
+    } else if (msisdn && metabaseSet?.has(msisdn)) {
+      acc.metabaseDnd++;
+    } else if (
+      msisdn &&
+      (manualGsheetSet?.has(msisdn) || manualXlsxSet?.has(msisdn))
+    ) {
+      acc.manualExclude++;
+    } else if (msisdn && neverAnsSet?.has(msisdn)) {
+      acc.neverAns++;
+    } else {
+      acc.nonDnd++;
+      let yr: number | null = null;
+      if (zeroFlag) {
+        if (maxPlacedColIdx >= 0) {
+          yr = extractYearFromDateOrYear(tuple[maxPlacedColIdx] || '');
+        }
+        if (yr === null && yearColIdx >= 0) {
+          yr = parseLastServedYear(tuple[yearColIdx] || '');
+        }
+      } else {
+        if (yearColIdx >= 0) {
+          yr = parseLastServedYear(tuple[yearColIdx] || '');
+        }
+        if (yr === null && maxPlacedColIdx >= 0) {
+          yr = extractYearFromDateOrYear(tuple[maxPlacedColIdx] || '');
+        }
+      }
+
+      if (yr !== null) {
+        if (yr >= 2017 && yr <= 2021) {
+          acc.count17_21++;
+        } else if (yr >= 2022 && yr <= 2027) {
+          acc.count22_27++;
+        }
+      }
+    }
+  }
+
+  let totalLeadCount = 0;
+  let totalKam = 0;
+  let totalMetabase = 0;
+  let totalManual = 0;
+  let totalNeverAns = 0;
+  let totalDndSum = 0;
+  let totalNonDnd = 0;
+  let total17_21 = 0;
+  let total22_27 = 0;
+
+  for (const acc of buckets.values()) {
+    const dnd = acc.kam + acc.metabaseDnd + acc.manualExclude + acc.neverAns;
+    totalLeadCount += acc.leadCount;
+    totalKam += acc.kam;
+    totalMetabase += acc.metabaseDnd;
+    totalManual += acc.manualExclude;
+    totalNeverAns += acc.neverAns;
+    totalDndSum += dnd;
+    totalNonDnd += acc.nonDnd;
+    total17_21 += acc.count17_21;
+    total22_27 += acc.count22_27;
+  }
+
+  const greaterThanZeroRows: OrderedCustomerSummaryRow[] = [];
+  const zeroServedRows: OrderedCustomerSummaryRow[] = [];
+  let subTotalGreaterThanZero = 0;
+
+  for (const acc of buckets.values()) {
+    const rowDnd = acc.kam + acc.metabaseDnd + acc.manualExclude + acc.neverAns;
+    const row: OrderedCustomerSummaryRow = {
+      customerStatusDetails: acc.customerStatusDetails,
+      isZeroServed: acc.isZeroServed,
+      leadCount: acc.leadCount,
+      kam: acc.kam,
+      metabaseDnd: acc.metabaseDnd,
+      manualExclude: acc.manualExclude,
+      neverAns: acc.neverAns,
+      totalDnd: rowDnd,
+      nonDnd: acc.nonDnd,
+      ratio: totalNonDnd > 0 ? acc.nonDnd / totalNonDnd : 0,
+      count17_21: acc.count17_21,
+      count22_27: acc.count22_27,
+    };
+
+    if (acc.isZeroServed) {
+      zeroServedRows.push(row);
+    } else {
+      greaterThanZeroRows.push(row);
+      subTotalGreaterThanZero += acc.count17_21 + acc.count22_27;
+    }
+  }
+
+  const naturalSort = (a: OrderedCustomerSummaryRow, b: OrderedCustomerSummaryRow) =>
+    a.customerStatusDetails.localeCompare(b.customerStatusDetails, undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+
+  greaterThanZeroRows.sort(naturalSort);
+  zeroServedRows.sort(naturalSort);
+
+  const yearGrandTotal = total17_21 + total22_27;
+  const subTotalGreaterThanZeroRatio =
+    yearGrandTotal > 0 ? Math.round((subTotalGreaterThanZero / yearGrandTotal) * 100) : 0;
+
+  return {
+    isLoaded: true,
+    totalRows: rowTuples.length,
+    validMsisdnRows,
+    dndSourceCounts,
+    greaterThanZeroRows,
+    zeroServedRows,
+    subTotalGreaterThanZero,
+    subTotalGreaterThanZeroRatio,
+    totals: {
+      leadCount: totalLeadCount,
+      kam: totalKam,
+      metabaseDnd: totalMetabase,
+      manualExclude: totalManual,
+      neverAns: totalNeverAns,
+      totalDnd: totalDndSum,
+      nonDnd: totalNonDnd,
+      ratio: totalNonDnd > 0 ? 1 : 0,
+      count17_21: total17_21,
+      count22_27: total22_27,
+    },
+  };
+}
+
+export async function exportOrderedCustomerBaseSummaryToXlsx(
+  summary: OrderedCustomerSummaryData,
+  perDayDays: number
+): Promise<void> {
+  const safeDays = Math.max(1, Math.floor(perDayDays || 30));
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('orderd_customer base summary');
+
+  const thinSide: ExcelJS.Border = {
+    style: 'thin',
+    color: { argb: 'FF000000' },
+  };
+  const gridBorder: Partial<ExcelJS.Borders> = {
+    top: thinSide,
+    left: thinSide,
+    bottom: thinSide,
+    right: thinSide,
+  };
+
+  const headers = [
+    'Customer_status_details',
+    'Lead Count',
+    'KAM',
+    'Metabase_DND',
+    'Manual_Exclude',
+    'Never_Ans',
+    'Total DND',
+    'Non_DND',
+    'Ratio',
+    '2017 to 2021',
+    '2022 to 2027',
+    'Sub Total (>0 Served)',
+    'Per Day 2017 to 2021',
+    'Per Day 2022 to 2027',
+  ];
+
+  const colWidths = [28, 14, 12, 15, 16, 13, 13, 13, 10, 15, 15, 22, 21, 21];
+  for (let c = 1; c <= headers.length; c++) {
+    ws.getColumn(c).width = colWidths[c - 1];
+  }
+
+  const headerRow = ws.addRow(headers);
+  headerRow.height = 24;
+  for (let c = 1; c <= headers.length; c++) {
+    const cell = headerRow.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF26105B' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FFFFFFFF' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: c === 1 ? 'left' : 'center',
+    };
+    cell.border = gridBorder;
+  }
+
+  const writeDataRow = (r: OrderedCustomerSummaryRow) => {
+    const perDay17 = Math.round(r.count17_21 / safeDays);
+    const perDay22 = Math.round(r.count22_27 / safeDays);
+    const row = ws.addRow([
+      r.customerStatusDetails,
+      r.leadCount,
+      r.kam,
+      r.metabaseDnd,
+      r.manualExclude,
+      r.neverAns,
+      r.totalDnd,
+      r.nonDnd,
+      r.ratio,
+      r.count17_21,
+      r.count22_27,
+      r.isZeroServed ? '-' : '',
+      perDay17,
+      perDay22,
+    ]);
+    row.height = 20;
+    for (let c = 1; c <= headers.length; c++) {
+      const cell = row.getCell(c);
+      cell.font = { name: 'Calibri', size: 10.5 };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 1 ? 'left' : 'center',
+      };
+      cell.border = gridBorder;
+      if (c === 9) {
+        cell.numFmt = '0.00%';
+      } else if (c >= 2 && c !== 12) {
+        cell.numFmt = '#,##0';
+      }
+    }
+  };
+
+  if (summary.greaterThanZeroRows.length > 0) {
+    const startRowNum = ws.rowCount + 1;
+    for (const r of summary.greaterThanZeroRows) {
+      writeDataRow(r);
+    }
+    const endRowNum = ws.rowCount;
+    if (endRowNum > startRowNum) {
+      ws.mergeCells(`L${startRowNum}:L${endRowNum}`);
+    }
+    const subCell = ws.getCell(`L${startRowNum}`);
+    subCell.value = `${summary.subTotalGreaterThanZero.toLocaleString()}\n(${summary.subTotalGreaterThanZeroRatio}%)`;
+    subCell.font = { name: 'Calibri', size: 10.5, bold: true };
+    subCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    subCell.border = gridBorder;
+  }
+
+  for (const r of summary.zeroServedRows) {
+    writeDataRow(r);
+  }
+
+  const t = summary.totals;
+  const totalRow = ws.addRow([
+    'Grand Total',
+    t.leadCount,
+    t.kam,
+    t.metabaseDnd,
+    t.manualExclude,
+    t.neverAns,
+    t.totalDnd,
+    t.nonDnd,
+    t.ratio,
+    t.count17_21,
+    t.count22_27,
+    summary.subTotalGreaterThanZero,
+    Math.round(t.count17_21 / safeDays),
+    Math.round(t.count22_27 / safeDays),
+  ]);
+  totalRow.height = 22;
+  for (let c = 1; c <= headers.length; c++) {
+    const cell = totalRow.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFD9E1F2' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FF000000' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: c === 1 ? 'left' : 'center',
+    };
+    cell.border = gridBorder;
+    if (c === 9) {
+      cell.numFmt = '0.00%';
+    } else if (c >= 2) {
+      cell.numFmt = '#,##0';
+    }
+  }
+
+  ws.views = [{ state: 'frozen', ySplit: 1, xSplit: 1, topLeftCell: 'B2', activeCell: 'B2' }];
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `orderd_customer_base_summary_${formatTargetDateForFilename()}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    try {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }, 10000);
+}
+

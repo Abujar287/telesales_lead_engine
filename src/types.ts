@@ -161,7 +161,8 @@ export type AppPage =
   | 'column_mapping'
   | 'limit_set'
   | 'final_lead'
-  | 'dnd_priority';
+  | 'dnd_priority'
+  | 'ordered_customer_summary';
 
 export type ClmMappingId =
   | 'appliance_17_to_21'
@@ -353,5 +354,48 @@ export interface MsisdnPreviewResponse {
   filteredCount: number;
   totalPages: number;
   items: string[];
+}
+
+export interface OrderedCustomerSummaryRow {
+  customerStatusDetails: string;
+  isZeroServed: boolean;
+  leadCount: number;
+  kam: number;
+  metabaseDnd: number;
+  manualExclude: number;
+  neverAns: number;
+  totalDnd: number;
+  nonDnd: number;
+  ratio: number;
+  count17_21: number;
+  count22_27: number;
+}
+
+export interface OrderedCustomerSummaryData {
+  isLoaded: boolean;
+  totalRows: number;
+  validMsisdnRows: number;
+  dndSourceCounts: {
+    kam: number;
+    metabaseDnd: number;
+    manualExclude: number;
+    neverAns: number;
+  };
+  greaterThanZeroRows: OrderedCustomerSummaryRow[];
+  zeroServedRows: OrderedCustomerSummaryRow[];
+  subTotalGreaterThanZero: number;
+  subTotalGreaterThanZeroRatio: number;
+  totals: {
+    leadCount: number;
+    kam: number;
+    metabaseDnd: number;
+    manualExclude: number;
+    neverAns: number;
+    totalDnd: number;
+    nonDnd: number;
+    ratio: number;
+    count17_21: number;
+    count22_27: number;
+  };
 }
 

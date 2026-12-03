@@ -76,15 +76,59 @@ export const Page3ReadyLeads = memo(function Page3ReadyLeads({
     [customPaths]
   );
 
+  const leadsCacheRef = useRef<{
+    deps: [number, Partial<LeadDndMappingMap>, CallDetailsFilterConfig, CustomPathDefinition[]];
+    value: ReturnType<typeof getReadyLeadSummaries>;
+  } | null>(null);
+
   const leads = useMemo(() => {
-    void dataVersion;
-    return getReadyLeadSummaries(dndMappings, filters, customPaths);
-  }, [dataVersion, dndMappings, filters, customPaths]);
+    const cached = leadsCacheRef.current;
+    if (
+      cached &&
+      Object.is(cached.deps[0], dataVersion) &&
+      Object.is(cached.deps[1], dndMappings) &&
+      Object.is(cached.deps[2], filters) &&
+      Object.is(cached.deps[3], customPaths)
+    ) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = getReadyLeadSummaries(dndMappings, filters, customPaths);
+    leadsCacheRef.current = {
+      deps: [dataVersion, dndMappings, filters, customPaths],
+      value: nextVal,
+    };
+    return nextVal;
+  }, [dataVersion, dndMappings, filters, customPaths, isActivePage]);
+
+  const clmCacheRef = useRef<{
+    deps: [number, Partial<LeadDndMappingMap>, CallDetailsFilterConfig, CustomPathDefinition[]];
+    value: ReturnType<typeof getClmMappingSummaries>;
+  } | null>(null);
 
   const allClmItems = useMemo(() => {
-    void dataVersion;
-    return getClmMappingSummaries(dndMappings, filters, customPaths);
-  }, [dataVersion, dndMappings, filters, customPaths]);
+    const cached = clmCacheRef.current;
+    if (
+      cached &&
+      Object.is(cached.deps[0], dataVersion) &&
+      Object.is(cached.deps[1], dndMappings) &&
+      Object.is(cached.deps[2], filters) &&
+      Object.is(cached.deps[3], customPaths)
+    ) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = getClmMappingSummaries(dndMappings, filters, customPaths);
+    clmCacheRef.current = {
+      deps: [dataVersion, dndMappings, filters, customPaths],
+      value: nextVal,
+    };
+    return nextVal;
+  }, [dataVersion, dndMappings, filters, customPaths, isActivePage]);
 
   const retentionClmItems = useMemo(
     () => allClmItems.filter((item) => item.listName === 'retention_lead'),

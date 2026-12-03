@@ -108,7 +108,7 @@ export function SequentialProcessTable({
       }
     };
 
-    const hasPendingAnimation = items.some((item) => {
+    const hasPendingAnimation = itemsRef.current.some((item) => {
       const cur = displayRef.current[item.key] ?? 0;
       if ((item.status === 'done' || item.status === 'error') && cur < 100) return true;
       if (item.status === 'active' && cur < item.progressPct) return true;
@@ -124,7 +124,7 @@ export function SequentialProcessTable({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [items, isProcessing]);
+  }, [isProcessing, queueResetVersion]);
 
   const totalCount = items.length;
   const completedCount = items.filter(

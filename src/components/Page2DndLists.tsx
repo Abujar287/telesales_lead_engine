@@ -15,6 +15,7 @@ interface Page2DndListsProps {
   onChangeFilters: (next: CallDetailsFilterConfig) => void;
   dataVersion: number;
   isProcessing: boolean;
+  isActivePage?: boolean;
   customPaths?: CustomPathDefinition[];
 }
 
@@ -221,6 +222,7 @@ export const Page2DndLists = memo(function Page2DndLists({
   onChangeFilters,
   dataVersion,
   isProcessing,
+  isActivePage = true,
   customPaths = [],
 }: Page2DndListsProps) {
   const [acqDraft, setAcqDraft] = useState(filters.acquisition);
@@ -242,10 +244,31 @@ export const Page2DndLists = memo(function Page2DndLists({
     setRetDraft(filters.retention);
   }, [filters.retention]);
 
+  const listsCacheRef = useRef<{
+    deps: [CallDetailsFilterConfig, number, CustomPathDefinition[]];
+    value: ReturnType<typeof computeClientMsisdnLists>;
+  } | null>(null);
+
   const listsData = useMemo(() => {
-    void dataVersion;
-    return computeClientMsisdnLists(filters, customPaths);
-  }, [filters, dataVersion, customPaths]);
+    const cached = listsCacheRef.current;
+    if (
+      cached &&
+      Object.is(cached.deps[0], filters) &&
+      Object.is(cached.deps[1], dataVersion) &&
+      Object.is(cached.deps[2], customPaths)
+    ) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = computeClientMsisdnLists(filters, customPaths);
+    listsCacheRef.current = {
+      deps: [filters, dataVersion, customPaths],
+      value: nextVal,
+    };
+    return nextVal;
+  }, [filters, dataVersion, customPaths, isActivePage]);
 
   const isAcqDirty =
     !rulesEqual(acqDraft.acquisition_dial, filters.acquisition.acquisition_dial) ||

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Calendar, Check, Eye, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 import {
@@ -22,6 +22,7 @@ import type {
 interface Page4FinalLeadProps {
   dataVersion: number;
   isProcessing: boolean;
+  isActivePage?: boolean;
   filters: CallDetailsFilterConfig;
   dndMappings: Partial<LeadDndMappingMap>;
   customPaths?: CustomPathDefinition[];
@@ -42,6 +43,7 @@ function getDefaultTargetDateIso(): string {
 export const Page4FinalLead = memo(function Page4FinalLead({
   dataVersion,
   isProcessing,
+  isActivePage = true,
   filters,
   dndMappings,
   customPaths = [],
@@ -65,9 +67,29 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     [targetDateIso]
   );
 
+  const summariesCacheRef = useRef<{
+    deps: unknown[];
+    value: ReturnType<typeof getFinalLeadSummaries>;
+  } | null>(null);
+
   const summaries = useMemo(() => {
-    void dataVersion;
-    return getFinalLeadSummaries(
+    const deps = [
+      dataVersion,
+      dndMappings,
+      filters,
+      selectedLeadCounts,
+      finalLeadColumns,
+      customPaths,
+      excludedLists,
+    ];
+    const cached = summariesCacheRef.current;
+    if (cached && cached.deps.every((d, i) => Object.is(d, deps[i]))) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = getFinalLeadSummaries(
       dndMappings,
       filters,
       selectedLeadCounts,
@@ -75,6 +97,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       customPaths,
       excludedLists
     );
+    summariesCacheRef.current = { deps, value: nextVal };
+    return nextVal;
   }, [
     dataVersion,
     dndMappings,
@@ -83,6 +107,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     finalLeadColumns,
     customPaths,
     excludedLists,
+    isActivePage,
   ]);
 
   const totals = useMemo(() => {
@@ -99,10 +124,31 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     return { afterExclude, leadLimit, selected, activeListCount };
   }, [summaries]);
 
+  const mainSummaryCacheRef = useRef<{
+    deps: unknown[];
+    value: ReturnType<typeof getFinalLeadMainCohortSummary> | null;
+  } | null>(null);
+
   const summaryPreview = useMemo(() => {
-    void dataVersion;
     if (isFridayMode) return null;
-    return getFinalLeadMainCohortSummary(
+    const deps = [
+      dataVersion,
+      dndMappings,
+      filters,
+      selectedLeadCounts,
+      finalLeadColumns,
+      listColumnMappings,
+      customPaths,
+      excludedLists,
+    ];
+    const cached = mainSummaryCacheRef.current;
+    if (cached && cached.deps.every((d, i) => Object.is(d, deps[i]))) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = getFinalLeadMainCohortSummary(
       dndMappings,
       filters,
       selectedLeadCounts,
@@ -111,6 +157,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       customPaths,
       excludedLists
     );
+    mainSummaryCacheRef.current = { deps, value: nextVal };
+    return nextVal;
   }, [
     dataVersion,
     isFridayMode,
@@ -121,12 +169,34 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     listColumnMappings,
     customPaths,
     excludedLists,
+    isActivePage,
   ]);
 
+  const fridaySummaryCacheRef = useRef<{
+    deps: unknown[];
+    value: ReturnType<typeof getFinalLeadFridaySummary> | null;
+  } | null>(null);
+
   const fridaySummaryPreview = useMemo(() => {
-    void dataVersion;
     if (!isFridayMode) return null;
-    return getFinalLeadFridaySummary(
+    const deps = [
+      dataVersion,
+      dndMappings,
+      filters,
+      selectedLeadCounts,
+      finalLeadColumns,
+      listColumnMappings,
+      customPaths,
+      excludedLists,
+    ];
+    const cached = fridaySummaryCacheRef.current;
+    if (cached && cached.deps.every((d, i) => Object.is(d, deps[i]))) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = getFinalLeadFridaySummary(
       dndMappings,
       filters,
       selectedLeadCounts,
@@ -135,6 +205,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       customPaths,
       excludedLists
     );
+    fridaySummaryCacheRef.current = { deps, value: nextVal };
+    return nextVal;
   }, [
     dataVersion,
     isFridayMode,
@@ -145,6 +217,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     listColumnMappings,
     customPaths,
     excludedLists,
+    isActivePage,
   ]);
 
   return (

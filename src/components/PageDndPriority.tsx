@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Download, Loader2, ShieldAlert } from 'lucide-react';
 import { computeDndPriority } from '../lib/clientProcessor';
 import { exportDndPriorityDataToCsv } from '../lib/dndPriority';
@@ -8,21 +8,44 @@ interface PageDndPriorityProps {
   filters: CallDetailsFilterConfig;
   customPaths?: CustomPathDefinition[];
   dataVersion: number;
+  isActivePage?: boolean;
 }
 
 export const PageDndPriority = memo(function PageDndPriority({
   filters,
   customPaths = [],
   dataVersion,
+  isActivePage = true,
 }: PageDndPriorityProps) {
   const [currentPage, setCurrentPage] = useState(1);
   const [isExporting, setIsExporting] = useState(false);
   const pageSize = 50;
 
+  const priorityCacheRef = useRef<{
+    deps: [CallDetailsFilterConfig, CustomPathDefinition[], number];
+    value: ReturnType<typeof computeDndPriority>;
+  } | null>(null);
+
   const priorityData = useMemo(() => {
-    void dataVersion;
-    return computeDndPriority(filters, customPaths);
-  }, [filters, customPaths, dataVersion]);
+    const cached = priorityCacheRef.current;
+    if (
+      cached &&
+      Object.is(cached.deps[0], filters) &&
+      Object.is(cached.deps[1], customPaths) &&
+      Object.is(cached.deps[2], dataVersion)
+    ) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
+    const nextVal = computeDndPriority(filters, customPaths);
+    priorityCacheRef.current = {
+      deps: [filters, customPaths, dataVersion],
+      value: nextVal,
+    };
+    return nextVal;
+  }, [filters, customPaths, dataVersion, isActivePage]);
 
   const maxColumnRows = useMemo(
     () =>

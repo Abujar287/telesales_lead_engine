@@ -4,6 +4,7 @@ import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
 import { PageDndPriority } from './components/PageDndPriority';
+import { PageOrderedCustomerSummary } from './components/PageOrderedCustomerSummary';
 import { PageColumnMapping } from './components/PageColumnMapping';
 import { PageLimitSet } from './components/PageLimitSet';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
@@ -1488,21 +1489,38 @@ export default function App() {
         return sizeB - sizeA;
       });
 
-      const HEAVY_XLSX_THRESHOLD_BYTES = 10 * 1024 * 1024;
-      const MAX_CONCURRENT_HEAVY_XLSX = 2;
-      const isHeavyXlsxItem = (item: ProcessingQueueItem): boolean => {
+      const HEAVY_XLSX_THRESHOLD_BYTES = 5 * 1024 * 1024;
+      const MAX_CONCURRENT_HEAVY_XLSX = 1;
+      const HEAVY_CSV_THRESHOLD_BYTES = 20 * 1024 * 1024;
+      const MAX_CONCURRENT_HEAVY_CSV = 2;
+
+      const classifyHeavyItem = (
+        item: ProcessingQueueItem
+      ): 'xlsx' | 'csv' | 'light' => {
         const f = currentMatches[item.key]?.file;
-        if (!f || f.size <= HEAVY_XLSX_THRESHOLD_BYTES) return false;
+        if (!f) return 'light';
         const lower = f.name.toLowerCase();
-        return !lower.endsWith('.csv') && !lower.endsWith('.txt');
+        const isCsvFile = lower.endsWith('.csv') || lower.endsWith('.txt');
+        if (!isCsvFile && f.size > HEAVY_XLSX_THRESHOLD_BYTES) return 'xlsx';
+        if (isCsvFile && f.size > HEAVY_CSV_THRESHOLD_BYTES) return 'csv';
+        return 'light';
       };
 
       const remainingItems = [...executionOrder];
       let activeHeavyXlsx = 0;
+      let activeHeavyCsv = 0;
       const heavyWaiters: Array<() => void> = [];
 
+      const canRunKind = (kind: 'xlsx' | 'csv' | 'light'): boolean => {
+        if (kind === 'xlsx') return activeHeavyXlsx < MAX_CONCURRENT_HEAVY_XLSX;
+        if (kind === 'csv') return activeHeavyCsv < MAX_CONCURRENT_HEAVY_CSV;
+        return true;
+      };
+
       const notifyHeavyWaiters = () => {
-        while (heavyWaiters.length > 0 && activeHeavyXlsx < MAX_CONCURRENT_HEAVY_XLSX) {
+        while (heavyWaiters.length > 0) {
+          const canWake = remainingItems.some((it) => canRunKind(classifyHeavyItem(it)));
+          if (!canWake) break;
           const wake = heavyWaiters.shift();
           wake?.();
         }
@@ -1518,23 +1536,19 @@ export default function App() {
 
       const pickNextItem = async (): Promise<{
         item: ProcessingQueueItem;
-        heavy: boolean;
+        heavyKind: 'xlsx' | 'csv' | 'light';
       } | null> => {
         while (remainingItems.length > 0) {
           if (abortController.signal.aborted) return null;
 
-          let idx = -1;
-          if (activeHeavyXlsx < MAX_CONCURRENT_HEAVY_XLSX) {
-            idx = 0;
-          } else {
-            idx = remainingItems.findIndex((it) => !isHeavyXlsxItem(it));
-          }
+          const idx = remainingItems.findIndex((it) => canRunKind(classifyHeavyItem(it)));
 
           if (idx >= 0) {
             const [item] = remainingItems.splice(idx, 1);
-            const heavy = isHeavyXlsxItem(item);
-            if (heavy) activeHeavyXlsx++;
-            return { item, heavy };
+            const heavyKind = classifyHeavyItem(item);
+            if (heavyKind === 'xlsx') activeHeavyXlsx++;
+            else if (heavyKind === 'csv') activeHeavyCsv++;
+            return { item, heavyKind };
           }
 
           await new Promise<void>((resolve) => {
@@ -1553,8 +1567,11 @@ export default function App() {
           try {
             await processSingleItem(next.item);
           } finally {
-            if (next.heavy) {
+            if (next.heavyKind === 'xlsx') {
               activeHeavyXlsx = Math.max(0, activeHeavyXlsx - 1);
+              notifyHeavyWaiters();
+            } else if (next.heavyKind === 'csv') {
+              activeHeavyCsv = Math.max(0, activeHeavyCsv - 1);
               notifyHeavyWaiters();
             }
           }
@@ -1765,6 +1782,7 @@ export default function App() {
               }}
               dataVersion={dataVersion}
               isProcessing={isProcessing}
+              isActivePage={activePage === 'dnd_lists'}
               customPaths={customPaths}
             />
           </div>
@@ -1804,6 +1822,7 @@ export default function App() {
             <PageLimitSet
               dataVersion={dataVersion}
               isProcessing={isProcessing}
+              isActivePage={activePage === 'limit_set'}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
               customPaths={customPaths}
@@ -1822,6 +1841,7 @@ export default function App() {
             <Page4FinalLead
               dataVersion={dataVersion}
               isProcessing={isProcessing}
+              isActivePage={activePage === 'final_lead'}
               filters={callDetailsFilters}
               dndMappings={dndMappings}
               customPaths={customPaths}
@@ -1838,6 +1858,17 @@ export default function App() {
               filters={callDetailsFilters}
               customPaths={customPaths}
               dataVersion={dataVersion}
+              isActivePage={activePage === 'dnd_priority'}
+            />
+          </div>
+        )}
+
+        {visitedPages.has('ordered_customer_summary') && (
+          <div className={activePage === 'ordered_customer_summary' ? '' : 'hidden'}>
+            <PageOrderedCustomerSummary
+              dataVersion={dataVersion}
+              isProcessing={isProcessing}
+              isActivePage={activePage === 'ordered_customer_summary'}
             />
           </div>
         )}
