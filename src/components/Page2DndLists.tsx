@@ -306,25 +306,41 @@ export const Page2DndLists = memo(function Page2DndLists({
     return [
       {
         id: 'acquisition_dial' as MsisdnListId,
+        title: 'Acquisition Dialed',
         label: 'acquisition_dial',
+        sheet: 'Sheet 1',
+        category: 'Acquisition',
+        theme: 'blue',
         rule: filters.acquisition.acquisition_dial,
         count: dndMap.get('acquisition_dial')?.rowCount ?? 0,
       },
       {
         id: 'acquisition_ans' as MsisdnListId,
+        title: 'Acquisition Answered',
         label: 'acquisition_ans',
+        sheet: 'Sheet 2',
+        category: 'Acquisition',
+        theme: 'indigo',
         rule: filters.acquisition.acquisition_ans,
         count: dndMap.get('acquisition_ans')?.rowCount ?? 0,
       },
       {
         id: 'retention_dial' as MsisdnListId,
+        title: 'Retention Dialed',
         label: 'retention_dial',
+        sheet: 'Sheet 1',
+        category: 'Retention',
+        theme: 'purple',
         rule: filters.retention.dial,
         count: dndMap.get('retention_dial')?.rowCount ?? 0,
       },
       {
         id: 'retention_ans' as MsisdnListId,
+        title: 'Retention Answered',
         label: 'retention_ans',
+        sheet: 'Sheet 2',
+        category: 'Retention',
+        theme: 'emerald',
         rule: filters.retention.answer,
         count: dndMap.get('retention_ans')?.rowCount ?? 0,
       },
@@ -557,43 +573,87 @@ export const Page2DndLists = memo(function Page2DndLists({
       {/* Live Call Details & MSISDN Summary */}
       <section
         aria-label="DND & Call Details Summary"
-        className="rounded-lg border border-slate-200 bg-white px-4 py-3 space-y-2.5"
+        className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-          <h3 className="text-xs font-bold text-slate-900">Filter Summary</h3>
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 tabular-nums">
-            <span>
-              Total DND MSISDNs:{' '}
-              <strong className="text-slate-900">{totalDndRows.toLocaleString()}</strong>
-            </span>
-            <span className="text-slate-300">·</span>
-            <span>
-              Total Lead MSISDNs:{' '}
-              <strong className="text-slate-900">{totalLeadMsisdnRows.toLocaleString()}</strong>
-            </span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <span className="flex h-2.5 w-2.5 rounded-full bg-blue-600 ring-4 ring-blue-50" />
+              Filter Summary &amp; Call Exclusions
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Live exclusion counts calculated from Call Details history &amp; DND datasets
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2 rounded-lg border border-amber-200/80 bg-amber-50/80 px-3.5 py-1.5 shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              <span className="text-xs font-medium text-slate-700">Total DND Exclusions:</span>
+              <span className="font-mono text-sm font-extrabold text-amber-950 tabular-nums">
+                {totalDndRows.toLocaleString()}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/80 px-3.5 py-1.5 shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="text-xs font-medium text-slate-700">Total Source Leads:</span>
+              <span className="font-mono text-sm font-extrabold text-emerald-950 tabular-nums">
+                {totalLeadMsisdnRows.toLocaleString()}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {callSummaryItems.map((item) => (
             <div
               key={item.id}
-              className="rounded-md border border-slate-200 bg-slate-50/60 px-3 py-2"
+              className="group relative flex flex-col justify-between rounded-xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50/60 p-4 transition-all duration-150 hover:border-slate-300 hover:shadow-xs"
             >
-              <div className="flex items-center justify-between gap-2">
-                <code className="font-mono text-[11px] font-semibold text-slate-900">
-                  {item.label}
-                </code>
-                <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0 font-mono text-[10px] font-semibold text-blue-700 tabular-nums">
-                  {item.rule.days}d
-                </span>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-xs font-bold text-slate-900 truncate">
+                      {item.title}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {item.label} · {item.sheet}
+                    </span>
+                  </div>
+                  <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-bold text-blue-700 tabular-nums shadow-2xs shrink-0">
+                    {item.rule.days} Days
+                  </span>
+                </div>
+
+                <div className="mt-3.5 flex items-baseline justify-between">
+                  <div>
+                    <div className="font-mono text-2xl font-black text-slate-900 tracking-tight tabular-nums">
+                      {item.count.toLocaleString()}
+                    </div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5">
+                      Excluded Numbers
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isProcessing || item.count === 0}
+                    onClick={() =>
+                      setModalTarget({ id: item.id, title: item.title })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 shadow-2xs hover:bg-slate-50 hover:text-slate-900 disabled:opacity-30 transition-colors"
+                  >
+                    <Eye className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                    <span>View</span>
+                  </button>
+                </div>
               </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+
+              <div className="mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between font-mono text-[10px] text-slate-500 tabular-nums">
+                <span className="text-slate-400">Filter Range:</span>
+                <span className="font-medium text-slate-700 bg-white px-1.5 py-0.5 rounded border border-slate-200/80 shadow-2xs">
                   {item.rule.startDate} → {item.rule.endDate}
-                </span>
-                <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
-                  {item.count.toLocaleString()}
                 </span>
               </div>
             </div>

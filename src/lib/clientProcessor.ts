@@ -4197,11 +4197,45 @@ export async function exportFinalLeadToXlsx(
       cell.border = borderMainCohort;
     }
 
+    type ColDataType = 'int' | 'float' | 'string';
+    const colDataTypes: ColDataType[] = [];
+    const colNormNames = combined.columns.map((c) =>
+      c.toLowerCase().trim().replace(/[\s_-]+/g, '')
+    );
+
+    for (let c = 0; c < numCols; c++) {
+      const norm = colNormNames[c];
+      if (
+        norm === 'msisdn' ||
+        norm === 'regyear' ||
+        norm === 'lastservedyear' ||
+        norm === 'servedyear' ||
+        norm === 'lifetimeserved' ||
+        norm === 'bucketsize'
+      ) {
+        colDataTypes.push('int');
+      } else if (
+        norm === 'servedcontributionthisyear' ||
+        norm === 'contributionthisyear' ||
+        norm === 'servedratio'
+      ) {
+        colDataTypes.push('float');
+      } else {
+        colDataTypes.push('string');
+      }
+    }
+
     for (let r = 0; r < combined.rowTuples.length; r++) {
-      const dataRow = wsMainCohort.addRow(combined.rowTuples[r]);
+      const tuple = combined.rowTuples[r];
+      const dataRow = wsMainCohort.addRow([]);
       dataRow.height = 20;
+
       for (let c = 1; c <= numCols; c++) {
         const cell = dataRow.getCell(c);
+        const rawVal = tuple[c - 1] ?? '';
+        const dataType = colDataTypes[c - 1];
+        const norm = colNormNames[c - 1];
+
         cell.font = {
           name: 'Calibri',
           size: 10.5,
@@ -4211,6 +4245,41 @@ export async function exportFinalLeadToXlsx(
           horizontal: 'center',
         };
         cell.border = borderMainCohort;
+
+        if (rawVal === '' || rawVal === null || rawVal === undefined) {
+          cell.value = '';
+          continue;
+        }
+
+        if (dataType === 'int') {
+          const cleanStr = String(rawVal).replace(/\.0+$/, '').trim();
+          const parsedInt = parseInt(cleanStr, 10);
+          if (Number.isFinite(parsedInt)) {
+            cell.value = parsedInt;
+            if (norm === 'msisdn' && cleanStr.length === 11 && cleanStr.startsWith('0')) {
+              cell.numFmt = '00000000000';
+            } else {
+              cell.numFmt = '0';
+            }
+          } else {
+            cell.value = rawVal;
+          }
+        } else if (dataType === 'float') {
+          const cleanStr = String(rawVal).replace(/%/g, '').trim();
+          const isPercent = String(rawVal).includes('%');
+          let parsedFloat = parseFloat(cleanStr);
+          if (Number.isFinite(parsedFloat)) {
+            if (isPercent) {
+              parsedFloat = parsedFloat / 100;
+            }
+            cell.value = parsedFloat;
+            cell.numFmt = '0.00';
+          } else {
+            cell.value = rawVal;
+          }
+        } else {
+          cell.value = rawVal;
+        }
       }
     }
   }
@@ -4462,12 +4531,11 @@ export async function exportFinalLeadToXlsx(
       thirdSbu: 0,
       fourthSbu: 0,
     };
-    const ratioStr =
-      grandTotal > 0 ? `${Math.round((m.cohort / grandTotal) * 100)}%` : '0%';
+    const ratioVal = grandTotal > 0 ? m.cohort / grandTotal : 0;
     const row = wsSummary.addRow([
       y,
       m.cohort,
-      ratioStr,
+      ratioVal,
       '',
       m.female,
       m.secondSbu,
@@ -4480,6 +4548,11 @@ export async function exportFinalLeadToXlsx(
       cell.font = { name: 'Calibri', size: 10.5 };
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
       cell.border = summaryBorder;
+      if (c === 3) {
+        cell.numFmt = '0%';
+      } else if (c === 2 || c >= 5) {
+        cell.numFmt = '#,##0';
+      }
     }
   }
   const g1EndRowNum = wsSummary.rowCount;
@@ -4507,12 +4580,11 @@ export async function exportFinalLeadToXlsx(
       thirdSbu: 0,
       fourthSbu: 0,
     };
-    const ratioStr =
-      grandTotal > 0 ? `${Math.round((m.cohort / grandTotal) * 100)}%` : '0%';
+    const ratioVal = grandTotal > 0 ? m.cohort / grandTotal : 0;
     const row = wsSummary.addRow([
       y,
       m.cohort,
-      ratioStr,
+      ratioVal,
       '',
       m.female,
       m.secondSbu,
@@ -4525,6 +4597,11 @@ export async function exportFinalLeadToXlsx(
       cell.font = { name: 'Calibri', size: 10.5 };
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
       cell.border = summaryBorder;
+      if (c === 3) {
+        cell.numFmt = '0%';
+      } else if (c === 2 || c >= 5) {
+        cell.numFmt = '#,##0';
+      }
     }
   }
   const g2EndRowNum = wsSummary.rowCount;
@@ -4545,13 +4622,13 @@ export async function exportFinalLeadToXlsx(
   // Table 1 Total Row
   const t1TotalRow = wsSummary.addRow([
     'Total',
-    grandTotal.toLocaleString(),
-    '100%',
+    grandTotal,
+    grandTotal > 0 ? 1 : 0,
     '',
-    totalFemale.toLocaleString(),
-    totalSecondSbu.toLocaleString(),
-    totalThirdSbu.toLocaleString(),
-    totalFourthSbu.toLocaleString(),
+    totalFemale,
+    totalSecondSbu,
+    totalThirdSbu,
+    totalFourthSbu,
   ]);
   t1TotalRow.height = 22;
   for (let c = 1; c <= 8; c++) {
@@ -4572,6 +4649,11 @@ export async function exportFinalLeadToXlsx(
       horizontal: 'center',
     };
     cell.border = summaryBorder;
+    if (c === 3) {
+      cell.numFmt = '0%';
+    } else if (c === 2 || c >= 5) {
+      cell.numFmt = '#,##0';
+    }
   }
 
   // Spacer row
@@ -4632,15 +4714,16 @@ export async function exportFinalLeadToXlsx(
       cell.font = { name: 'Calibri', size: 10.5 };
       cell.alignment = { vertical: 'middle', horizontal: 'center' };
       cell.border = summaryBorder;
+      cell.numFmt = '#,##0';
     }
   }
 
   // Table 2 Total Row
   const t2TotalRow = wsSummary.addRow([
     'Total',
-    t2Sum17_21.toLocaleString(),
-    t2Sum22_27.toLocaleString(),
-    (t2Sum17_21 + t2Sum22_27).toLocaleString(),
+    t2Sum17_21,
+    t2Sum22_27,
+    t2Sum17_21 + t2Sum22_27,
   ]);
   t2TotalRow.height = 22;
   for (let c = 1; c <= 4; c++) {
@@ -4661,6 +4744,9 @@ export async function exportFinalLeadToXlsx(
       horizontal: 'center',
     };
     cell.border = summaryBorder;
+    if (c >= 2) {
+      cell.numFmt = '#,##0';
+    }
   }
 
   // 3. DND worksheet
