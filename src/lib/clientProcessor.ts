@@ -4387,6 +4387,51 @@ export function computeMainCohortSummaryData(
   };
 }
 
+export interface FridaySummaryRow {
+  clmMapping: string;
+  leadCount: number;
+  ratio: number;
+}
+
+export interface FridaySummaryData {
+  rows: FridaySummaryRow[];
+  grandTotal: number;
+}
+
+export function computeFridaySummaryData(
+  combined: FinalLeadCombinedResult
+): FridaySummaryData {
+  const colLower = combined.columns.map((c) =>
+    c.toLowerCase().trim().replace(/[\s_-]+/g, '')
+  );
+  const clmMappingIdx = colLower.findIndex(
+    (c) => c === 'clmmapping' || c === 'subleadmapping' || c === 'leadmapping'
+  );
+
+  const countsMap = new Map<string, number>();
+  for (const tuple of combined.rowTuples) {
+    const rawClm = (clmMappingIdx >= 0 ? tuple[clmMappingIdx] ?? '' : '').trim();
+    const key = rawClm || '(Blank)';
+    countsMap.set(key, (countsMap.get(key) ?? 0) + 1);
+  }
+
+  let grandTotal = 0;
+  for (const cnt of countsMap.values()) {
+    grandTotal += cnt;
+  }
+
+  const rows: FridaySummaryRow[] = [];
+  for (const [clmMapping, leadCount] of countsMap.entries()) {
+    rows.push({
+      clmMapping,
+      leadCount,
+      ratio: grandTotal > 0 ? leadCount / grandTotal : 0,
+    });
+  }
+
+  return { rows, grandTotal };
+}
+
 export function getFinalLeadMainCohortSummary(
   dndMappings: Partial<LeadDndMappingMap>,
   filters: CallDetailsFilterConfig | undefined,
@@ -4409,6 +4454,30 @@ export function getFinalLeadMainCohortSummary(
     excludedLists
   );
   return computeMainCohortSummaryData(combined);
+}
+
+export function getFinalLeadFridaySummary(
+  dndMappings: Partial<LeadDndMappingMap>,
+  filters: CallDetailsFilterConfig | undefined,
+  selectedLeadCounts: SelectedLeadCountMap,
+  columnRules: FinalLeadColumnRule[] = [],
+  listColumnMappings?: ListColumnMappingMap,
+  customPaths?: CustomPathDefinition[],
+  excludedLists: ReadyLeadListId[] = ['retention_lead']
+): FridaySummaryData {
+  const clmSummaries = getClmMappingSummaries(dndMappings, filters, customPaths);
+  const combined = buildFinalLeadCombinedRows(
+    'all',
+    dndMappings,
+    filters,
+    selectedLeadCounts,
+    columnRules,
+    undefined,
+    clmSummaries,
+    listColumnMappings,
+    excludedLists
+  );
+  return computeFridaySummaryData(combined);
 }
 
 function yieldToUiFrame(): Promise<void> {
@@ -4636,22 +4705,6 @@ export async function exportFinalLeadToXlsx(
 
   // 2. Summary worksheet
   const wsSummary = wb.addWorksheet('Summary');
-  const summaryData = computeMainCohortSummaryData(combined);
-
-  // Set standard column widths for Summary
-  const allSummaryClmLen = [
-    ...summaryData.clmGroup1Rows,
-    ...summaryData.clmGroup2Rows,
-  ].reduce((max, r) => Math.max(max, r.clmMapping.length), 16);
-  wsSummary.getColumn(1).width = Math.min(55, Math.max(28, allSummaryClmLen + 4));
-  wsSummary.getColumn(2).width = 16;
-  wsSummary.getColumn(3).width = 16;
-  wsSummary.getColumn(4).width = 16;
-  wsSummary.getColumn(5).width = 16;
-  wsSummary.getColumn(6).width = 20;
-  wsSummary.getColumn(7).width = 20;
-  wsSummary.getColumn(8).width = 20;
-
   const summaryBorder: Partial<ExcelJS.Borders> = {
     top: { style: 'thin', color: { argb: 'FF000000' } },
     left: { style: 'thin', color: { argb: 'FF000000' } },
@@ -4659,91 +4712,331 @@ export async function exportFinalLeadToXlsx(
     right: { style: 'thin', color: { argb: 'FF000000' } },
   };
 
-  // Row 1: Report Date
-  const reportDateRow = wsSummary.addRow([`Report Date: ${formattedDate}`]);
-  reportDateRow.height = 24;
-  wsSummary.mergeCells('A1:H1');
-  const reportDateCell = reportDateRow.getCell(1);
-  reportDateCell.font = {
-    name: 'Calibri',
-    size: 11,
-    bold: true,
-    color: { argb: 'FF26105B' },
-  };
-  reportDateCell.alignment = {
-    vertical: 'middle',
-    horizontal: 'center',
-  };
+  const isFridaySummary = Boolean(excludedLists?.includes('retention_lead'));
 
-  // Row 2: Table 1 Headers
-  const t1Headers = [
-    'Last_Served_Year',
-    'Cohort',
-    'Ratio',
-    'Subtotal',
-    'Female',
-    'Second_Main_SBU',
-    'Third_Main_SBU',
-    'Fourth_Main_SBU',
-  ];
-  const headerRowT1 = wsSummary.addRow(t1Headers);
-  headerRowT1.height = 14.6;
-  for (let c = 1; c <= 8; c++) {
-    const cell = headerRowT1.getCell(c);
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF26105B' },
-    };
-    cell.font = {
-      name: 'Calibri',
-      size: 10.5,
-      bold: true,
-      color: { argb: 'FFFFFFFF' },
-    };
-    cell.alignment = {
-      vertical: 'middle',
-      horizontal: 'left',
-      wrapText: false,
-    };
-    cell.border = summaryBorder;
-  }
+  if (isFridaySummary) {
+    const fridayData = computeFridaySummaryData(combined);
+    const maxClmLen = fridayData.rows.reduce(
+      (max, r) => Math.max(max, r.clmMapping.length),
+      16
+    );
+    wsSummary.getColumn(1).width = Math.min(55, Math.max(30, maxClmLen + 4));
+    wsSummary.getColumn(2).width = 16;
+    wsSummary.getColumn(3).width = 14;
 
-  const writeSummaryYearGroup = (
-    rows: MainCohortYearRow[],
-    groupSum: number,
-    groupRatio: number
-  ) => {
-    const startRowNum = wsSummary.rowCount + 1;
-    for (const m of rows) {
-      const row = wsSummary.addRow([
-        m.year,
-        m.cohort,
-        m.ratio,
-        '',
-        m.female,
-        m.secondSbu,
-        m.thirdSbu,
-        m.fourthSbu,
-      ]);
+    // Row 1: Report Date
+    const reportDateRow = wsSummary.addRow([`Report Date: ${formattedDate}`]);
+    reportDateRow.height = 24;
+    wsSummary.mergeCells('A1:C1');
+    for (let c = 1; c <= 3; c++) {
+      const cell = reportDateRow.getCell(c);
+      cell.font = {
+        name: 'Calibri',
+        size: 11,
+        bold: true,
+        color: { argb: 'FF26105B' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: 'center',
+      };
+      cell.border = summaryBorder;
+    }
+
+    // Row 2: Friday Summary Header
+    const fridayHeaderRow = wsSummary.addRow(['CLM_Mapping', 'Lead Count', 'Ratio']);
+    fridayHeaderRow.height = 14.6;
+    for (let c = 1; c <= 3; c++) {
+      const cell = fridayHeaderRow.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFDCE6F1' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FF000000' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 1 ? 'left' : 'center',
+        wrapText: false,
+      };
+      cell.border = summaryBorder;
+    }
+
+    // Data Rows
+    for (const r of fridayData.rows) {
+      const row = wsSummary.addRow([r.clmMapping, r.leadCount, r.ratio]);
       row.height = 20;
-      for (let c = 1; c <= 8; c++) {
-        const cell = row.getCell(c);
-        cell.font = { name: 'Calibri', size: 10.5 };
-        cell.alignment = { vertical: 'middle', horizontal: 'center' };
-        cell.border = summaryBorder;
-        if (c === 3) {
-          cell.numFmt = '0%';
-        } else if (c === 2 || c >= 5) {
-          cell.numFmt = '#,##0';
-        }
+
+      const c1 = row.getCell(1);
+      c1.font = { name: 'Calibri', size: 10.5 };
+      c1.alignment = { vertical: 'middle', horizontal: 'left' };
+      c1.border = summaryBorder;
+
+      const c2 = row.getCell(2);
+      c2.font = { name: 'Calibri', size: 10.5 };
+      c2.alignment = { vertical: 'middle', horizontal: 'center' };
+      c2.numFmt = '0';
+      c2.border = summaryBorder;
+
+      const c3 = row.getCell(3);
+      c3.font = { name: 'Calibri', size: 10.5 };
+      c3.alignment = { vertical: 'middle', horizontal: 'center' };
+      c3.numFmt = '0.00%';
+      c3.border = summaryBorder;
+    }
+
+    // Grand Total Row
+    const fridayTotalRow = wsSummary.addRow(['Grand Total', fridayData.grandTotal, '']);
+    fridayTotalRow.height = 22;
+    for (let c = 1; c <= 3; c++) {
+      const cell = fridayTotalRow.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFDCE6F1' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FF000000' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: c === 1 ? 'left' : 'center',
+      };
+      cell.border = summaryBorder;
+      if (c === 2) {
+        cell.numFmt = '0';
       }
     }
-    const endRowNum = wsSummary.rowCount;
-    if (endRowNum > startRowNum) {
-      wsSummary.mergeCells(`D${startRowNum}:D${endRowNum}`);
+  } else {
+    const summaryData = computeMainCohortSummaryData(combined);
+
+    // Set standard column widths for Summary
+    const allSummaryClmLen = [
+      ...summaryData.clmGroup1Rows,
+      ...summaryData.clmGroup2Rows,
+    ].reduce((max, r) => Math.max(max, r.clmMapping.length), 16);
+    wsSummary.getColumn(1).width = Math.min(55, Math.max(28, allSummaryClmLen + 4));
+    wsSummary.getColumn(2).width = 16;
+    wsSummary.getColumn(3).width = 16;
+    wsSummary.getColumn(4).width = 16;
+    wsSummary.getColumn(5).width = 16;
+    wsSummary.getColumn(6).width = 20;
+    wsSummary.getColumn(7).width = 20;
+    wsSummary.getColumn(8).width = 20;
+
+    // Row 1: Report Date
+    const reportDateRow = wsSummary.addRow([`Report Date: ${formattedDate}`]);
+    reportDateRow.height = 24;
+    wsSummary.mergeCells('A1:H1');
+    const reportDateCell = reportDateRow.getCell(1);
+    reportDateCell.font = {
+      name: 'Calibri',
+      size: 11,
+      bold: true,
+      color: { argb: 'FF26105B' },
+    };
+    reportDateCell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+    };
+
+    // Row 2: Table 1 Headers
+    const t1Headers = [
+      'Last_Served_Year',
+      'Cohort',
+      'Ratio',
+      'Subtotal',
+      'Female',
+      'Second_Main_SBU',
+      'Third_Main_SBU',
+      'Fourth_Main_SBU',
+    ];
+    const headerRowT1 = wsSummary.addRow(t1Headers);
+    headerRowT1.height = 14.6;
+    for (let c = 1; c <= 8; c++) {
+      const cell = headerRowT1.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF26105B' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FFFFFFFF' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: 'left',
+        wrapText: false,
+      };
+      cell.border = summaryBorder;
     }
-    if (endRowNum >= startRowNum) {
+
+    const writeSummaryYearGroup = (
+      rows: MainCohortYearRow[],
+      groupSum: number,
+      groupRatio: number
+    ) => {
+      const startRowNum = wsSummary.rowCount + 1;
+      for (const m of rows) {
+        const row = wsSummary.addRow([
+          m.year,
+          m.cohort,
+          m.ratio,
+          '',
+          m.female,
+          m.secondSbu,
+          m.thirdSbu,
+          m.fourthSbu,
+        ]);
+        row.height = 20;
+        for (let c = 1; c <= 8; c++) {
+          const cell = row.getCell(c);
+          cell.font = { name: 'Calibri', size: 10.5 };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          cell.border = summaryBorder;
+          if (c === 3) {
+            cell.numFmt = '0%';
+          } else if (c === 2 || c >= 5) {
+            cell.numFmt = '#,##0';
+          }
+        }
+      }
+      const endRowNum = wsSummary.rowCount;
+      if (endRowNum > startRowNum) {
+        wsSummary.mergeCells(`D${startRowNum}:D${endRowNum}`);
+      }
+      if (endRowNum >= startRowNum) {
+        const subtotalCell = wsSummary.getCell(`D${startRowNum}`);
+        subtotalCell.value = `${groupSum.toLocaleString()}\n(${groupRatio}%)`;
+        subtotalCell.font = { name: 'Calibri', size: 10.5, bold: true };
+        subtotalCell.alignment = {
+          vertical: 'middle',
+          horizontal: 'center',
+          wrapText: true,
+        };
+        subtotalCell.border = summaryBorder;
+      }
+    };
+
+    writeSummaryYearGroup(
+      summaryData.group1Years,
+      summaryData.group1Sum,
+      summaryData.group1Ratio
+    );
+    writeSummaryYearGroup(
+      summaryData.group2Years,
+      summaryData.group2Sum,
+      summaryData.group2Ratio
+    );
+
+    // Table 1 Total Row
+    const t1TotalRow = wsSummary.addRow([
+      'Total',
+      summaryData.grandTotal,
+      summaryData.grandTotal > 0 ? 1 : 0,
+      '',
+      summaryData.totalFemale,
+      summaryData.totalSecondSbu,
+      summaryData.totalThirdSbu,
+      summaryData.totalFourthSbu,
+    ]);
+    t1TotalRow.height = 22;
+    for (let c = 1; c <= 8; c++) {
+      const cell = t1TotalRow.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFD9E1F2' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FF000000' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: 'center',
+      };
+      cell.border = summaryBorder;
+      if (c === 3) {
+        cell.numFmt = '0%';
+      } else if (c === 2 || c >= 5) {
+        cell.numFmt = '#,##0';
+      }
+    }
+
+    // Spacer row
+    const blankRow = wsSummary.addRow([]);
+    blankRow.height = 14;
+
+    // Table 2 Headers
+    const t2Headers = ['CLM_Mapping', '2017 - 2021', '2022 - 2026', 'Subtotal', 'Total'];
+    const headerRowT2 = wsSummary.addRow(t2Headers);
+    headerRowT2.height = 14.6;
+    for (let c = 1; c <= 5; c++) {
+      const cell = headerRowT2.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFC4D79B' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FF000000' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: 'left',
+        wrapText: false,
+      };
+      cell.border = summaryBorder;
+    }
+
+    const writeClmGroupRows = (
+      rows: MainCohortClmRow[],
+      groupSum: number,
+      groupRatio: number
+    ) => {
+      if (rows.length === 0) return;
+      const startRowNum = wsSummary.rowCount + 1;
+      for (const r of rows) {
+        const row = wsSummary.addRow([r.clmMapping, r.count17_21, r.count22_26, '', r.total]);
+        row.height = 20;
+
+        const cell1 = row.getCell(1);
+        cell1.font = { name: 'Calibri', size: 10.5 };
+        cell1.alignment = { vertical: 'middle', horizontal: 'left' };
+        cell1.border = summaryBorder;
+
+        for (const c of [2, 3, 5]) {
+          const cell = row.getCell(c);
+          cell.font = { name: 'Calibri', size: 10.5 };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          cell.border = summaryBorder;
+          cell.numFmt = '#,##0';
+        }
+
+        const subCell = row.getCell(4);
+        subCell.border = summaryBorder;
+      }
+      const endRowNum = wsSummary.rowCount;
+      if (endRowNum > startRowNum) {
+        wsSummary.mergeCells(`D${startRowNum}:D${endRowNum}`);
+      }
       const subtotalCell = wsSummary.getCell(`D${startRowNum}`);
       subtotalCell.value = `${groupSum.toLocaleString()}\n(${groupRatio}%)`;
       subtotalCell.font = { name: 'Calibri', size: 10.5, bold: true };
@@ -4753,168 +5046,49 @@ export async function exportFinalLeadToXlsx(
         wrapText: true,
       };
       subtotalCell.border = summaryBorder;
-    }
-  };
-
-  writeSummaryYearGroup(
-    summaryData.group1Years,
-    summaryData.group1Sum,
-    summaryData.group1Ratio
-  );
-  writeSummaryYearGroup(
-    summaryData.group2Years,
-    summaryData.group2Sum,
-    summaryData.group2Ratio
-  );
-
-  // Table 1 Total Row
-  const t1TotalRow = wsSummary.addRow([
-    'Total',
-    summaryData.grandTotal,
-    summaryData.grandTotal > 0 ? 1 : 0,
-    '',
-    summaryData.totalFemale,
-    summaryData.totalSecondSbu,
-    summaryData.totalThirdSbu,
-    summaryData.totalFourthSbu,
-  ]);
-  t1TotalRow.height = 22;
-  for (let c = 1; c <= 8; c++) {
-    const cell = t1TotalRow.getCell(c);
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FFD9E1F2' },
     };
-    cell.font = {
-      name: 'Calibri',
-      size: 10.5,
-      bold: true,
-      color: { argb: 'FF000000' },
-    };
-    cell.alignment = {
-      vertical: 'middle',
-      horizontal: 'center',
-    };
-    cell.border = summaryBorder;
-    if (c === 3) {
-      cell.numFmt = '0%';
-    } else if (c === 2 || c >= 5) {
-      cell.numFmt = '#,##0';
-    }
-  }
 
-  // Spacer row
-  const blankRow = wsSummary.addRow([]);
-  blankRow.height = 14;
+    writeClmGroupRows(
+      summaryData.clmGroup1Rows,
+      summaryData.clmGroup1Sum,
+      summaryData.clmGroup1Ratio
+    );
+    writeClmGroupRows(
+      summaryData.clmGroup2Rows,
+      summaryData.clmGroup2Sum,
+      summaryData.clmGroup2Ratio
+    );
 
-  // Table 2 Headers
-  const t2Headers = ['CLM_Mapping', '2017 - 2021', '2022 - 2026', 'Subtotal', 'Total'];
-  const headerRowT2 = wsSummary.addRow(t2Headers);
-  headerRowT2.height = 14.6;
-  for (let c = 1; c <= 5; c++) {
-    const cell = headerRowT2.getCell(c);
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FFC4D79B' },
-    };
-    cell.font = {
-      name: 'Calibri',
-      size: 10.5,
-      bold: true,
-      color: { argb: 'FF000000' },
-    };
-    cell.alignment = {
-      vertical: 'middle',
-      horizontal: 'left',
-      wrapText: false,
-    };
-    cell.border = summaryBorder;
-  }
-
-  const writeClmGroupRows = (
-    rows: MainCohortClmRow[],
-    groupSum: number,
-    groupRatio: number
-  ) => {
-    if (rows.length === 0) return;
-    const startRowNum = wsSummary.rowCount + 1;
-    for (const r of rows) {
-      const row = wsSummary.addRow([r.clmMapping, r.count17_21, r.count22_26, '', r.total]);
-      row.height = 20;
-
-      const cell1 = row.getCell(1);
-      cell1.font = { name: 'Calibri', size: 10.5 };
-      cell1.alignment = { vertical: 'middle', horizontal: 'left' };
-      cell1.border = summaryBorder;
-
-      for (const c of [2, 3, 5]) {
-        const cell = row.getCell(c);
-        cell.font = { name: 'Calibri', size: 10.5 };
-        cell.alignment = { vertical: 'middle', horizontal: 'center' };
-        cell.border = summaryBorder;
+    // Table 2 Total Row
+    const t2TotalRow = wsSummary.addRow([
+      'Total',
+      summaryData.clmTotal17_21,
+      summaryData.clmTotal22_26,
+      '',
+      summaryData.clmGrandTotal,
+    ]);
+    t2TotalRow.height = 22;
+    for (let c = 1; c <= 5; c++) {
+      const cell = t2TotalRow.getCell(c);
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFD9E1F2' },
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: true,
+        color: { argb: 'FF000000' },
+      };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: 'center',
+      };
+      cell.border = summaryBorder;
+      if (c === 2 || c === 3 || c === 5) {
         cell.numFmt = '#,##0';
       }
-
-      const subCell = row.getCell(4);
-      subCell.border = summaryBorder;
-    }
-    const endRowNum = wsSummary.rowCount;
-    if (endRowNum > startRowNum) {
-      wsSummary.mergeCells(`D${startRowNum}:D${endRowNum}`);
-    }
-    const subtotalCell = wsSummary.getCell(`D${startRowNum}`);
-    subtotalCell.value = `${groupSum.toLocaleString()}\n(${groupRatio}%)`;
-    subtotalCell.font = { name: 'Calibri', size: 10.5, bold: true };
-    subtotalCell.alignment = {
-      vertical: 'middle',
-      horizontal: 'center',
-      wrapText: true,
-    };
-    subtotalCell.border = summaryBorder;
-  };
-
-  writeClmGroupRows(
-    summaryData.clmGroup1Rows,
-    summaryData.clmGroup1Sum,
-    summaryData.clmGroup1Ratio
-  );
-  writeClmGroupRows(
-    summaryData.clmGroup2Rows,
-    summaryData.clmGroup2Sum,
-    summaryData.clmGroup2Ratio
-  );
-
-  // Table 2 Total Row
-  const t2TotalRow = wsSummary.addRow([
-    'Total',
-    summaryData.clmTotal17_21,
-    summaryData.clmTotal22_26,
-    '',
-    summaryData.clmGrandTotal,
-  ]);
-  t2TotalRow.height = 22;
-  for (let c = 1; c <= 5; c++) {
-    const cell = t2TotalRow.getCell(c);
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FFD9E1F2' },
-    };
-    cell.font = {
-      name: 'Calibri',
-      size: 10.5,
-      bold: true,
-      color: { argb: 'FF000000' },
-    };
-    cell.alignment = {
-      vertical: 'middle',
-      horizontal: 'center',
-    };
-    cell.border = summaryBorder;
-    if (c === 2 || c === 3 || c === 5) {
-      cell.numFmt = '#,##0';
     }
   }
 
@@ -4923,7 +5097,7 @@ export async function exportFinalLeadToXlsx(
   wsDnd.views = [{ state: 'frozen', ySplit: 1, topLeftCell: 'A2', activeCell: 'A2' }];
   wsDnd.properties.defaultRowHeight = 14.4;
 
-  const dndColWidths = [22, 22, 22, 24];
+  const dndColWidths = [22, 30, 28, 24];
   for (let c = 1; c <= 4; c++) {
     const col = wsDnd.getColumn(c);
     col.width = dndColWidths[c - 1];
@@ -4936,10 +5110,11 @@ export async function exportFinalLeadToXlsx(
     col.numFmt = '0';
   }
 
+  const dndPriority = computeDndPriority(filters, customPaths);
   const dndHeaders = [
     'system_dnd',
-    'acquisition_dnd',
-    'retention_dnd',
+    `acquisition_dnd [${dndPriority.dayLabels.acquisitionDialDays}D & ${dndPriority.dayLabels.acquisitionAnsDays}D]`,
+    `retention_dnd [${dndPriority.dayLabels.retentionDialDays}D & ${dndPriority.dayLabels.retentionAnsDays}D]`,
     'acquisition_extra_dnd',
   ];
   const dndHeaderRow = wsDnd.addRow(dndHeaders);
@@ -4965,7 +5140,6 @@ export async function exportFinalLeadToXlsx(
     cell.border = summaryBorder;
   }
 
-  const dndPriority = computeDndPriority(filters, customPaths);
   const dndColA = dndPriority.systemDnd.allUnique;
   const dndColB = dndPriority.acquisitionDnd.allUnique;
   const dndColC = dndPriority.retentionDnd.allUnique;

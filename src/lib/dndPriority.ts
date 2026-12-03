@@ -307,8 +307,10 @@ export function exportDndPriorityDataToCsv(data: DndPriorityResult): void {
   const master = data.masterRows;
 
   const maxRows = Math.max(colA.length, colB.length, colC.length, colD.length, master.length);
+  const acqHeader = `acquisition_dnd [${data.dayLabels.acquisitionDialDays}D & ${data.dayLabels.acquisitionAnsDays}D]`;
+  const retHeader = `retention_dnd [${data.dayLabels.retentionDialDays}D & ${data.dayLabels.retentionAnsDays}D]`;
   const chunks: string[] = [
-    'system_dnd,acquisition_dnd,retention_dnd,acquisition_extra_dnd,,MSISDN,dnd_status\r\n',
+    `system_dnd,${acqHeader},${retHeader},acquisition_extra_dnd,,MSISDN,dnd_status\r\n`,
   ];
 
   const CHUNK_SIZE = 10000;

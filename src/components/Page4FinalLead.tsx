@@ -1,9 +1,10 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Calendar, Check, Eye, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 import {
   exportFinalLeadToXlsx,
   formatTargetDateForFilename,
+  getFinalLeadFridaySummary,
   getFinalLeadMainCohortSummary,
   getFinalLeadSummaries,
   type DatasetPreviewTarget,
@@ -53,7 +54,6 @@ export const Page4FinalLead = memo(function Page4FinalLead({
   const [isFridayMode, setIsFridayMode] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
-  const dateInputRef = useRef<HTMLInputElement | null>(null);
 
   const excludedLists = useMemo<ReadyLeadListId[] | undefined>(
     () => (isFridayMode ? ['retention_lead'] : undefined),
@@ -101,6 +101,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
 
   const summaryPreview = useMemo(() => {
     void dataVersion;
+    if (isFridayMode) return null;
     return getFinalLeadMainCohortSummary(
       dndMappings,
       filters,
@@ -112,6 +113,31 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     );
   }, [
     dataVersion,
+    isFridayMode,
+    dndMappings,
+    filters,
+    selectedLeadCounts,
+    finalLeadColumns,
+    listColumnMappings,
+    customPaths,
+    excludedLists,
+  ]);
+
+  const fridaySummaryPreview = useMemo(() => {
+    void dataVersion;
+    if (!isFridayMode) return null;
+    return getFinalLeadFridaySummary(
+      dndMappings,
+      filters,
+      selectedLeadCounts,
+      finalLeadColumns,
+      listColumnMappings,
+      customPaths,
+      excludedLists
+    );
+  }, [
+    dataVersion,
+    isFridayMode,
     dndMappings,
     filters,
     selectedLeadCounts,
@@ -163,29 +189,18 @@ export const Page4FinalLead = memo(function Page4FinalLead({
             <span>Preview All</span>
           </button>
 
-          <div className="relative inline-flex items-center">
-            <button
-              type="button"
-              onClick={() => {
-                const el = dateInputRef.current;
-                if (!el) return;
-                if (typeof el.showPicker === 'function') {
-                  el.showPicker();
-                } else {
-                  el.focus();
-                  el.click();
-                }
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          <div className="group relative inline-flex items-center">
+            <div
+              aria-hidden="true"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 group-hover:bg-slate-50"
             >
               <Calendar className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
               <span>Target date</span>
               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-800">
                 {formattedTargetDate}
               </span>
-            </button>
+            </div>
             <input
-              ref={dateInputRef}
               type="date"
               aria-label="Target date"
               value={targetDateIso}
@@ -194,7 +209,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                   setTargetDateIso(e.target.value);
                 }
               }}
-              className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0"
             />
           </div>
 
@@ -346,223 +361,277 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       </section>
 
       {/* Main Cohort Summary Preview (matches Export Summary tab) */}
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white p-5 space-y-5">
-        <div className="text-center text-sm font-bold text-[#26105B]">
-          Report Date: {formattedTargetDate}
-        </div>
+      {isFridayMode && fridaySummaryPreview ? (
+        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white p-5">
+          <div className="overflow-x-auto">
+            <table className="w-auto min-w-[480px] border-collapse text-xs text-slate-900">
+              <thead>
+                <tr>
+                  <th
+                    colSpan={3}
+                    className="border border-slate-900 bg-white px-3 py-1.5 text-center text-sm font-bold text-[#26105B]"
+                  >
+                    Report Date: {formattedTargetDate}
+                  </th>
+                </tr>
+                <tr className="bg-[#DCE6F1] text-slate-950 font-bold">
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    CLM_Mapping
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-center whitespace-nowrap w-28">
+                    Lead Count
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-center whitespace-nowrap w-24">
+                    Ratio
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {fridaySummaryPreview.rows.map((r) => (
+                  <tr key={r.clmMapping} className="hover:bg-slate-50/70">
+                    <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
+                      {r.clmMapping}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.leadCount}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {(r.ratio * 100).toFixed(2)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="tabular-nums">
+                <tr className="bg-[#DCE6F1] font-bold text-slate-950">
+                  <td className="border border-slate-900 px-3 py-1.5 text-left">Grand Total</td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {fridaySummaryPreview.grandTotal}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+      ) : summaryPreview ? (
+        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white p-5 space-y-5">
+          <div className="text-center text-sm font-bold text-[#26105B]">
+            Report Date: {formattedTargetDate}
+          </div>
 
-        {/* Table 1: Last_Served_Year Summary */}
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-xs text-slate-900">
-            <thead>
-              <tr className="bg-[#26105B] text-white font-semibold">
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Last_Served_Year
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Cohort
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Ratio
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Subtotal
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Female
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Second_Main_SBU
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Third_Main_SBU
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  Fourth_Main_SBU
-                </th>
-              </tr>
-            </thead>
-            <tbody className="tabular-nums">
-              {summaryPreview.group1Years.map((m, idx) => (
-                <tr key={m.year} className="hover:bg-slate-50/70">
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">{m.year}</td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.cohort.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {Math.round(m.ratio * 100)}%
-                  </td>
-                  {idx === 0 && (
-                    <td
-                      rowSpan={summaryPreview.group1Years.length}
-                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
-                    >
-                      {`${summaryPreview.group1Sum.toLocaleString()}\n(${summaryPreview.group1Ratio}%)`}
+          {/* Table 1: Last_Served_Year Summary */}
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-xs text-slate-900">
+              <thead>
+                <tr className="bg-[#26105B] text-white font-semibold">
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Last_Served_Year
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Cohort
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Ratio
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Subtotal
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Female
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Second_Main_SBU
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Third_Main_SBU
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    Fourth_Main_SBU
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {summaryPreview.group1Years.map((m, idx) => (
+                  <tr key={m.year} className="hover:bg-slate-50/70">
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">{m.year}</td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.cohort.toLocaleString()}
                     </td>
-                  )}
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {Math.round(m.ratio * 100)}%
+                    </td>
+                    {idx === 0 && (
+                      <td
+                        rowSpan={summaryPreview.group1Years.length}
+                        className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                      >
+                        {`${summaryPreview.group1Sum.toLocaleString()}\n(${summaryPreview.group1Ratio}%)`}
+                      </td>
+                    )}
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.female.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.secondSbu.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.thirdSbu.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.fourthSbu.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+                {summaryPreview.group2Years.map((m, idx) => (
+                  <tr key={m.year} className="hover:bg-slate-50/70">
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">{m.year}</td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.cohort.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {Math.round(m.ratio * 100)}%
+                    </td>
+                    {idx === 0 && (
+                      <td
+                        rowSpan={summaryPreview.group2Years.length}
+                        className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                      >
+                        {`${summaryPreview.group2Sum.toLocaleString()}\n(${summaryPreview.group2Ratio}%)`}
+                      </td>
+                    )}
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.female.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.secondSbu.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.thirdSbu.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {m.fourthSbu.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="tabular-nums">
+                <tr className="bg-[#D9E1F2] font-bold text-slate-950">
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">Total</td>
                   <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.female.toLocaleString()}
+                    {summaryPreview.grandTotal.toLocaleString()}
                   </td>
                   <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.secondSbu.toLocaleString()}
+                    {summaryPreview.grandTotal > 0 ? '100%' : '0%'}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {summaryPreview.totalFemale.toLocaleString()}
                   </td>
                   <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.thirdSbu.toLocaleString()}
+                    {summaryPreview.totalSecondSbu.toLocaleString()}
                   </td>
                   <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.fourthSbu.toLocaleString()}
+                    {summaryPreview.totalThirdSbu.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {summaryPreview.totalFourthSbu.toLocaleString()}
                   </td>
                 </tr>
-              ))}
-              {summaryPreview.group2Years.map((m, idx) => (
-                <tr key={m.year} className="hover:bg-slate-50/70">
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">{m.year}</td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.cohort.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {Math.round(m.ratio * 100)}%
-                  </td>
-                  {idx === 0 && (
-                    <td
-                      rowSpan={summaryPreview.group2Years.length}
-                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
-                    >
-                      {`${summaryPreview.group2Sum.toLocaleString()}\n(${summaryPreview.group2Ratio}%)`}
-                    </td>
-                  )}
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.female.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.secondSbu.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.thirdSbu.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {m.fourthSbu.toLocaleString()}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot className="tabular-nums">
-              <tr className="bg-[#D9E1F2] font-bold text-slate-950">
-                <td className="border border-slate-900 px-3 py-1.5 text-center">Total</td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.grandTotal.toLocaleString()}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.grandTotal > 0 ? '100%' : '0%'}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.totalFemale.toLocaleString()}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.totalSecondSbu.toLocaleString()}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.totalThirdSbu.toLocaleString()}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.totalFourthSbu.toLocaleString()}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+              </tfoot>
+            </table>
+          </div>
 
-        {/* Table 2: CLM_Mapping Summary */}
-        <div className="overflow-x-auto">
-          <table className="w-auto min-w-[640px] border-collapse text-xs text-slate-900">
-            <thead>
-              <tr className="bg-[#C4D79B] text-slate-950 font-bold">
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
-                  CLM_Mapping
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
-                  2017 - 2021
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
-                  2022 - 2026
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
-                  Subtotal
-                </th>
-                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
-                  Total
-                </th>
-              </tr>
-            </thead>
-            <tbody className="tabular-nums">
-              {summaryPreview.clmGroup1Rows.map((r, idx) => (
-                <tr key={r.clmMapping} className="hover:bg-slate-50/70">
-                  <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
-                    {r.clmMapping}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {r.count17_21.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {r.count22_26.toLocaleString()}
-                  </td>
-                  {idx === 0 && (
-                    <td
-                      rowSpan={summaryPreview.clmGroup1Rows.length}
-                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
-                    >
-                      {`${summaryPreview.clmGroup1Sum.toLocaleString()}\n(${summaryPreview.clmGroup1Ratio}%)`}
+          {/* Table 2: CLM_Mapping Summary */}
+          <div className="overflow-x-auto">
+            <table className="w-auto min-w-[640px] border-collapse text-xs text-slate-900">
+              <thead>
+                <tr className="bg-[#C4D79B] text-slate-950 font-bold">
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                    CLM_Mapping
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                    2017 - 2021
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                    2022 - 2026
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                    Subtotal
+                  </th>
+                  <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                    Total
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="tabular-nums">
+                {summaryPreview.clmGroup1Rows.map((r, idx) => (
+                  <tr key={r.clmMapping} className="hover:bg-slate-50/70">
+                    <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
+                      {r.clmMapping}
                     </td>
-                  )}
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.count17_21.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.count22_26.toLocaleString()}
+                    </td>
+                    {idx === 0 && (
+                      <td
+                        rowSpan={summaryPreview.clmGroup1Rows.length}
+                        className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                      >
+                        {`${summaryPreview.clmGroup1Sum.toLocaleString()}\n(${summaryPreview.clmGroup1Ratio}%)`}
+                      </td>
+                    )}
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.total.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+                {summaryPreview.clmGroup2Rows.map((r, idx) => (
+                  <tr key={r.clmMapping} className="hover:bg-slate-50/70">
+                    <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
+                      {r.clmMapping}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.count17_21.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.count22_26.toLocaleString()}
+                    </td>
+                    {idx === 0 && (
+                      <td
+                        rowSpan={summaryPreview.clmGroup2Rows.length}
+                        className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                      >
+                        {`${summaryPreview.clmGroup2Sum.toLocaleString()}\n(${summaryPreview.clmGroup2Ratio}%)`}
+                      </td>
+                    )}
+                    <td className="border border-slate-900 px-3 py-1.5 text-center">
+                      {r.total.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="tabular-nums">
+                <tr className="bg-[#D9E1F2] font-bold text-slate-950">
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">Total</td>
                   <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {r.total.toLocaleString()}
+                    {summaryPreview.clmTotal17_21.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {summaryPreview.clmTotal22_26.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {summaryPreview.clmGrandTotal.toLocaleString()}
                   </td>
                 </tr>
-              ))}
-              {summaryPreview.clmGroup2Rows.map((r, idx) => (
-                <tr key={r.clmMapping} className="hover:bg-slate-50/70">
-                  <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
-                    {r.clmMapping}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {r.count17_21.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {r.count22_26.toLocaleString()}
-                  </td>
-                  {idx === 0 && (
-                    <td
-                      rowSpan={summaryPreview.clmGroup2Rows.length}
-                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
-                    >
-                      {`${summaryPreview.clmGroup2Sum.toLocaleString()}\n(${summaryPreview.clmGroup2Ratio}%)`}
-                    </td>
-                  )}
-                  <td className="border border-slate-900 px-3 py-1.5 text-center">
-                    {r.total.toLocaleString()}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot className="tabular-nums">
-              <tr className="bg-[#D9E1F2] font-bold text-slate-950">
-                <td className="border border-slate-900 px-3 py-1.5 text-center">Total</td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.clmTotal17_21.toLocaleString()}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.clmTotal22_26.toLocaleString()}
-                </td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
-                <td className="border border-slate-900 px-3 py-1.5 text-center">
-                  {summaryPreview.clmGrandTotal.toLocaleString()}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      </section>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
       <LeadDatasetPreviewModal
         target={previewTarget}

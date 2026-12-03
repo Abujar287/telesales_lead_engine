@@ -330,13 +330,13 @@ export const SUB_LEAD_TO_CLM_MAPPING: Record<string, string> = {
   ib_call_lead: 'ib_call_lead',
   plus_80_sec_new_reg_lead: 'plus_80_sec_new_reg_lead',
   '80+ S AQN Created=0': 'plus_80_sec_internal_lead',
-  '80+ S AQN DHK': 'plus_80_sec_internal_lead',
-  '80+ S AQN CTG': 'plus_80_sec_internal_lead',
-  '80+ S AQN DHK Pathao': 'plus_80_sec_internal_lead',
-  '80+ S AQN DHK Daraz': 'plus_80_sec_internal_lead',
-  '80+ S AQN DHK H&C': 'plus_80_sec_internal_lead',
-  '80+ S AQN DHK H&C Female': 'plus_80_sec_internal_lead',
-  '80+ S AQN DHK gp star': 'plus_80_sec_internal_lead',
+  '80+ S AQN DHK': 'plus_80_sec_external_lead',
+  '80+ S AQN CTG': 'plus_80_sec_external_lead',
+  '80+ S AQN DHK Pathao': 'plus_80_sec_external_lead',
+  '80+ S AQN DHK Daraz': 'plus_80_sec_external_lead',
+  '80+ S AQN DHK H&C': 'plus_80_sec_external_lead',
+  '80+ S AQN DHK H&C Female': 'plus_80_sec_external_lead',
+  '80+ S AQN DHK gp star': 'plus_80_sec_external_lead',
 };
 
 export function getClmMappingForSubLead(subLeadId: string): string {

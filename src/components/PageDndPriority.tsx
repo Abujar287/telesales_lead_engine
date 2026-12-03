@@ -146,7 +146,9 @@ export const PageDndPriority = memo(function PageDndPriority({
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="font-mono text-xs font-bold text-slate-900">acquisition_dnd</span>
+            <span className="font-mono text-xs font-bold text-slate-900">
+              {`acquisition_dnd [${priorityData.dayLabels.acquisitionDialDays}D & ${priorityData.dayLabels.acquisitionAnsDays}D]`}
+            </span>
             <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-700 tabular-nums">
               {priorityData.acquisitionDnd.allUnique.length.toLocaleString()}
             </span>
@@ -169,7 +171,9 @@ export const PageDndPriority = memo(function PageDndPriority({
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="font-mono text-xs font-bold text-slate-900">retention_dnd</span>
+            <span className="font-mono text-xs font-bold text-slate-900">
+              {`retention_dnd [${priorityData.dayLabels.retentionDialDays}D & ${priorityData.dayLabels.retentionAnsDays}D]`}
+            </span>
             <span className="rounded bg-purple-50 px-2 py-0.5 font-mono text-xs font-bold text-purple-700 tabular-nums">
               {priorityData.retentionDnd.allUnique.length.toLocaleString()}
             </span>
@@ -244,8 +248,12 @@ export const PageDndPriority = memo(function PageDndPriority({
             <thead>
               <tr className="border-b border-slate-200 bg-[#26105B] text-white font-semibold font-mono">
                 <th className="py-2 px-3 border-r border-white/15">system_dnd</th>
-                <th className="py-2 px-3 border-r border-white/15">acquisition_dnd</th>
-                <th className="py-2 px-3 border-r border-white/15">retention_dnd</th>
+                <th className="py-2 px-3 border-r border-white/15">
+                  {`acquisition_dnd [${priorityData.dayLabels.acquisitionDialDays}D & ${priorityData.dayLabels.acquisitionAnsDays}D]`}
+                </th>
+                <th className="py-2 px-3 border-r border-white/15">
+                  {`retention_dnd [${priorityData.dayLabels.retentionDialDays}D & ${priorityData.dayLabels.retentionAnsDays}D]`}
+                </th>
                 <th className="py-2 px-3 border-r border-white/15">acquisition_extra_dnd</th>
                 <th className="py-2 px-3 border-r border-white/15 bg-slate-100 text-slate-400 w-4"></th>
                 <th className="py-2 px-3 border-r border-white/15">MSISDN</th>
