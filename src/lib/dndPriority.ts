@@ -40,6 +40,29 @@ export interface DndPriorityResult {
 }
 
 export function formatMsisdnRight10(raw: string): string {
+  const len = raw.length;
+  if (len === 11) {
+    let allDigits = true;
+    for (let i = 0; i < 11; i++) {
+      const ch = raw.charCodeAt(i);
+      if (ch < 48 || ch > 57) {
+        allDigits = false;
+        break;
+      }
+    }
+    if (allDigits) return raw.slice(1);
+  } else if (len === 10) {
+    let allDigits = true;
+    for (let i = 0; i < 10; i++) {
+      const ch = raw.charCodeAt(i);
+      if (ch < 48 || ch > 57) {
+        allDigits = false;
+        break;
+      }
+    }
+    if (allDigits) return raw;
+  }
+
   const trimmed = raw.trim();
   if (!trimmed) return '';
   const digits = trimmed.replace(/\D/g, '');

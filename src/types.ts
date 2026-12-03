@@ -148,12 +148,6 @@ export interface ProcessingQueueItem {
   error?: string;
 }
 
-export interface PreviewTarget {
-  title: string;
-  segment: SegmentId;
-  sourceKey: string;
-}
-
 export type AppPage =
   | 'loader'
   | 'dnd_lists'
@@ -385,6 +379,8 @@ export interface OrderedCustomerSummaryData {
   zeroServedRows: OrderedCustomerSummaryRow[];
   subTotalGreaterThanZero: number;
   subTotalGreaterThanZeroRatio: number;
+  subTotalZeroServed: number;
+  subTotalZeroServedRatio: number;
   totals: {
     leadCount: number;
     kam: number;

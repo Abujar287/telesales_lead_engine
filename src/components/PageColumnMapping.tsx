@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Check, Columns3, Pencil, RotateCcw, Wand2, X } from 'lucide-react';
 import {
   AUTO_EXTRA_LEAD_COLUMNS,
@@ -16,6 +16,7 @@ const MANUAL_INPUT_TRIGGER = '__MANUAL_INPUT__';
 
 interface PageColumnMappingProps {
   dataVersion: number;
+  isActivePage?: boolean;
   listColumnMappings: ListColumnMappingMap;
   onChangeCell: (listName: ReadyLeadListId, targetCol: string, sourceCol: string) => void;
   onBulkReplaceMappings: (next: ListColumnMappingMap) => void;
@@ -192,6 +193,7 @@ const EMPTY_ROW_MAPPING: Record<string, string> = {};
 
 export const PageColumnMapping = memo(function PageColumnMapping({
   dataVersion,
+  isActivePage = true,
   listColumnMappings,
   onChangeCell,
   onBulkReplaceMappings,
@@ -202,14 +204,26 @@ export const PageColumnMapping = memo(function PageColumnMapping({
   } | null>(null);
   const [manualDraft, setManualDraft] = useState<string>('');
 
+  const columnsCacheRef = useRef<{
+    dataVersion: number;
+    value: Map<ReadyLeadListId, string[]>;
+  } | null>(null);
+
   const listColumnsMap = useMemo(() => {
-    void dataVersion;
+    const cached = columnsCacheRef.current;
+    if (cached && cached.dataVersion === dataVersion) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
     const map = new Map<ReadyLeadListId, string[]>();
     for (const def of READY_LEAD_DEFINITIONS) {
       map.set(def.id, getColumnsForReadyLeadList(def.id));
     }
+    columnsCacheRef.current = { dataVersion, value: map };
     return map;
-  }, [dataVersion]);
+  }, [dataVersion, isActivePage]);
 
   const autoExtraSet = useMemo(
     () =>
@@ -220,7 +234,19 @@ export const PageColumnMapping = memo(function PageColumnMapping({
     []
   );
 
+  const autoMatchesCacheRef = useRef<{
+    listColumnsMap: Map<ReadyLeadListId, string[]>;
+    value: Map<ReadyLeadListId, Record<string, string | null>>;
+  } | null>(null);
+
   const autoMatchesByList = useMemo(() => {
+    const cached = autoMatchesCacheRef.current;
+    if (cached && cached.listColumnsMap === listColumnsMap) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
     const map = new Map<ReadyLeadListId, Record<string, string | null>>();
     for (const def of READY_LEAD_DEFINITIONS) {
       const cols = listColumnsMap.get(def.id) ?? [];
@@ -232,10 +258,28 @@ export const PageColumnMapping = memo(function PageColumnMapping({
       }
       map.set(def.id, rowMatches);
     }
+    autoMatchesCacheRef.current = { listColumnsMap, value: map };
     return map;
-  }, [listColumnsMap, autoExtraSet]);
+  }, [listColumnsMap, autoExtraSet, isActivePage]);
+
+  const statsCacheRef = useRef<{
+    deps: [Map<ReadyLeadListId, string[]>, ListColumnMappingMap, Map<ReadyLeadListId, Record<string, string | null>>];
+    value: { totalLists: number; loadedLists: number; totalColumns: number; mappedCells: number };
+  } | null>(null);
 
   const stats = useMemo(() => {
+    const cached = statsCacheRef.current;
+    if (
+      cached &&
+      cached.deps[0] === listColumnsMap &&
+      cached.deps[1] === listColumnMappings &&
+      cached.deps[2] === autoMatchesByList
+    ) {
+      return cached.value;
+    }
+    if (!isActivePage && cached) {
+      return cached.value;
+    }
     let loadedLists = 0;
     let mappedCells = 0;
     for (const def of READY_LEAD_DEFINITIONS) {
@@ -255,13 +299,18 @@ export const PageColumnMapping = memo(function PageColumnMapping({
         }
       }
     }
-    return {
+    const nextVal = {
       totalLists: READY_LEAD_DEFINITIONS.length,
       loadedLists,
       totalColumns: STANDARD_LEAD_COLUMNS.length,
       mappedCells,
     };
-  }, [listColumnsMap, listColumnMappings, autoMatchesByList, autoExtraSet]);
+    statsCacheRef.current = {
+      deps: [listColumnsMap, listColumnMappings, autoMatchesByList],
+      value: nextVal,
+    };
+    return nextVal;
+  }, [listColumnsMap, listColumnMappings, autoMatchesByList, autoExtraSet, isActivePage]);
 
   const handleAutoMatchAll = () => {
     const next: ListColumnMappingMap = {};

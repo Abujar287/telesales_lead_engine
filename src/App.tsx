@@ -1810,6 +1810,7 @@ export default function App() {
           <div className={activePage === 'column_mapping' ? '' : 'hidden'}>
             <PageColumnMapping
               dataVersion={dataVersion}
+              isActivePage={activePage === 'column_mapping'}
               listColumnMappings={listColumnMappings}
               onChangeCell={handleChangeListColumnMappingCell}
               onBulkReplaceMappings={handleBulkReplaceListColumnMappings}

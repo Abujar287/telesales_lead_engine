@@ -57,9 +57,9 @@ export function TopControlBar({
   const tabs: Array<{ id: AppPage; label: string }> = [
     { id: 'loader', label: 'Import Data' },
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
+    { id: 'dnd_priority', label: 'DND Priority' },
     { id: 'ready_leads', label: 'After Exclude' },
     { id: 'final_lead', label: 'Final Lead' },
-    { id: 'dnd_priority', label: 'DND Priority' },
     { id: 'ordered_customer_summary', label: 'orderd_customer base summary' },
   ];
 

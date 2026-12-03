@@ -40,6 +40,20 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
 
   const safeDays = Math.max(1, Math.floor(perDayDays || 30));
 
+  const perDayTotals = useMemo(() => {
+    let p17 = 0;
+    let p22 = 0;
+    for (const r of summary.greaterThanZeroRows) {
+      p17 += Math.round(r.count17_21 / safeDays);
+      p22 += Math.round(r.count22_27 / safeDays);
+    }
+    return {
+      perDay17: p17,
+      perDay22: p22,
+      perDayTotal: p17 + p22,
+    };
+  }, [summary.greaterThanZeroRows, safeDays]);
+
   const handleExport = async () => {
     if (isExporting || !summary.isLoaded) return;
     setIsExporting(true);
@@ -59,10 +73,16 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
 
   const renderRowCells = (
     row: OrderedCustomerSummaryRow,
-    opts?: { showMergedSubTotal?: boolean; rowSpan?: number }
+    opts?: {
+      showMergedSubTotal?: boolean;
+      rowSpan?: number;
+      subTotalLabel?: string;
+      subTotalValue?: string;
+    }
   ) => {
-    const perDay17 = Math.round(row.count17_21 / safeDays);
-    const perDay22 = Math.round(row.count22_27 / safeDays);
+    const perDay17 = row.isZeroServed ? 0 : Math.round(row.count17_21 / safeDays);
+    const perDay22 = row.isZeroServed ? 0 : Math.round(row.count22_27 / safeDays);
+    const perDayTotal = perDay17 + perDay22;
 
     return (
       <>
@@ -93,30 +113,31 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
         <td className="border border-slate-900 px-3 py-1.5 text-center font-mono">
           {(row.ratio * 100).toFixed(2)}%
         </td>
-        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono">
-          {row.count17_21.toLocaleString()}
-        </td>
-        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono">
-          {row.count22_27.toLocaleString()}
-        </td>
         {opts?.showMergedSubTotal && (
           <td
             rowSpan={opts.rowSpan}
-            className="border border-slate-900 px-3 py-1.5 text-center font-mono font-bold align-middle whitespace-pre-line bg-slate-50/70"
+            className="border border-slate-900 px-3 py-1.5 text-center font-mono font-bold align-middle whitespace-nowrap bg-slate-50/70"
           >
-            {`${summary.subTotalGreaterThanZero.toLocaleString()}\n(${summary.subTotalGreaterThanZeroRatio}%)`}
+            <div className="text-[10px] font-semibold text-slate-500">
+              {opts.subTotalLabel}
+            </div>
+            <div className="text-slate-900">{opts.subTotalValue}</div>
           </td>
         )}
-        {row.isZeroServed && (
-          <td className="border border-slate-900 px-3 py-1.5 text-center font-mono text-slate-400">
-            -
-          </td>
-        )}
-        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono text-blue-700">
-          {perDay17.toLocaleString()}
+        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono">
+          {row.isZeroServed ? '-' : row.count17_21.toLocaleString()}
+        </td>
+        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono">
+          {row.isZeroServed ? '-' : row.count22_27.toLocaleString()}
         </td>
         <td className="border border-slate-900 px-3 py-1.5 text-center font-mono text-blue-700">
-          {perDay22.toLocaleString()}
+          {row.isZeroServed ? '-' : perDay17.toLocaleString()}
+        </td>
+        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono text-blue-700">
+          {row.isZeroServed ? '-' : perDay22.toLocaleString()}
+        </td>
+        <td className="border border-slate-900 px-3 py-1.5 text-center font-mono font-semibold text-blue-900">
+          {row.isZeroServed ? '-' : perDayTotal.toLocaleString()}
         </td>
       </>
     );
@@ -131,7 +152,7 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
             <span>orderd_customer base summary</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Direct Main Cohort summary grouped by Customer_status_details after left-joining KAM, Metabase_DND, Manual_Exclude &amp; Never_Ans
+            Direct Main Cohort summary grouped by Customer_Status_Details after exclusive priority left-join (KAM &rarr; Metabase_DND &rarr; Manual_Exclude &rarr; Never_Ans)
           </p>
         </div>
 
@@ -252,19 +273,22 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
                     Ratio
                   </th>
                   <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
+                    Sub Total
+                  </th>
+                  <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
                     2017 to 2021
                   </th>
                   <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
                     2022 to 2027
                   </th>
                   <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
-                    Sub Total (&gt;0 Served)
-                  </th>
-                  <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
                     Per Day 2017 to 2021
                   </th>
                   <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
                     Per Day 2022 to 2027
+                  </th>
+                  <th className="border border-slate-900 px-3 py-2 text-center whitespace-nowrap">
+                    Per Day Total
                   </th>
                 </tr>
               </thead>
@@ -274,12 +298,19 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
                     {renderRowCells(row, {
                       showMergedSubTotal: idx === 0,
                       rowSpan: summary.greaterThanZeroRows.length,
+                      subTotalLabel: '1 to 20+ served',
+                      subTotalValue: `${summary.subTotalGreaterThanZero.toLocaleString()} (${summary.subTotalGreaterThanZeroRatio}%)`,
                     })}
                   </tr>
                 ))}
-                {summary.zeroServedRows.map((row) => (
+                {summary.zeroServedRows.map((row, idx) => (
                   <tr key={row.customerStatusDetails} className="bg-amber-50/30 hover:bg-amber-50/60">
-                    {renderRowCells(row)}
+                    {renderRowCells(row, {
+                      showMergedSubTotal: idx === 0,
+                      rowSpan: summary.zeroServedRows.length,
+                      subTotalLabel: '0 served cold',
+                      subTotalValue: `${summary.subTotalZeroServed.toLocaleString()} (${summary.subTotalZeroServedRatio}%)`,
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -312,6 +343,7 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
                   <td className="border border-slate-900 px-3 py-2 text-center font-mono">
                     {summary.totals.nonDnd > 0 ? '100.00%' : '0.00%'}
                   </td>
+                  <td className="border border-slate-900 px-3 py-2 text-center font-mono" />
                   <td className="border border-slate-900 px-3 py-2 text-center font-mono">
                     {summary.totals.count17_21.toLocaleString()}
                   </td>
@@ -319,13 +351,13 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
                     {summary.totals.count22_27.toLocaleString()}
                   </td>
                   <td className="border border-slate-900 px-3 py-2 text-center font-mono">
-                    {summary.subTotalGreaterThanZero.toLocaleString()}
+                    {perDayTotals.perDay17.toLocaleString()}
                   </td>
                   <td className="border border-slate-900 px-3 py-2 text-center font-mono">
-                    {Math.round(summary.totals.count17_21 / safeDays).toLocaleString()}
+                    {perDayTotals.perDay22.toLocaleString()}
                   </td>
                   <td className="border border-slate-900 px-3 py-2 text-center font-mono">
-                    {Math.round(summary.totals.count22_27 / safeDays).toLocaleString()}
+                    {perDayTotals.perDayTotal.toLocaleString()}
                   </td>
                 </tr>
               </tfoot>

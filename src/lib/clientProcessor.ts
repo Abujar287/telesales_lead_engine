@@ -137,6 +137,10 @@ let cachedLeadCountsCache = new Map<
 >();
 let cachedLeadFilteredRowsCache = new Map<string, FilteredLeadEntry>();
 let cachedRetentionClmCountsCache = new Map<string, number[]>();
+let datasetEpoch = 0;
+let cachedOrderedSummary: { epoch: number; data: OrderedCustomerSummaryData } | null = null;
+let cachedDndPriority: { key: string; data: DndPriorityResult } | null = null;
+let cachedFinalLeadCombinedMap = new Map<string, FinalLeadCombinedResult>();
 
 export function resetClientDatasets(): void {
   cachedDatasets = {};
@@ -152,6 +156,10 @@ export function resetClientDatasets(): void {
   cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
   cachedRetentionClmCountsCache.clear();
+  cachedOrderedSummary = null;
+  cachedDndPriority = null;
+  cachedFinalLeadCombinedMap.clear();
+  datasetEpoch++;
 }
 
 function roundDecimalPct(val: number): number {
@@ -459,6 +467,10 @@ function applyPostProcessingRules(
   cachedLeadCountsCache.clear();
   cachedLeadFilteredRowsCache.clear();
   cachedRetentionClmCountsCache.clear();
+  cachedOrderedSummary = null;
+  cachedDndPriority = null;
+  cachedFinalLeadCombinedMap.clear();
+  datasetEpoch++;
 
   // Pre-index MSISDN sets once during processing so Page 2 switches in <1ms
   if (def.key === 'previous_month') {
@@ -2472,56 +2484,6 @@ export function getClmMappingSummaries(
   });
 }
 
-export function getRetentionClmSummaries(
-  dndMappings?: Partial<LeadDndMappingMap>,
-  filters?: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
-    (s) => s.listName === 'retention_lead'
-  );
-}
-
-export function getZeroServedClmSummaries(
-  dndMappings?: Partial<LeadDndMappingMap>,
-  filters?: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
-    (s) => s.listName === 'zero_served_lead'
-  );
-}
-
-export function getInternalAqnClmSummaries(
-  dndMappings?: Partial<LeadDndMappingMap>,
-  filters?: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
-    (s) => s.listName === 'internal_aqn_lead'
-  );
-}
-
-export function getPlus80ClmSummaries(
-  dndMappings?: Partial<LeadDndMappingMap>,
-  filters?: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
-    (s) => s.listName === 'plus_80_sec_lead'
-  );
-}
-
-export function getExternalAqnClmSummaries(
-  dndMappings?: Partial<LeadDndMappingMap>,
-  filters?: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): ClmMappingSummary[] {
-  return getClmMappingSummaries(dndMappings, filters, customPaths).filter(
-    (s) => s.listName === 'external_aqn_lead'
-  );
-}
-
 export const COLUMN_MAPPING_NONE_SENTINEL = '__NONE__';
 
 export const RETENTION_ZERO_SERVED_LEAD_LIMIT_COLUMNS: readonly string[] = STANDARD_LEAD_COLUMNS;
@@ -2907,12 +2869,15 @@ function projectColumnsForResult(
   };
 }
 
-function resolveColumnIndexByName(
-  columns: string[],
-  rowTuples: string[][],
-  requestedCol: string,
-  allowAutoFallbacks: boolean
-): number {
+interface ColumnIndexLookup {
+  columns: string[];
+  exactMap: Map<string, number>;
+  lowerMap: Map<string, number>;
+  normMap: Map<string, number>;
+  phoneIdx?: number;
+}
+
+function buildColumnIndexLookup(columns: string[]): ColumnIndexLookup {
   const exactMap = new Map<string, number>();
   const lowerMap = new Map<string, number>();
   const normMap = new Map<string, number>();
@@ -2924,17 +2889,29 @@ function resolveColumnIndexByName(
     const norm = lower.replace(/[\s_-]+/g, '');
     if (norm && !normMap.has(norm)) normMap.set(norm, i);
   }
+  return { columns, exactMap, lowerMap, normMap };
+}
+
+function resolveColumnIndexFromLookup(
+  lookup: ColumnIndexLookup,
+  rowTuples: string[][],
+  requestedCol: string,
+  allowAutoFallbacks: boolean
+): number {
   const trimmedReq = requestedCol.trim();
   if (!trimmedReq || trimmedReq === COLUMN_MAPPING_NONE_SENTINEL) return -1;
   const lower = trimmedReq.toLowerCase();
   const norm = lower.replace(/[\s_-]+/g, '');
-  let idx = exactMap.get(trimmedReq) ?? lowerMap.get(lower) ?? normMap.get(norm);
+  let idx =
+    lookup.exactMap.get(trimmedReq) ?? lookup.lowerMap.get(lower) ?? lookup.normMap.get(norm);
   if (idx === undefined && allowAutoFallbacks && norm === 'clmmapping') {
-    idx = lowerMap.get('lead_mapping') ?? normMap.get('leadmapping');
+    idx = lookup.lowerMap.get('lead_mapping') ?? lookup.normMap.get('leadmapping');
   }
   if (idx === undefined && allowAutoFallbacks && norm === 'msisdn') {
-    const phoneIdx = detectPhoneColumnFromTuples(columns, rowTuples);
-    if (phoneIdx >= 0) idx = phoneIdx;
+    if (lookup.phoneIdx === undefined) {
+      lookup.phoneIdx = detectPhoneColumnFromTuples(lookup.columns, rowTuples);
+    }
+    if (lookup.phoneIdx >= 0) idx = lookup.phoneIdx;
   }
   return idx ?? -1;
 }
@@ -2945,20 +2922,21 @@ function projectStandardColumnsForResult(
 ): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
   const outColumns = [...STANDARD_LEAD_COLUMNS];
   const literalValues = new Array<string | null>(outColumns.length).fill(null);
+  const colLookup = buildColumnIndexLookup(res.columns);
   const srcColIndices = outColumns.map((stdCol, idxPos) => {
     const explicit = columnMapping?.[stdCol]?.trim();
     if (explicit === COLUMN_MAPPING_NONE_SENTINEL) return -1;
     if (explicit) {
-      const colIdx = resolveColumnIndexByName(res.columns, res.rowTuples, explicit, false);
+      const colIdx = resolveColumnIndexFromLookup(colLookup, res.rowTuples, explicit, false);
       if (colIdx >= 0) return colIdx;
       literalValues[idxPos] = explicit;
       return -1;
     }
     if (stdCol === 'CLM_Mapping') {
-      const leadMapIdx = resolveColumnIndexByName(res.columns, res.rowTuples, 'lead_mapping', false);
+      const leadMapIdx = resolveColumnIndexFromLookup(colLookup, res.rowTuples, 'lead_mapping', false);
       if (leadMapIdx >= 0) return leadMapIdx;
     }
-    return resolveColumnIndexByName(res.columns, res.rowTuples, stdCol, true);
+    return resolveColumnIndexFromLookup(colLookup, res.rowTuples, stdCol, true);
   });
 
   const colCount = outColumns.length;
@@ -3086,21 +3064,22 @@ function appendAutoLeadMetaColumns(
   let yearColIdx = -1;
   let servedColIdx = -1;
   if (listName === 'retention_lead') {
+    const colLookup = buildColumnIndexLookup(res.columns);
     const explicitYear = columnMapping?.Last_Served_Year?.trim();
     yearColIdx =
       explicitYear === COLUMN_MAPPING_NONE_SENTINEL
         ? -1
         : explicitYear
-        ? resolveColumnIndexByName(res.columns, res.rowTuples, explicitYear, false)
-        : resolveColumnIndexByName(res.columns, res.rowTuples, 'Last_Served_Year', true);
+        ? resolveColumnIndexFromLookup(colLookup, res.rowTuples, explicitYear, false)
+        : resolveColumnIndexFromLookup(colLookup, res.rowTuples, 'Last_Served_Year', true);
 
     const explicitServed = columnMapping?.Lifetime_Served?.trim();
     servedColIdx =
       explicitServed === COLUMN_MAPPING_NONE_SENTINEL
         ? -1
         : explicitServed
-        ? resolveColumnIndexByName(res.columns, res.rowTuples, explicitServed, false)
-        : resolveColumnIndexByName(res.columns, res.rowTuples, 'Lifetime_Served', true);
+        ? resolveColumnIndexFromLookup(colLookup, res.rowTuples, explicitServed, false)
+        : resolveColumnIndexFromLookup(colLookup, res.rowTuples, 'Lifetime_Served', true);
   }
 
   const skipTeam = Boolean(columnMapping?.Team?.trim());
@@ -3512,44 +3491,6 @@ function getLeadLimitColumnsForList(listName: ReadyLeadListId): string[] {
   return joinedCols;
 }
 
-export function getAvailableLeadSourceColumns(): string[] {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-
-  const pushCols = (cols: string[] | undefined) => {
-    if (!cols) return;
-    for (const c of cols) {
-      const clean = c.trim();
-      if (!clean || seen.has(clean)) continue;
-      seen.add(clean);
-      ordered.push(clean);
-    }
-  };
-
-  for (const spec of READY_LEAD_SPECS) {
-    pushCols(getLeadLimitColumnsForList(spec.id));
-    if (spec.id !== 'retention_lead' && spec.id !== 'zero_served_lead') {
-      pushCols(cachedLeadDatasets[spec.id]?.columns);
-    }
-  }
-  if (ordered.length === 0) {
-    const fallbackKeys: PathKey[] = [
-      'main_cohort',
-      'second_main_sbu',
-      'new_reg',
-      'internal_cold_raw',
-      'external_cold_main_raw',
-      'plus_45',
-      'ib_call',
-      'info_call',
-    ];
-    for (const k of fallbackKeys) {
-      pushCols(cachedDatasets[k]?.columns);
-    }
-  }
-  return ordered;
-}
-
 function getSourceColumnsUnionForList(listName: ReadyLeadListId | 'all'): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -3812,6 +3753,14 @@ export function buildFinalLeadCombinedRows(
   listColumnMappings?: ListColumnMappingMap,
   excludedLists?: ReadyLeadListId[]
 ): FinalLeadCombinedResult {
+  const capTotal =
+    typeof maxRows === 'number' && Number.isFinite(maxRows) ? Math.max(0, Math.floor(maxRows)) : Infinity;
+  const combinedCacheKey = `${datasetEpoch}|${listName}|${capTotal}|${buildFiltersKey(filters)}|${JSON.stringify(dndMappings)}|${JSON.stringify(selectedLeadCounts)}|${JSON.stringify(columnRules)}|${JSON.stringify(listColumnMappings ?? null)}|${(excludedLists ?? []).join(',')}`;
+  const cachedCombined = cachedFinalLeadCombinedMap.get(combinedCacheKey);
+  if (cachedCombined) {
+    return cachedCombined;
+  }
+
   const summaries = precomputedSummaries ?? getClmMappingSummaries(dndMappings, filters);
   const effectiveSelectedMap = computeEffectiveSelectedLeadMap(summaries, selectedLeadCounts);
   const excludedSet =
@@ -3856,17 +3805,21 @@ export function buildFinalLeadCombinedRows(
   const outputColumns = effectiveRules.map((r) => r.outputName.trim());
 
   if (effectiveRules.length === 0 || activeSegments.length === 0) {
-    return {
+    const emptyResult: FinalLeadCombinedResult = {
       columns: outputColumns,
       rowTuples: [],
       totalSelected,
       segments,
     };
+    if (cachedFinalLeadCombinedMap.size >= 6) {
+      const oldestKey = cachedFinalLeadCombinedMap.keys().next().value;
+      if (oldestKey !== undefined) cachedFinalLeadCombinedMap.delete(oldestKey);
+    }
+    cachedFinalLeadCombinedMap.set(combinedCacheKey, emptyResult);
+    return emptyResult;
   }
 
   const rowTuples: string[][] = [];
-  const capTotal =
-    typeof maxRows === 'number' && Number.isFinite(maxRows) ? Math.max(0, Math.floor(maxRows)) : Infinity;
 
   const schemaPlanCache = new Map<
     string,
@@ -3972,21 +3925,27 @@ export function buildFinalLeadCombinedRows(
       let retYearIdx = -1;
       let retServedIdx = -1;
       if (needsAutoCompute && seg.listName === 'retention_lead') {
+        const retLookup: ColumnIndexLookup = {
+          columns: ds.columns,
+          exactMap: exactIndexMap,
+          lowerMap: lowerIndexMap,
+          normMap: normIndexMap,
+        };
         const explicitYear = listMap?.Last_Served_Year?.trim();
         retYearIdx =
           explicitYear === COLUMN_MAPPING_NONE_SENTINEL
             ? -1
             : explicitYear
-            ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitYear, false)
-            : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Last_Served_Year', true);
+            ? resolveColumnIndexFromLookup(retLookup, ds.rowTuples, explicitYear, false)
+            : resolveColumnIndexFromLookup(retLookup, ds.rowTuples, 'Last_Served_Year', true);
 
         const explicitServed = listMap?.Lifetime_Served?.trim();
         retServedIdx =
           explicitServed === COLUMN_MAPPING_NONE_SENTINEL
             ? -1
             : explicitServed
-            ? resolveColumnIndexByName(ds.columns, ds.rowTuples, explicitServed, false)
-            : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Lifetime_Served', true);
+            ? resolveColumnIndexFromLookup(retLookup, ds.rowTuples, explicitServed, false)
+            : resolveColumnIndexFromLookup(retLookup, ds.rowTuples, 'Lifetime_Served', true);
       }
 
       plan = { ruleColIndices, ruleLiteralOverrides, needsAutoCompute, retYearIdx, retServedIdx };
@@ -4050,12 +4009,18 @@ export function buildFinalLeadCombinedRows(
     }
   }
 
-  return {
+  const result: FinalLeadCombinedResult = {
     columns: outputColumns,
     rowTuples,
     totalSelected,
     segments,
   };
+  if (cachedFinalLeadCombinedMap.size >= 6) {
+    const oldestKey = cachedFinalLeadCombinedMap.keys().next().value;
+    if (oldestKey !== undefined) cachedFinalLeadCombinedMap.delete(oldestKey);
+  }
+  cachedFinalLeadCombinedMap.set(combinedCacheKey, result);
+  return result;
 }
 
 export function getFinalLeadSummaries(
@@ -4782,8 +4747,9 @@ export async function exportFinalLeadToXlsx(
           const parsedInt = parseInt(cleanStr, 10);
           rowValues[c] = Number.isFinite(parsedInt) ? parsedInt : rawVal;
         } else if (dataType === 'float') {
-          const cleanStr = String(rawVal).replace(/%/g, '').trim();
-          const isPercent = String(rawVal).includes('%');
+          const strVal = String(rawVal);
+          const cleanStr = strVal.replace(/%/g, '').trim();
+          const isPercent = strVal.includes('%');
           let parsedFloat = parseFloat(cleanStr);
           if (Number.isFinite(parsedFloat)) {
             if (isPercent) {
@@ -5429,25 +5395,6 @@ export function getDatasetExportBlob(target: DatasetPreviewTarget): Blob | null 
   return new Blob(blobParts, { type: 'text/csv;charset=utf-8;' });
 }
 
-export function getDatasetExportCsv(target: DatasetPreviewTarget): string {
-  const ds = resolveDatasetForTarget(target);
-  if (!ds || ds.columns.length === 0) return '';
-  const { columns, rowTuples, indices } = ds;
-  const colCount = columns.length;
-  const totalCount = indices ? indices.length : rowTuples.length;
-  const lines: string[] = new Array(totalCount + 1);
-  lines[0] = columns.map(escapeCsvCell).join(',');
-  for (let i = 0; i < totalCount; i++) {
-    const tuple = rowTuples[indices ? indices[i] : i];
-    const cells = new Array<string>(colCount);
-    for (let c = 0; c < colCount; c++) {
-      cells[c] = escapeCsvCell(tuple[c] ?? '');
-    }
-    lines[i + 1] = cells.join(',');
-  }
-  return lines.join('\n');
-}
-
 // ---------- Page 2: MSISDN Normalization & Date Filtering (Client Memory) ----------
 
 function detectPhoneColumn(ds: CachedSourceDataset): number {
@@ -5687,29 +5634,28 @@ export function computeClientMsisdnLists(
   return response;
 }
 
-export function getClientMsisdnListArray(
-  listId: string,
-  filters: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): string[] {
-  computeClientMsisdnLists(filters, customPaths);
-  return cachedMsisdnLists[listId as MsisdnListId] ?? [];
-}
-
 export function computeDndPriority(
   filters?: CallDetailsFilterConfig,
   customPaths: CustomPathDefinition[] = []
 ): DndPriorityResult {
+  const customPathKeyStr =
+    customPaths.length > 0 ? customPaths.map((p) => `${p.key}:${p.segment}`).join(',') : '';
+  const cacheKey = `${datasetEpoch}|${buildFiltersKey(filters)}|${customPathKeyStr}`;
+  if (cachedDndPriority && cachedDndPriority.key === cacheKey) {
+    return cachedDndPriority.data;
+  }
   if (filters) {
     computeClientMsisdnLists(filters, customPaths);
   }
-  return computeDndPriorityWithGetter(
+  const result = computeDndPriorityWithGetter(
     (id: string) =>
       cachedMsisdnLists[id as MsisdnListId] ??
       cachedStaticMsisdnLists[id as MsisdnListId] ??
       [],
     filters
   );
+  cachedDndPriority = { key: cacheKey, data: result };
+  return result;
 }
 
 export function getClientMsisdnPreview(
@@ -5763,6 +5709,10 @@ function isZeroServedStatusLabel(label: string): boolean {
 }
 
 export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData {
+  if (cachedOrderedSummary && cachedOrderedSummary.epoch === datasetEpoch) {
+    return cachedOrderedSummary.data;
+  }
+
   const mainDs = cachedDatasets.main_cohort;
   const kamSet = cachedMsisdnSets.kam ?? cachedStaticMsisdnSets.kam;
   const metabaseSet = cachedMsisdnSets.metabase_dnd ?? cachedStaticMsisdnSets.metabase_dnd;
@@ -5790,7 +5740,7 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
   };
 
   if (!mainDs || mainDs.rowTuples.length === 0) {
-    return {
+    const emptySummary: OrderedCustomerSummaryData = {
       isLoaded: false,
       totalRows: 0,
       validMsisdnRows: 0,
@@ -5799,6 +5749,8 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
       zeroServedRows: [],
       subTotalGreaterThanZero: 0,
       subTotalGreaterThanZeroRatio: 0,
+      subTotalZeroServed: 0,
+      subTotalZeroServedRatio: 0,
       totals: {
         leadCount: 0,
         kam: 0,
@@ -5812,6 +5764,8 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
         count22_27: 0,
       },
     };
+    cachedOrderedSummary = { epoch: datasetEpoch, data: emptySummary };
+    return emptySummary;
   }
 
   const columns = mainDs.columns;
@@ -5846,13 +5800,12 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
     const tuple = rowTuples[i];
     const rawStatus = statusColIdx >= 0 ? (tuple[statusColIdx] || '').trim() : '';
     const statusLabel = rawStatus || '(Blank)';
-    const zeroFlag = isZeroServedStatusLabel(statusLabel);
 
     let acc = buckets.get(statusLabel);
     if (!acc) {
       acc = {
         customerStatusDetails: statusLabel,
-        isZeroServed: zeroFlag,
+        isZeroServed: isZeroServedStatusLabel(statusLabel),
         leadCount: 0,
         kam: 0,
         metabaseDnd: 0,
@@ -5870,7 +5823,7 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
     const msisdn = phoneColIdx >= 0 ? normalizeMsisdn11(tuple[phoneColIdx] || '') : '';
     if (msisdn) validMsisdnRows++;
 
-    // Left-join DND priority: KAM -> Metabase_DND -> Manual_Exclude -> Never_Ans
+    // Exclusive priority left-join: KAM -> Metabase_DND -> Manual_Exclude -> Never_Ans
     if (msisdn && kamSet?.has(msisdn)) {
       acc.kam++;
     } else if (msisdn && metabaseSet?.has(msisdn)) {
@@ -5884,28 +5837,22 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
       acc.neverAns++;
     } else {
       acc.nonDnd++;
-      let yr: number | null = null;
-      if (zeroFlag) {
-        if (maxPlacedColIdx >= 0) {
-          yr = extractYearFromDateOrYear(tuple[maxPlacedColIdx] || '');
-        }
-        if (yr === null && yearColIdx >= 0) {
-          yr = parseLastServedYear(tuple[yearColIdx] || '');
-        }
-      } else {
+      // 0 served cold is excluded from 2017 to 2021 and 2022 to 2027 counts
+      if (!acc.isZeroServed) {
+        let yr: number | null = null;
         if (yearColIdx >= 0) {
           yr = parseLastServedYear(tuple[yearColIdx] || '');
         }
         if (yr === null && maxPlacedColIdx >= 0) {
           yr = extractYearFromDateOrYear(tuple[maxPlacedColIdx] || '');
         }
-      }
 
-      if (yr !== null) {
-        if (yr >= 2017 && yr <= 2021) {
-          acc.count17_21++;
-        } else if (yr >= 2022 && yr <= 2027) {
-          acc.count22_27++;
+        if (yr !== null) {
+          if (yr >= 2017 && yr <= 2021) {
+            acc.count17_21++;
+          } else if (yr >= 2022 && yr <= 2027) {
+            acc.count22_27++;
+          }
         }
       }
     }
@@ -5930,13 +5877,16 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
     totalNeverAns += acc.neverAns;
     totalDndSum += dnd;
     totalNonDnd += acc.nonDnd;
-    total17_21 += acc.count17_21;
-    total22_27 += acc.count22_27;
+    if (!acc.isZeroServed) {
+      total17_21 += acc.count17_21;
+      total22_27 += acc.count22_27;
+    }
   }
 
   const greaterThanZeroRows: OrderedCustomerSummaryRow[] = [];
   const zeroServedRows: OrderedCustomerSummaryRow[] = [];
   let subTotalGreaterThanZero = 0;
+  let subTotalZeroServed = 0;
 
   for (const acc of buckets.values()) {
     const rowDnd = acc.kam + acc.metabaseDnd + acc.manualExclude + acc.neverAns;
@@ -5951,15 +5901,16 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
       totalDnd: rowDnd,
       nonDnd: acc.nonDnd,
       ratio: totalNonDnd > 0 ? acc.nonDnd / totalNonDnd : 0,
-      count17_21: acc.count17_21,
-      count22_27: acc.count22_27,
+      count17_21: acc.isZeroServed ? 0 : acc.count17_21,
+      count22_27: acc.isZeroServed ? 0 : acc.count22_27,
     };
 
     if (acc.isZeroServed) {
       zeroServedRows.push(row);
+      subTotalZeroServed += acc.nonDnd;
     } else {
       greaterThanZeroRows.push(row);
-      subTotalGreaterThanZero += acc.count17_21 + acc.count22_27;
+      subTotalGreaterThanZero += acc.nonDnd;
     }
   }
 
@@ -5972,11 +5923,12 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
   greaterThanZeroRows.sort(naturalSort);
   zeroServedRows.sort(naturalSort);
 
-  const yearGrandTotal = total17_21 + total22_27;
   const subTotalGreaterThanZeroRatio =
-    yearGrandTotal > 0 ? Math.round((subTotalGreaterThanZero / yearGrandTotal) * 100) : 0;
+    totalNonDnd > 0 ? Math.round((subTotalGreaterThanZero / totalNonDnd) * 100) : 0;
+  const subTotalZeroServedRatio =
+    totalNonDnd > 0 ? Math.round((subTotalZeroServed / totalNonDnd) * 100) : 0;
 
-  return {
+  const summaryData: OrderedCustomerSummaryData = {
     isLoaded: true,
     totalRows: rowTuples.length,
     validMsisdnRows,
@@ -5985,6 +5937,8 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
     zeroServedRows,
     subTotalGreaterThanZero,
     subTotalGreaterThanZeroRatio,
+    subTotalZeroServed,
+    subTotalZeroServedRatio,
     totals: {
       leadCount: totalLeadCount,
       kam: totalKam,
@@ -5998,6 +5952,8 @@ export function computeOrderedCustomerBaseSummary(): OrderedCustomerSummaryData 
       count22_27: total22_27,
     },
   };
+  cachedOrderedSummary = { epoch: datasetEpoch, data: summaryData };
+  return summaryData;
 }
 
 export async function exportOrderedCustomerBaseSummaryToXlsx(
@@ -6029,14 +5985,15 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
     'Total DND',
     'Non_DND',
     'Ratio',
+    'Sub Total',
     '2017 to 2021',
     '2022 to 2027',
-    'Sub Total (>0 Served)',
     'Per Day 2017 to 2021',
     'Per Day 2022 to 2027',
+    'Per Day Total',
   ];
 
-  const colWidths = [28, 14, 12, 15, 16, 13, 13, 13, 10, 15, 15, 22, 21, 21];
+  const colWidths = [28, 14, 12, 15, 16, 13, 13, 13, 10, 18, 15, 15, 21, 21, 16];
   for (let c = 1; c <= headers.length; c++) {
     ws.getColumn(c).width = colWidths[c - 1];
   }
@@ -6063,9 +6020,18 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
     cell.border = gridBorder;
   }
 
+  let totalPerDay17 = 0;
+  let totalPerDay22 = 0;
+
   const writeDataRow = (r: OrderedCustomerSummaryRow) => {
-    const perDay17 = Math.round(r.count17_21 / safeDays);
-    const perDay22 = Math.round(r.count22_27 / safeDays);
+    const perDay17 = r.isZeroServed ? 0 : Math.round(r.count17_21 / safeDays);
+    const perDay22 = r.isZeroServed ? 0 : Math.round(r.count22_27 / safeDays);
+    const perDayTot = perDay17 + perDay22;
+    if (!r.isZeroServed) {
+      totalPerDay17 += perDay17;
+      totalPerDay22 += perDay22;
+    }
+
     const row = ws.addRow([
       r.customerStatusDetails,
       r.leadCount,
@@ -6076,11 +6042,12 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
       r.totalDnd,
       r.nonDnd,
       r.ratio,
-      r.count17_21,
-      r.count22_27,
-      r.isZeroServed ? '-' : '',
-      perDay17,
-      perDay22,
+      '',
+      r.isZeroServed ? '-' : r.count17_21,
+      r.isZeroServed ? '-' : r.count22_27,
+      r.isZeroServed ? '-' : perDay17,
+      r.isZeroServed ? '-' : perDay22,
+      r.isZeroServed ? '-' : perDayTot,
     ]);
     row.height = 20;
     for (let c = 1; c <= headers.length; c++) {
@@ -6093,7 +6060,7 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
       cell.border = gridBorder;
       if (c === 9) {
         cell.numFmt = '0.00%';
-      } else if (c >= 2 && c !== 12) {
+      } else if (c >= 2 && c !== 10 && (!r.isZeroServed || c < 11)) {
         cell.numFmt = '#,##0';
       }
     }
@@ -6106,17 +6073,29 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
     }
     const endRowNum = ws.rowCount;
     if (endRowNum > startRowNum) {
-      ws.mergeCells(`L${startRowNum}:L${endRowNum}`);
+      ws.mergeCells(`J${startRowNum}:J${endRowNum}`);
     }
-    const subCell = ws.getCell(`L${startRowNum}`);
-    subCell.value = `${summary.subTotalGreaterThanZero.toLocaleString()}\n(${summary.subTotalGreaterThanZeroRatio}%)`;
+    const subCell = ws.getCell(`J${startRowNum}`);
+    subCell.value = `1 to 20+ served\n${summary.subTotalGreaterThanZero.toLocaleString()} (${summary.subTotalGreaterThanZeroRatio}%)`;
     subCell.font = { name: 'Calibri', size: 10.5, bold: true };
     subCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     subCell.border = gridBorder;
   }
 
-  for (const r of summary.zeroServedRows) {
-    writeDataRow(r);
+  if (summary.zeroServedRows.length > 0) {
+    const startRowNum = ws.rowCount + 1;
+    for (const r of summary.zeroServedRows) {
+      writeDataRow(r);
+    }
+    const endRowNum = ws.rowCount;
+    if (endRowNum > startRowNum) {
+      ws.mergeCells(`J${startRowNum}:J${endRowNum}`);
+    }
+    const subCell = ws.getCell(`J${startRowNum}`);
+    subCell.value = `0 served cold\n${summary.subTotalZeroServed.toLocaleString()} (${summary.subTotalZeroServedRatio}%)`;
+    subCell.font = { name: 'Calibri', size: 10.5, bold: true };
+    subCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    subCell.border = gridBorder;
   }
 
   const t = summary.totals;
@@ -6130,11 +6109,12 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
     t.totalDnd,
     t.nonDnd,
     t.ratio,
+    '',
     t.count17_21,
     t.count22_27,
-    summary.subTotalGreaterThanZero,
-    Math.round(t.count17_21 / safeDays),
-    Math.round(t.count22_27 / safeDays),
+    totalPerDay17,
+    totalPerDay22,
+    totalPerDay17 + totalPerDay22,
   ]);
   totalRow.height = 22;
   for (let c = 1; c <= headers.length; c++) {
@@ -6157,7 +6137,7 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
     cell.border = gridBorder;
     if (c === 9) {
       cell.numFmt = '0.00%';
-    } else if (c >= 2) {
+    } else if (c >= 2 && c !== 10) {
       cell.numFmt = '#,##0';
     }
   }

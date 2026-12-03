@@ -99,7 +99,7 @@ function getTodayIsoLocal(): string {
   return `${y}-${m}-${day}`;
 }
 
-export function buildMappingsWorkbook(payload: ExportMappingPayload): XLSX.WorkBook {
+function buildMappingsWorkbook(payload: ExportMappingPayload): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
 
   // Sheet 1: Source_Paths (Built-in + Custom)
@@ -248,11 +248,6 @@ export function buildMappingsWorkbook(payload: ExportMappingPayload): XLSX.WorkB
   return wb;
 }
 
-export function buildMappingsXlsxBase64(payload: ExportMappingPayload): string {
-  const wb = buildMappingsWorkbook(payload);
-  return XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }) as string;
-}
-
 export function exportAllMappingsToXlsx(payload: ExportMappingPayload): void {
   const wb = buildMappingsWorkbook(payload);
   XLSX.writeFile(wb, `telesales_mappings_${getTodayIsoLocal()}.xlsx`);
@@ -288,7 +283,7 @@ function readRowField(row: Record<string, unknown>, keys: string[]): string {
   return '';
 }
 
-export function parseMappingsWorkbook(
+function parseMappingsWorkbook(
   wb: XLSX.WorkBook,
   currentPaths: PathMap,
   currentCallFilters?: CallDetailsFilterConfig
@@ -592,21 +587,12 @@ export function parseMappingsWorkbook(
   };
 }
 
-export function parseMappingsFromXlsxBuffer(
-  buffer: Uint8Array | ArrayBuffer,
-  currentPaths: PathMap,
-  currentCallFilters?: CallDetailsFilterConfig
-): ImportedMappingResult {
-  const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  const wb = XLSX.read(view, { type: 'array' });
-  return parseMappingsWorkbook(wb, currentPaths, currentCallFilters);
-}
-
 export async function parseMappingsFromXlsxFile(
   file: File,
   currentPaths: PathMap,
   currentCallFilters?: CallDetailsFilterConfig
 ): Promise<ImportedMappingResult> {
   const buf = await file.arrayBuffer();
-  return parseMappingsFromXlsxBuffer(buf, currentPaths, currentCallFilters);
+  const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+  return parseMappingsWorkbook(wb, currentPaths, currentCallFilters);
 }

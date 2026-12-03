@@ -208,18 +208,6 @@ export function normalizeMsisdn11(rawVal: string): string {
   return '';
 }
 
-function countValidMsisdnHitsInRows(
-  col: string,
-  rows: Array<Record<string, string>>,
-  sampleLen: number
-): number {
-  let hits = 0;
-  for (let i = 0; i < sampleLen; i++) {
-    if (normalizeMsisdn11(rows[i]?.[col] || '')) hits++;
-  }
-  return hits;
-}
-
 function countValidMsisdnHitsInTuples(
   colIdx: number,
   rowTuples: string[][],
@@ -230,87 +218,6 @@ function countValidMsisdnHitsInTuples(
     if (normalizeMsisdn11(rowTuples[i]?.[colIdx] || '')) hits++;
   }
   return hits;
-}
-
-export function detectPhoneColumnFromRows(
-  columns: string[],
-  rows: Array<Record<string, string>>
-): string | null {
-  if (columns.length === 0) return null;
-  const sampleLen = Math.min(rows.length, 500);
-
-  const exactMatches = columns.filter((c) => PHONE_COLUMN_PATTERN.test(c.trim()));
-  if (exactMatches.length === 1) {
-    if (sampleLen === 0 || countValidMsisdnHitsInRows(exactMatches[0], rows, sampleLen) > 0) {
-      return exactMatches[0];
-    }
-  } else if (exactMatches.length > 1) {
-    let bestExact = exactMatches[0];
-    let bestHits = -1;
-    for (const col of exactMatches) {
-      const hits = countValidMsisdnHitsInRows(col, rows, sampleLen);
-      if (hits > bestHits) {
-        bestHits = hits;
-        bestExact = col;
-      }
-    }
-    if (bestHits > 0 || sampleLen === 0) return bestExact;
-  }
-
-  const fuzzyMatches = columns.filter((c) => PHONE_FUZZY_PATTERN.test(c.trim()));
-  if (fuzzyMatches.length > 0) {
-    let bestFuzzy = fuzzyMatches[0];
-    let bestHits = -1;
-    for (const col of fuzzyMatches) {
-      const hits = countValidMsisdnHitsInRows(col, rows, sampleLen);
-      if (hits > bestHits) {
-        bestHits = hits;
-        bestFuzzy = col;
-      }
-    }
-    if (bestHits > 0 || sampleLen === 0) return bestFuzzy;
-  }
-
-  const deepSampleLen = Math.min(rows.length, 2000);
-  let bestScore = -1;
-  let targetCol: string | null = null;
-  for (const col of columns) {
-    const hits = countValidMsisdnHitsInRows(col, rows, deepSampleLen);
-    if (hits > bestScore) {
-      bestScore = hits;
-      targetCol = col;
-    }
-  }
-  if (bestScore > 0 && targetCol) return targetCol;
-
-  return exactMatches[0] ?? fuzzyMatches[0] ?? columns[0] ?? null;
-}
-
-export function detectDateColumnFromRows(
-  columns: string[],
-  rows: Array<Record<string, string>>
-): string | null {
-  if (columns.length === 0) return null;
-  const exact = columns.find((c) => DATE_COL_EXACT.test(c.trim()));
-  if (exact) return exact;
-  const fuzzy = columns.find((c) => DATE_COL_FUZZY.test(c.trim()));
-  if (fuzzy) return fuzzy;
-
-  const sampleLen = Math.min(rows.length, 500);
-  let bestCol: string | null = null;
-  let bestHits = 0;
-  for (const col of columns) {
-    if (PHONE_COLUMN_PATTERN.test(col.trim())) continue;
-    let hits = 0;
-    for (let i = 0; i < sampleLen; i++) {
-      if (parseCellDateToIso(rows[i][col] || '')) hits++;
-    }
-    if (hits > bestHits) {
-      bestHits = hits;
-      bestCol = col;
-    }
-  }
-  return bestHits > 0 ? bestCol : null;
 }
 
 export function detectPhoneColumnFromTuples(
