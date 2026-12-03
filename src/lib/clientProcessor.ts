@@ -4137,6 +4137,9 @@ export async function exportFinalLeadToXlsx(
   targetDateIso?: string,
   customPaths?: CustomPathDefinition[]
 ): Promise<void> {
+  // Yield to UI thread so button updates to exporting state immediately
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
   const formattedDate = formatTargetDateForFilename(targetDateIso);
   const clmSummaries = getClmMappingSummaries(dndMappings, filters, customPaths);
 
@@ -4160,18 +4163,62 @@ export async function exportFinalLeadToXlsx(
   const wsMainCohort = wb.addWorksheet('main_cohort');
   wsMainCohort.views = [{ state: 'frozen', xSplit: 1, ySplit: 1, topLeftCell: 'B2', activeCell: 'B2' }];
   wsMainCohort.properties.defaultColWidth = 18;
+  wsMainCohort.properties.defaultRowHeight = 14.4;
 
   const numCols = combined.columns.length;
-  for (let c = 1; c <= numCols; c++) {
-    wsMainCohort.getColumn(c).width = 18;
-  }
-
   const borderMainCohort: Partial<ExcelJS.Borders> = {
     top: { style: 'thin', color: { argb: 'FF000000' } },
     left: { style: 'thin', color: { argb: 'FF000000' } },
     bottom: { style: 'thin', color: { argb: 'FF000000' } },
     right: { style: 'thin', color: { argb: 'FF000000' } },
   };
+
+  const dataFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: 10.5 };
+  const dataAlignment: Partial<ExcelJS.Alignment> = {
+    vertical: 'middle',
+    horizontal: 'center',
+    wrapText: false,
+  };
+
+  type ColDataType = 'int' | 'float' | 'string';
+  const colDataTypes: ColDataType[] = [];
+  const colNormNames = combined.columns.map((c) =>
+    c.toLowerCase().trim().replace(/[\s_-]+/g, '')
+  );
+
+  for (let c = 0; c < numCols; c++) {
+    const norm = colNormNames[c];
+    if (
+      norm === 'msisdn' ||
+      norm === 'regyear' ||
+      norm === 'lastservedyear' ||
+      norm === 'servedyear' ||
+      norm === 'lifetimeserved' ||
+      norm === 'bucketsize'
+    ) {
+      colDataTypes.push('int');
+    } else if (
+      norm === 'servedcontributionthisyear' ||
+      norm === 'contributionthisyear' ||
+      norm === 'servedratio'
+    ) {
+      colDataTypes.push('float');
+    } else {
+      colDataTypes.push('string');
+    }
+  }
+
+  for (let c = 1; c <= numCols; c++) {
+    const col = wsMainCohort.getColumn(c);
+    col.width = 18;
+    const dataType = colDataTypes[c - 1];
+    const norm = colNormNames[c - 1];
+    if (dataType === 'int') {
+      col.numFmt = norm === 'msisdn' ? '00000000000' : '0';
+    } else if (dataType === 'float') {
+      col.numFmt = '0.00';
+    }
+  }
 
   if (numCols > 0) {
     const headerRow = wsMainCohort.addRow(combined.columns);
@@ -4192,78 +4239,28 @@ export async function exportFinalLeadToXlsx(
       cell.alignment = {
         vertical: 'middle',
         horizontal: 'center',
-        wrapText: true,
+        wrapText: false,
       };
       cell.border = borderMainCohort;
     }
 
-    type ColDataType = 'int' | 'float' | 'string';
-    const colDataTypes: ColDataType[] = [];
-    const colNormNames = combined.columns.map((c) =>
-      c.toLowerCase().trim().replace(/[\s_-]+/g, '')
-    );
-
-    for (let c = 0; c < numCols; c++) {
-      const norm = colNormNames[c];
-      if (
-        norm === 'msisdn' ||
-        norm === 'regyear' ||
-        norm === 'lastservedyear' ||
-        norm === 'servedyear' ||
-        norm === 'lifetimeserved' ||
-        norm === 'bucketsize'
-      ) {
-        colDataTypes.push('int');
-      } else if (
-        norm === 'servedcontributionthisyear' ||
-        norm === 'contributionthisyear' ||
-        norm === 'servedratio'
-      ) {
-        colDataTypes.push('float');
-      } else {
-        colDataTypes.push('string');
-      }
-    }
-
     for (let r = 0; r < combined.rowTuples.length; r++) {
       const tuple = combined.rowTuples[r];
-      const dataRow = wsMainCohort.addRow([]);
-      dataRow.height = 20;
+      const rowValues = new Array(numCols);
 
-      for (let c = 1; c <= numCols; c++) {
-        const cell = dataRow.getCell(c);
-        const rawVal = tuple[c - 1] ?? '';
-        const dataType = colDataTypes[c - 1];
-        const norm = colNormNames[c - 1];
-
-        cell.font = {
-          name: 'Calibri',
-          size: 10.5,
-        };
-        cell.alignment = {
-          vertical: 'middle',
-          horizontal: 'center',
-        };
-        cell.border = borderMainCohort;
+      for (let c = 0; c < numCols; c++) {
+        const rawVal = tuple[c] ?? '';
+        const dataType = colDataTypes[c];
 
         if (rawVal === '' || rawVal === null || rawVal === undefined) {
-          cell.value = '';
+          rowValues[c] = '';
           continue;
         }
 
         if (dataType === 'int') {
           const cleanStr = String(rawVal).replace(/\.0+$/, '').trim();
           const parsedInt = parseInt(cleanStr, 10);
-          if (Number.isFinite(parsedInt)) {
-            cell.value = parsedInt;
-            if (norm === 'msisdn' && cleanStr.length === 11 && cleanStr.startsWith('0')) {
-              cell.numFmt = '00000000000';
-            } else {
-              cell.numFmt = '0';
-            }
-          } else {
-            cell.value = rawVal;
-          }
+          rowValues[c] = Number.isFinite(parsedInt) ? parsedInt : rawVal;
         } else if (dataType === 'float') {
           const cleanStr = String(rawVal).replace(/%/g, '').trim();
           const isPercent = String(rawVal).includes('%');
@@ -4272,15 +4269,20 @@ export async function exportFinalLeadToXlsx(
             if (isPercent) {
               parsedFloat = parsedFloat / 100;
             }
-            cell.value = parsedFloat;
-            cell.numFmt = '0.00';
+            rowValues[c] = parsedFloat;
           } else {
-            cell.value = rawVal;
+            rowValues[c] = rawVal;
           }
         } else {
-          cell.value = rawVal;
+          rowValues[c] = rawVal;
         }
       }
+
+      const dataRow = wsMainCohort.addRow(rowValues);
+      dataRow.height = 14.4;
+      dataRow.font = dataFont;
+      dataRow.alignment = dataAlignment;
+      dataRow.border = borderMainCohort;
     }
   }
 
@@ -4348,7 +4350,7 @@ export async function exportFinalLeadToXlsx(
 
   interface ClmMetrics {
     count17_21: number;
-    count22_27: number;
+    count22_26: number;
   }
   const clmMetricsMap = new Map<string, ClmMetrics>();
 
@@ -4361,10 +4363,12 @@ export async function exportFinalLeadToXlsx(
     'shifting_renovation_vehicle_healthcare',
   ];
   for (const k of STANDARD_CLM_KEYS) {
-    clmMetricsMap.set(k, { count17_21: 0, count22_27: 0 });
+    clmMetricsMap.set(k, { count17_21: 0, count22_26: 0 });
   }
 
-  let has2027Lead = false;
+  const ALLOWED_SUMMARY_YEARS = new Set<number>([
+    2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017,
+  ]);
 
   for (const tuple of combined.rowTuples) {
     let yr: number | null = null;
@@ -4374,19 +4378,15 @@ export async function exportFinalLeadToXlsx(
     if (yr === null) {
       for (const cell of tuple) {
         const parsed = parseLastServedYear(cell);
-        if (parsed !== null && parsed >= 2017 && parsed <= 2027) {
+        if (parsed !== null && ALLOWED_SUMMARY_YEARS.has(parsed)) {
           yr = parsed;
           break;
         }
       }
     }
 
-    if (yr === null || yr < 2017 || yr > 2027) {
+    if (yr === null || !ALLOWED_SUMMARY_YEARS.has(yr)) {
       continue;
-    }
-
-    if (yr === 2027) {
-      has2027Lead = true;
     }
 
     let yMet = yearMetricsMap.get(yr);
@@ -4422,22 +4422,18 @@ export async function exportFinalLeadToXlsx(
 
     let cMet = clmMetricsMap.get(category);
     if (!cMet) {
-      cMet = { count17_21: 0, count22_27: 0 };
+      cMet = { count17_21: 0, count22_26: 0 };
       clmMetricsMap.set(category, cMet);
     }
 
-    if (yr >= 2022 && yr <= 2027) {
-      cMet.count22_27++;
+    if (yr >= 2022 && yr <= 2026) {
+      cMet.count22_26++;
     } else if (yr >= 2017 && yr <= 2021) {
       cMet.count17_21++;
     }
   }
 
-  const maxGroup1Year = has2027Lead ? 2027 : 2026;
-  const group1Years: number[] = [];
-  for (let y = maxGroup1Year; y >= 2022; y--) {
-    group1Years.push(y);
-  }
+  const group1Years: number[] = [2026, 2025, 2024, 2023, 2022];
   const group2Years: number[] = [2021, 2020, 2019, 2018, 2017];
 
   let group1Sum = 0;
@@ -4661,8 +4657,8 @@ export async function exportFinalLeadToXlsx(
   blankRow.height = 14;
 
   // Table 2 Headers
-  const group1HeaderLabel = maxGroup1Year >= 2027 ? '2022 - 2027' : '2022 - 2026';
-  const t2Headers = ['CLM_Mapping', '2017 - 2021', group1HeaderLabel, 'Total'];
+  // Table 2 Headers
+  const t2Headers = ['CLM_Mapping', '2017 - 2021', '2022 - 2026', 'Total'];
   const headerRowT2 = wsSummary.addRow(t2Headers);
   headerRowT2.height = 24;
   for (let c = 1; c <= 4; c++) {
@@ -4693,15 +4689,15 @@ export async function exportFinalLeadToXlsx(
   }
 
   let t2Sum17_21 = 0;
-  let t2Sum22_27 = 0;
+  let t2Sum22_26 = 0;
 
   for (const k of allClmKeys) {
-    const met = clmMetricsMap.get(k) ?? { count17_21: 0, count22_27: 0 };
-    const rowTotal = met.count17_21 + met.count22_27;
+    const met = clmMetricsMap.get(k) ?? { count17_21: 0, count22_26: 0 };
+    const rowTotal = met.count17_21 + met.count22_26;
     t2Sum17_21 += met.count17_21;
-    t2Sum22_27 += met.count22_27;
+    t2Sum22_26 += met.count22_26;
 
-    const row = wsSummary.addRow([k, met.count17_21, met.count22_27, rowTotal]);
+    const row = wsSummary.addRow([k, met.count17_21, met.count22_26, rowTotal]);
     row.height = 20;
 
     const cell1 = row.getCell(1);
@@ -4722,8 +4718,8 @@ export async function exportFinalLeadToXlsx(
   const t2TotalRow = wsSummary.addRow([
     'Total',
     t2Sum17_21,
-    t2Sum22_27,
-    t2Sum17_21 + t2Sum22_27,
+    t2Sum22_26,
+    t2Sum17_21 + t2Sum22_26,
   ]);
   t2TotalRow.height = 22;
   for (let c = 1; c <= 4; c++) {
