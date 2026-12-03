@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import {
   canonicalizeDndId,
   CLM_MAPPING_DEFINITIONS,
+  DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST,
   DEFAULT_PATHS,
   DND_SOURCE_DEFINITIONS,
   inferFileTypeFromPath,
@@ -232,7 +233,11 @@ function buildMappingsWorkbook(payload: ExportMappingPayload): XLSX.WorkBook {
     const row: Record<string, string> = { list_name: def.id };
     const mapped = payload.listColumnMappings?.[def.id];
     for (const stdCol of STANDARD_LEAD_COLUMNS) {
-      row[stdCol] = mapped?.[stdCol] ?? '';
+      row[stdCol] =
+        mapped?.[stdCol] ??
+        (stdCol === 'Customer_Status_Details'
+          ? DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST[def.id] ?? ''
+          : '');
     }
     return row;
   });

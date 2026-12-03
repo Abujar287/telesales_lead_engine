@@ -17,7 +17,7 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
   isProcessing,
   isActivePage = true,
 }: PageOrderedCustomerSummaryProps) {
-  const [perDayDays, setPerDayDays] = useState<number>(30);
+  const [perDayInput, setPerDayInput] = useState<string>('50');
   const [isExporting, setIsExporting] = useState(false);
 
   const cacheRef = useRef<{
@@ -38,7 +38,11 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
     return nextVal;
   }, [dataVersion, isActivePage]);
 
-  const safeDays = Math.max(1, Math.floor(perDayDays || 30));
+  const parsedDays = Number(perDayInput);
+  const safeDays =
+    Number.isFinite(parsedDays) && parsedDays >= 1
+      ? Math.min(366, Math.floor(parsedDays))
+      : 50;
 
   const perDayTotals = useMemo(() => {
     let p17 = 0;
@@ -163,13 +167,24 @@ export const PageOrderedCustomerSummary = memo(function PageOrderedCustomerSumma
               type="number"
               min={1}
               max={366}
-              value={perDayDays}
+              value={perDayInput}
               onChange={(e) => {
-                const n = Number(e.target.value);
-                if (Number.isFinite(n) && n >= 1) {
-                  setPerDayDays(Math.min(366, Math.floor(n)));
-                } else if (e.target.value === '') {
-                  setPerDayDays(1);
+                const raw = e.target.value;
+                if (raw === '') {
+                  setPerDayInput('');
+                  return;
+                }
+                const n = Number(raw);
+                if (Number.isFinite(n)) {
+                  setPerDayInput(String(Math.min(366, Math.max(0, Math.floor(n)))));
+                }
+              }}
+              onBlur={() => {
+                const n = Number(perDayInput);
+                if (!Number.isFinite(n) || n < 1) {
+                  setPerDayInput('50');
+                } else {
+                  setPerDayInput(String(Math.min(366, Math.floor(n))));
                 }
               }}
               className="w-16 rounded border border-slate-300 bg-white px-2 py-0.5 text-center font-mono text-xs font-bold text-slate-900 focus:border-blue-500 focus:outline-none"

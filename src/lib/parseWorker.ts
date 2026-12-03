@@ -306,6 +306,7 @@ class StreamingBatchEmitter {
   private masterColumns: string[] | null = null;
   private targetColPositions: number[] = [];
   private fixedMasterPairs: Array<{ idx: number; value: string }> = [];
+  private maxSourceColCount = 2048;
 
   private warmupTuples: string[][] = [];
   private batchTuples: string[][] = [];
@@ -371,6 +372,10 @@ class StreamingBatchEmitter {
 
   getColumns(): string[] {
     return this.columns;
+  }
+
+  getMaxSourceColCount(): number {
+    return this.headerInitialized ? this.maxSourceColCount : 2048;
   }
 
   hasHeader(): boolean {
@@ -463,6 +468,8 @@ class StreamingBatchEmitter {
       );
     }
 
+    const maxKept = mapping.keptIndices.length > 0 ? mapping.keptIndices[mapping.keptIndices.length - 1] : 0;
+    this.maxSourceColCount = mapping.keptIndices.length > 0 ? maxKept + 1 : 2048;
     this.headerInitialized = true;
   }
 
@@ -1014,7 +1021,8 @@ async function tryStreamXlsxJob(req: WorkerRequest): Promise<EmitterFinalizeResu
         (rows, ratio) => {
           em1.pushRawRows(rows, true);
           postProgress(jobId, 44 + ratio * 26, 'Streaming Sheet1 (Dialed)', 2);
-        }
+        },
+        () => em1.getMaxSourceColCount()
       );
       const res1 = em1.finish();
       finalCols = res1.columns;
@@ -1038,7 +1046,8 @@ async function tryStreamXlsxJob(req: WorkerRequest): Promise<EmitterFinalizeResu
         (rows, ratio) => {
           em2.pushRawRows(rows, true);
           postProgress(jobId, 72 + ratio * 24, 'Streaming Sheet2 (Answered)', 3);
-        }
+        },
+        () => em2.getMaxSourceColCount()
       );
       const res2 = em2.finish();
       if (res2.columns.length > 0) {
@@ -1060,7 +1069,9 @@ async function tryStreamXlsxJob(req: WorkerRequest): Promise<EmitterFinalizeResu
   }
 
   // Single-sheet (xlsx_to_csv or xlsx_single)
-  let targetSheet = meta.sheets[0];
+  let targetSheet =
+    meta.sheets.find((s) => s.path.toLowerCase().includes('worksheets/') && Boolean(zip.getEntry(s.path))) ??
+    meta.sheets[0];
   if (req.computeNeverAnsMsisdns && meta.sheets.length > 1) {
     const sheetHasTimePeriod = async (sheetPath: string): Promise<boolean> => {
       const topRows = await peekWorksheetTopRows(
@@ -1082,7 +1093,8 @@ async function tryStreamXlsxJob(req: WorkerRequest): Promise<EmitterFinalizeResu
     };
 
     if (!(await sheetHasTimePeriod(targetSheet.path))) {
-      for (let i = 1; i < meta.sheets.length; i++) {
+      for (let i = 0; i < meta.sheets.length; i++) {
+        if (meta.sheets[i].path === targetSheet.path) continue;
         if (await sheetHasTimePeriod(meta.sheets[i].path)) {
           targetSheet = meta.sheets[i];
           break;
@@ -1110,7 +1122,8 @@ async function tryStreamXlsxJob(req: WorkerRequest): Promise<EmitterFinalizeResu
         label,
         req.kind === 'xlsx_to_csv' && ratio > 0.7 ? 3 : stepStage
       );
-    }
+    },
+    () => emitter.getMaxSourceColCount()
   );
   sharedStrings = [];
 

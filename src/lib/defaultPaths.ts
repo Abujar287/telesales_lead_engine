@@ -291,6 +291,13 @@ export const AUTO_EXTRA_LEAD_COLUMNS: readonly string[] = [
   'Lead_Status',
 ];
 
+export const DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST: Partial<Record<ReadyLeadListId, string>> = {
+  new_reg_lead: 'reg_this_month',
+  ib_called_non_ordered_lead: 'IB_called_customer_but_non_ordered',
+  info_call_lead: 'Info_call_lead_but_non_ordered',
+  unlvr_lead: '>30k order amount fahim bhai',
+};
+
 export const SUB_LEAD_TO_CLM_MAPPING: Record<string, string> = {
   ac_17_to_21: 'ac_17_to_21',
   appliance_17_to_21: 'appliance_17_to_21',

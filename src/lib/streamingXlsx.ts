@@ -181,6 +181,25 @@ function normalizeZipPath(path: string): string {
   return out.join('/');
 }
 
+function detachString(s: string): string {
+  const len = s.length;
+  if (len <= 12) return s;
+  if (len <= 1024) {
+    const codes = new Array<number>(len);
+    for (let i = 0; i < len; i++) codes[i] = s.charCodeAt(i);
+    return String.fromCharCode(...codes);
+  }
+  let out = '';
+  const chunk = 1024;
+  for (let start = 0; start < len; start += chunk) {
+    const end = Math.min(len, start + chunk);
+    const codes = new Array<number>(end - start);
+    for (let i = start; i < end; i++) codes[i - start] = s.charCodeAt(i);
+    out += String.fromCharCode(...codes);
+  }
+  return out;
+}
+
 function extractInlineOrSharedText(xmlFragment: string): string {
   let clean = xmlFragment;
   if (clean.indexOf('rPh') !== -1) {
@@ -191,8 +210,15 @@ function extractInlineOrSharedText(xmlFragment: string): string {
   while (true) {
     const tOpen = clean.indexOf('<', searchFrom);
     if (tOpen === -1) break;
+    if (clean.startsWith('![CDATA[', tOpen + 1)) {
+      const cdataEnd = clean.indexOf(']]>', tOpen + 9);
+      if (cdataEnd === -1) break;
+      out += clean.slice(tOpen + 9, cdataEnd);
+      searchFrom = cdataEnd + 3;
+      continue;
+    }
     // Match <t> or <x:t> or <t ...> or <x:t ...>
-    let tagEnd = clean.indexOf('>', tOpen + 1);
+    const tagEnd = clean.indexOf('>', tOpen + 1);
     if (tagEnd === -1) break;
     const tagBody = clean.slice(tOpen + 1, tagEnd);
     const spaceIdx = tagBody.search(/[\s/]/);
@@ -212,13 +238,18 @@ function extractInlineOrSharedText(xmlFragment: string): string {
         closeIdx = clean.indexOf('</t>', tagEnd + 1);
       }
       if (closeIdx === -1) break;
-      out += clean.slice(tagEnd + 1, closeIdx);
+      const inner = clean.slice(tagEnd + 1, closeIdx);
+      if (inner.indexOf('<![CDATA[') !== -1) {
+        out += inner.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+      } else {
+        out += inner;
+      }
       searchFrom = closeIdx + closePrefix.length;
     } else {
       searchFrom = tagEnd + 1;
     }
   }
-  return decodeXmlEntities(out).trim();
+  return detachString(decodeXmlEntities(out).trim());
 }
 
 export class StreamingZipReader {
@@ -280,16 +311,26 @@ export class StreamingZipReader {
 
     let cdSize = tailView.getUint32(eocdOffsetInTail + 12, true);
     let cdOffset = tailView.getUint32(eocdOffsetInTail + 16, true);
-    let totalEntries = tailView.getUint16(eocdOffsetInTail + 10, true);
 
-    // Check ZIP64 EOCD Locator (0x07064b50) 20 bytes prior to EOCD
+    // Check ZIP64 EOCD Locator (0x07064b50) 20 bytes prior to EOCD (or nearby if trailing metadata exists)
+    let locIdx = -1;
     if (eocdOffsetInTail >= 20 && tailView.getUint32(eocdOffsetInTail - 20, true) === 0x07064b50) {
-      const zip64EocdOffset = Number(tailView.getBigUint64(eocdOffsetInTail - 12, true));
+      locIdx = eocdOffsetInTail - 20;
+    } else if (cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      const scanFloor = Math.max(0, eocdOffsetInTail - 64);
+      for (let j = eocdOffsetInTail - 20; j >= scanFloor; j--) {
+        if (tailView.getUint32(j, true) === 0x07064b50) {
+          locIdx = j;
+          break;
+        }
+      }
+    }
+    if (locIdx >= 0) {
+      const zip64EocdOffset = Number(tailView.getBigUint64(locIdx + 8, true));
       if (Number.isFinite(zip64EocdOffset) && zip64EocdOffset >= 0 && zip64EocdOffset + 56 <= file.size) {
         const z64Buf = await file.slice(zip64EocdOffset, zip64EocdOffset + 56).arrayBuffer();
         const z64View = new DataView(z64Buf);
         if (z64View.getUint32(0, true) === 0x06064b50) {
-          totalEntries = Number(z64View.getBigUint64(32, true));
           cdSize = Number(z64View.getBigUint64(40, true));
           cdOffset = Number(z64View.getBigUint64(48, true));
         }
@@ -311,7 +352,7 @@ export class StreamingZipReader {
 
     const entries: ZipEntryInfo[] = [];
     let pos = 0;
-    while (pos + 46 <= cdBytes.length && entries.length < totalEntries + 100) {
+    while (pos + 46 <= cdBytes.length) {
       if (cdView.getUint32(pos, true) !== 0x02014b50) break;
 
       const method = cdView.getUint16(pos + 10, true);
@@ -462,9 +503,13 @@ export async function parseWorkbookMeta(zip: StreamingZipReader): Promise<Parsed
       const id = getXmlAttr(attrs, 'Id');
       const target = getXmlAttr(attrs, 'Target');
       if (id && target) {
-        const resolved = target.startsWith('/')
+        let resolved = target.startsWith('/')
           ? normalizeZipPath(target)
           : normalizeZipPath(`xl/${target}`);
+        if (!zip.getEntry(resolved)) {
+          const direct = normalizeZipPath(target);
+          if (zip.getEntry(direct)) resolved = direct;
+        }
         relMap.set(id, resolved);
       }
     }
@@ -479,7 +524,10 @@ export async function parseWorkbookMeta(zip: StreamingZipReader): Promise<Parsed
     const rawName = getXmlAttr(attrs, 'name') ?? `Sheet${idx + 1}`;
     const name = decodeXmlEntities(rawName);
     const rId = getXmlAttr(attrs, 'r:id') ?? getXmlAttr(attrs, 'id') ?? '';
-    const path = (rId && relMap.get(rId)) || `xl/worksheets/sheet${idx + 1}.xml`;
+    let path = (rId && relMap.get(rId)) || `xl/worksheets/sheet${idx + 1}.xml`;
+    if (!zip.getEntry(path) && zip.getEntry(`xl/worksheets/sheet${idx + 1}.xml`)) {
+      path = `xl/worksheets/sheet${idx + 1}.xml`;
+    }
     sheets.push({ name, rId, path });
     idx++;
   }
@@ -497,33 +545,71 @@ export async function parseStylesDateMask(zip: StreamingZipReader): Promise<Uint
   const xml = await zip.readEntryText(stylesEntry);
 
   const customDateIds = new Set<number>();
-  const numFmtRegex = /<(?:\w+:)?numFmt\b([^>]*)\/?>/g;
-  let nm: RegExpExecArray | null;
-  while ((nm = numFmtRegex.exec(xml)) !== null) {
-    const attrs = nm[1];
-    const idStr = getXmlAttr(attrs, 'numFmtId');
-    const code = getXmlAttr(attrs, 'formatCode');
-    if (idStr && code) {
-      const id = parseInt(idStr, 10);
-      if (Number.isFinite(id) && isCustomDateFormatCode(decodeXmlEntities(code))) {
-        customDateIds.add(id);
+  let nfPos = 0;
+  while (true) {
+    const lt = xml.indexOf('<', nfPos);
+    if (lt === -1) break;
+    const gt = xml.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    const tag = xml.slice(lt + 1, gt);
+    const sp = tag.search(/[\s/]/);
+    const full = sp >= 0 ? tag.slice(0, sp) : tag;
+    const col = full.indexOf(':');
+    const local = col >= 0 ? full.slice(col + 1) : full;
+    if (local === 'numFmt' && sp >= 0) {
+      const attrs = tag.slice(sp);
+      const idStr = getXmlAttr(attrs, 'numFmtId');
+      const code = getXmlAttr(attrs, 'formatCode');
+      if (idStr && code) {
+        const id = parseInt(idStr, 10);
+        if (Number.isFinite(id) && isCustomDateFormatCode(decodeXmlEntities(code))) {
+          customDateIds.add(id);
+        }
       }
+    } else if (local === 'cellXfs' && !tag.endsWith('/')) {
+      break;
     }
+    nfPos = gt + 1;
   }
 
-  const cellXfsMatch = /<(?:\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(?:\w+:)?cellXfs>/.exec(xml);
-  if (!cellXfsMatch) return new Uint8Array(0);
+  const cellXfsOpen = xml.indexOf('cellXfs');
+  if (cellXfsOpen === -1) return new Uint8Array(0);
+  const cellXfsTagStart = xml.lastIndexOf('<', cellXfsOpen);
+  if (cellXfsTagStart === -1) return new Uint8Array(0);
+  const cellXfsBodyStart = xml.indexOf('>', cellXfsOpen);
+  if (cellXfsBodyStart === -1) return new Uint8Array(0);
+  const cellXfsClose = xml.indexOf('cellXfs>', cellXfsBodyStart + 1);
+  const scanEnd = cellXfsClose >= 0 ? cellXfsClose : xml.length;
 
-  const xfsBody = cellXfsMatch[1];
   const flags: number[] = [];
-  const xfRegex = /<(?:\w+:)?xf\b([^>]*)(?:\/>|>[\s\S]*?<\/(?:\w+:)?xf>)/g;
-  let xm: RegExpExecArray | null;
-  while ((xm = xfRegex.exec(xfsBody)) !== null) {
-    const numFmtStr = getXmlAttr(xm[1], 'numFmtId');
-    const numFmtId = numFmtStr ? parseInt(numFmtStr, 10) : 0;
-    const isDate =
-      BUILTIN_DATE_NUMFMT_IDS.has(numFmtId) || customDateIds.has(numFmtId) ? 1 : 0;
-    flags.push(isDate);
+  let xfPos = cellXfsBodyStart + 1;
+  while (xfPos < scanEnd) {
+    const lt = xml.indexOf('<', xfPos);
+    if (lt === -1 || lt >= scanEnd) break;
+    const gt = xml.indexOf('>', lt + 1);
+    if (gt === -1 || gt >= scanEnd) break;
+    const tag = xml.slice(lt + 1, gt);
+    const sp = tag.search(/[\s/]/);
+    const full = sp >= 0 ? tag.slice(0, sp) : tag;
+    const col = full.indexOf(':');
+    const local = col >= 0 ? full.slice(col + 1) : full;
+    if (local === 'xf') {
+      const attrs = sp >= 0 ? tag.slice(sp) : '';
+      const numFmtStr = getXmlAttr(attrs, 'numFmtId');
+      const numFmtId = numFmtStr ? parseInt(numFmtStr, 10) : 0;
+      const isDate =
+        BUILTIN_DATE_NUMFMT_IDS.has(numFmtId) || customDateIds.has(numFmtId) ? 1 : 0;
+      flags.push(isDate);
+      if (!tag.endsWith('/')) {
+        const closeTag = col >= 0 ? `</${full}>` : '</xf>';
+        const closeIdx = xml.indexOf(closeTag, gt + 1);
+        if (closeIdx >= 0 && closeIdx < scanEnd) {
+          xfPos = closeIdx + closeTag.length;
+          continue;
+        }
+      }
+    }
+    xfPos = gt + 1;
   }
 
   return Uint8Array.from(flags);
@@ -630,7 +716,8 @@ function parseRowXmlCells(
   rowBody: string,
   sharedStrings: string[],
   xfIsDate: Uint8Array,
-  date1904: boolean
+  date1904: boolean,
+  maxColIdx = 2048
 ): string[] {
   const row: string[] = [];
   let nextCol = 0;
@@ -673,8 +760,11 @@ function parseRowXmlCells(
     }
     if (closeCell === -1) break;
 
-    const cellInner = rowBody.slice(gt + 1, closeCell);
     pos = closeCell + closeCellTag.length;
+    if (colIdx >= maxColIdx) {
+      continue;
+    }
+    const cellInner = rowBody.slice(gt + 1, closeCell);
 
     const tAttr = getXmlAttr(attrsStr, 't');
     let val = '';
@@ -714,7 +804,7 @@ function parseRowXmlCells(
           const idx = parseInt(vRaw, 10);
           val = idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx] : '';
         } else if (tAttr === 'str') {
-          val = decodeXmlEntities(vRaw).trim();
+          val = detachString(decodeXmlEntities(vRaw).trim());
         } else if (tAttr === 'b') {
           const b = vRaw.trim();
           val = b === '1' || b.toLowerCase() === 'true' ? 'true' : 'false';
@@ -731,7 +821,7 @@ function parseRowXmlCells(
           if (isDateStyle && !Number.isNaN(num)) {
             val = formatExcelSerialDateIso(num, date1904);
           } else {
-            val = Number.isNaN(num) ? decodeXmlEntities(vRaw).trim() : String(num);
+            val = Number.isNaN(num) ? detachString(decodeXmlEntities(vRaw).trim()) : String(num);
           }
         }
       }
@@ -752,7 +842,8 @@ export async function streamWorksheetRows(
   sharedStrings: string[],
   xfIsDate: Uint8Array,
   date1904: boolean,
-  onRowsBatch: (rows: string[][], streamRatio: number) => void | Promise<void>
+  onRowsBatch: (rows: string[][], streamRatio: number) => void | Promise<void>,
+  getMaxColIdx?: () => number
 ): Promise<void> {
   const entry = zip.getEntry(sheetPath);
   if (!entry) {
@@ -814,7 +905,8 @@ export async function streamWorksheetRows(
       const rowInner = buf.slice(gtIdx + 1, closeIdx);
       cursor = closeIdx + closeTag.length;
 
-      const parsedRow = parseRowXmlCells(rowInner, sharedStrings, xfIsDate, date1904);
+      const maxCols = getMaxColIdx ? getMaxColIdx() : 2048;
+      const parsedRow = parseRowXmlCells(rowInner, sharedStrings, xfIsDate, date1904, maxCols);
       if (parsedRow.length > 0) {
         rowBatch.push(parsedRow);
         if (rowBatch.length >= ROW_BATCH_LIMIT) {

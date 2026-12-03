@@ -31,6 +31,7 @@ import type {
 import {
   AUTO_EXTRA_LEAD_COLUMNS,
   CLM_MAPPING_DEFINITIONS,
+  DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST,
   getClmMappingForSubLead,
   READY_LEAD_DEFINITIONS,
   RETENTION_CLM_DEFINITIONS,
@@ -1228,6 +1229,29 @@ function concatUint8Chunks(chunks: Uint8Array[], totalLen: number): Uint8Array |
   return merged;
 }
 
+const HEAVY_FILE_BYTES_THRESHOLD = 40 * 1024 * 1024;
+let heavyFileQueue: Promise<void> = Promise.resolve();
+
+function acquireHeavyFileTurn(signal?: AbortSignal): Promise<() => void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Cancelled', 'AbortError'));
+  }
+  let release!: () => void;
+  const currentTurn = new Promise<void>((res) => {
+    release = res;
+  });
+  const waitForPrev = heavyFileQueue;
+  heavyFileQueue = heavyFileQueue.then(() => currentTurn);
+
+  return waitForPrev.then(() => {
+    if (signal?.aborted) {
+      release();
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+    return release;
+  });
+}
+
 async function runParseWorkerTask(
   request: Omit<WorkerRequest, 'jobId'>,
   initialPct: number,
@@ -1235,11 +1259,20 @@ async function runParseWorkerTask(
   onProgress?: ProgressCallback,
   signal?: AbortSignal
 ): Promise<WorkerTaskResult> {
-  const slot = await acquireWorkerSlot(signal);
-  const jobId = nextWorkerJobId++;
-  const isHeavyJob = Boolean(request.file && request.file.size > 15 * 1024 * 1024);
+  const isHeavyJob = Boolean(request.file && request.file.size > HEAVY_FILE_BYTES_THRESHOLD);
+  const releaseHeavyTurn = isHeavyJob ? await acquireHeavyFileTurn(signal) : null;
 
-  return new Promise((resolve, reject) => {
+  let slot: ActiveWorkerSlot;
+  try {
+    slot = await acquireWorkerSlot(signal);
+  } catch (err) {
+    releaseHeavyTurn?.();
+    throw err;
+  }
+
+  const jobId = nextWorkerJobId++;
+
+  return new Promise<WorkerTaskResult>((resolve, reject) => {
     if (signal?.aborted) {
       releaseWorkerSlot(slot);
       reject(new DOMException('Cancelled', 'AbortError'));
@@ -1411,6 +1444,8 @@ async function runParseWorkerTask(
       transferList.push(payload.buffer);
     }
     slot.worker.postMessage(payload, transferList);
+  }).finally(() => {
+    releaseHeavyTurn?.();
   });
 }
 
@@ -2918,11 +2953,13 @@ function resolveColumnIndexFromLookup(
 
 function projectStandardColumnsForResult(
   res: { columns: string[]; rowTuples: string[][]; indices: Int32Array | null },
-  columnMapping?: Record<string, string>
+  columnMapping?: Record<string, string>,
+  listName?: ReadyLeadListId
 ): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
   const outColumns = [...STANDARD_LEAD_COLUMNS];
   const literalValues = new Array<string | null>(outColumns.length).fill(null);
   const colLookup = buildColumnIndexLookup(res.columns);
+  const defaultCustomerStatus = listName ? DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST[listName] : undefined;
   const srcColIndices = outColumns.map((stdCol, idxPos) => {
     const explicit = columnMapping?.[stdCol]?.trim();
     if (explicit === COLUMN_MAPPING_NONE_SENTINEL) return -1;
@@ -2930,6 +2967,10 @@ function projectStandardColumnsForResult(
       const colIdx = resolveColumnIndexFromLookup(colLookup, res.rowTuples, explicit, false);
       if (colIdx >= 0) return colIdx;
       literalValues[idxPos] = explicit;
+      return -1;
+    }
+    if (stdCol === 'Customer_Status_Details' && defaultCustomerStatus) {
+      literalValues[idxPos] = defaultCustomerStatus;
       return -1;
     }
     if (stdCol === 'CLM_Mapping') {
@@ -3191,7 +3232,7 @@ function resolveDatasetForTarget(
       : undefined;
 
   if (target.kind === 'clm_mapping' && (target.applyStandardColumns || target.columnMapping)) {
-    resolved = projectStandardColumnsForResult(resolved, target.columnMapping);
+    resolved = projectStandardColumnsForResult(resolved, target.columnMapping, target.listName);
     if (!options?.skipMetaColumns) {
       resolved = appendAutoLeadMetaColumns(
         resolved,
@@ -3891,6 +3932,14 @@ export function buildFinalLeadCombinedRows(
         }
 
         if (!explicitOverride) {
+          const outNorm = rule.outputName.trim().toLowerCase().replace(/[\s_-]+/g, '');
+          if (outNorm === 'customerstatusdetails') {
+            const defaultCustomerStatus = DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST[seg.listName];
+            if (defaultCustomerStatus) {
+              ruleLiteralOverrides[rulePos] = defaultCustomerStatus;
+              return -9;
+            }
+          }
           if (rawSrc === FINAL_LEAD_META_COLUMNS.TEAM) return -5;
           if (rawSrc === FINAL_LEAD_META_COLUMNS.LOGIC) return -6;
           if (rawSrc === FINAL_LEAD_META_COLUMNS.LEAD_STATUS) return -7;
@@ -4736,11 +4785,14 @@ export async function exportFinalLeadToXlsx(
     }
   }
 
+  const isMsisdnCol = colNormNames.map((n) => n === 'msisdn');
+
   for (let c = 1; c <= maxStyledCol; c++) {
     const col = wsMainCohort.getColumn(c);
     const isLeft = colLeftAligned[c - 1];
     col.width = 18;
     col.font = dataFont;
+    col.border = borderMainCohort;
     col.alignment = {
       vertical: 'middle',
       horizontal: isLeft ? 'left' : 'center',
@@ -4777,73 +4829,63 @@ export async function exportFinalLeadToXlsx(
       cell.border = borderMainCohort;
     }
 
-    const alignLeft: Partial<ExcelJS.Alignment> = {
-      vertical: 'middle',
-      horizontal: 'left',
-      wrapText: false,
-    };
-    const alignCenter: Partial<ExcelJS.Alignment> = {
-      vertical: 'middle',
-      horizontal: 'center',
-      wrapText: false,
-    };
-
-    for (let r = 0; r < combined.rowTuples.length; r++) {
-      if (r > 0 && r % 2500 === 0) {
+    const MAIN_BATCH_SIZE = 5000;
+    const totalOutRows = combined.rowTuples.length;
+    for (let start = 0; start < totalOutRows; start += MAIN_BATCH_SIZE) {
+      if (start > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
-      const tuple = combined.rowTuples[r];
-      const rowValues = new Array(numCols);
+      const end = Math.min(totalOutRows, start + MAIN_BATCH_SIZE);
+      const batch = new Array<Array<string | number>>(end - start);
 
-      for (let c = 0; c < numCols; c++) {
-        const rawVal = tuple[c] ?? '';
-        const dataType = colDataTypes[c];
+      for (let r = start; r < end; r++) {
+        const tuple = combined.rowTuples[r];
+        const rowValues = new Array<string | number>(numCols);
 
-        if (
-          rawVal === '' ||
-          rawVal === null ||
-          rawVal === undefined ||
-          (typeof rawVal === 'string' && rawVal.trim() === '')
-        ) {
-          rowValues[c] = '-';
-          continue;
-        }
-
-        if (dataType === 'int') {
-          let cleanStr = String(rawVal).replace(/\.0+$/, '').trim();
-          if (colNormNames[c] === 'msisdn') {
-            const digits = cleanStr.replace(/\D/g, '');
-            if (digits.length >= 10) {
-              cleanStr = digits.slice(-10);
-            }
+        for (let c = 0; c < numCols; c++) {
+          const rawVal = tuple[c];
+          if (rawVal === '' || rawVal === null || rawVal === undefined) {
+            rowValues[c] = '-';
+            continue;
           }
-          const parsedInt = parseInt(cleanStr, 10);
-          rowValues[c] = Number.isFinite(parsedInt) ? parsedInt : rawVal;
-        } else if (dataType === 'float') {
-          const strVal = String(rawVal);
-          const cleanStr = strVal.replace(/%/g, '').trim();
-          const isPercent = strVal.includes('%');
-          let parsedFloat = parseFloat(cleanStr);
-          if (Number.isFinite(parsedFloat)) {
-            if (isPercent) {
-              parsedFloat = parsedFloat / 100;
+          const strVal = typeof rawVal === 'string' ? rawVal : String(rawVal);
+          if (strVal.trim() === '') {
+            rowValues[c] = '-';
+            continue;
+          }
+
+          const dataType = colDataTypes[c];
+          if (dataType === 'int') {
+            let cleanStr = strVal.replace(/\.0+$/, '').trim();
+            if (isMsisdnCol[c]) {
+              const digits = cleanStr.replace(/\D/g, '');
+              if (digits.length >= 10) {
+                cleanStr = digits.slice(-10);
+              }
             }
-            rowValues[c] = parsedFloat;
+            const parsedInt = parseInt(cleanStr, 10);
+            rowValues[c] = Number.isFinite(parsedInt) ? parsedInt : strVal;
+          } else if (dataType === 'float') {
+            const cleanStr = strVal.replace(/%/g, '').trim();
+            const isPercent = strVal.includes('%');
+            let parsedFloat = parseFloat(cleanStr);
+            if (Number.isFinite(parsedFloat)) {
+              if (isPercent) {
+                parsedFloat = parsedFloat / 100;
+              }
+              rowValues[c] = parsedFloat;
+            } else {
+              rowValues[c] = strVal;
+            }
           } else {
-            rowValues[c] = rawVal;
+            rowValues[c] = strVal;
           }
-        } else {
-          rowValues[c] = rawVal;
         }
+
+        batch[r - start] = rowValues;
       }
 
-      const dataRow = wsMainCohort.addRow(rowValues);
-      for (let c = 1; c <= maxStyledCol; c++) {
-        const cell = dataRow.getCell(c);
-        cell.font = dataFont;
-        cell.border = borderMainCohort;
-        cell.alignment = colLeftAligned[c - 1] ? alignLeft : alignCenter;
-      }
+      wsMainCohort.addRows(batch);
     }
   }
 
@@ -5304,7 +5346,7 @@ export async function exportFinalLeadToXlsx(
     return val;
   };
 
-  const DND_BATCH_SIZE = 5000;
+  const DND_BATCH_SIZE = 10000;
   for (let start = 0; start < maxDndRows; start += DND_BATCH_SIZE) {
     const end = Math.min(maxDndRows, start + DND_BATCH_SIZE);
     const batch: Array<[number | string, number | string, number | string, number | string]> =
@@ -5320,8 +5362,10 @@ export async function exportFinalLeadToXlsx(
     wsDnd.addRows(batch);
   }
 
-  // Trigger browser download
-  const buffer = await wb.xlsx.writeBuffer();
+  // Trigger browser download (level 1 fast DEFLATE cuts ZIP compression time substantially)
+  const buffer = await wb.xlsx.writeBuffer({
+    zip: { compression: 'DEFLATE', compressionOptions: { level: 1 } },
+  });
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
@@ -6033,7 +6077,7 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
   summary: OrderedCustomerSummaryData,
   perDayDays: number
 ): Promise<void> {
-  const safeDays = Math.max(1, Math.floor(perDayDays || 30));
+  const safeDays = Math.max(1, Math.floor(perDayDays || 50));
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('orderd_customer base summary');
 
@@ -6217,7 +6261,9 @@ export async function exportOrderedCustomerBaseSummaryToXlsx(
 
   ws.views = [{ state: 'frozen', ySplit: 1, xSplit: 1, topLeftCell: 'B2', activeCell: 'B2' }];
 
-  const buffer = await wb.xlsx.writeBuffer();
+  const buffer = await wb.xlsx.writeBuffer({
+    zip: { compression: 'DEFLATE', compressionOptions: { level: 1 } },
+  });
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });

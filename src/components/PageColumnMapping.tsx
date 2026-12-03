@@ -2,6 +2,7 @@ import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Check, Columns3, Pencil, RotateCcw, Wand2, X } from 'lucide-react';
 import {
   AUTO_EXTRA_LEAD_COLUMNS,
+  DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST,
   READY_LEAD_DEFINITIONS,
   STANDARD_LEAD_COLUMNS,
 } from '../lib/defaultPaths';
@@ -73,6 +74,10 @@ const ColumnMappingRow = memo(function ColumnMappingRow({
       {STANDARD_LEAD_COLUMNS.map((stdCol) => {
         const explicit = rowMapping[stdCol] ?? '';
         const isAutoRule = autoExtraSet.has(stdCol.toLowerCase());
+        const defaultStatusVal =
+          stdCol === 'Customer_Status_Details'
+            ? DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST[listId] ?? null
+            : null;
         const autoMatched = autoMatches[stdCol] ?? null;
         const isNone = explicit === COLUMN_MAPPING_NONE_SENTINEL;
         const isDash = explicit === '-';
@@ -148,6 +153,8 @@ const ColumnMappingRow = memo(function ColumnMappingRow({
                       ? 'border-slate-200 bg-slate-100 text-slate-400'
                       : isAutoRule
                       ? 'border-indigo-200 bg-indigo-50/40 text-indigo-800'
+                      : defaultStatusVal
+                      ? 'border-emerald-300 bg-emerald-50/40 text-emerald-900'
                       : autoMatched
                       ? 'border-emerald-300 bg-emerald-50/40 text-emerald-900'
                       : 'border-slate-200 bg-white text-slate-500'
@@ -156,6 +163,8 @@ const ColumnMappingRow = memo(function ColumnMappingRow({
                   <option value="">
                     {isAutoRule
                       ? 'Auto (Rule)'
+                      : defaultStatusVal
+                      ? `Default (${defaultStatusVal})`
                       : autoMatched
                       ? `Auto (${autoMatched})`
                       : 'Default (-)'}
@@ -293,7 +302,10 @@ export const PageColumnMapping = memo(function PageColumnMapping({
           mappedCells++;
         } else if (
           !explicit &&
-          (autoExtraSet.has(stdCol.toLowerCase()) || rowMatches?.[stdCol])
+          (autoExtraSet.has(stdCol.toLowerCase()) ||
+            (stdCol === 'Customer_Status_Details' &&
+              Boolean(DEFAULT_CUSTOMER_STATUS_DETAILS_BY_LIST[def.id])) ||
+            rowMatches?.[stdCol])
         ) {
           mappedCells++;
         }
