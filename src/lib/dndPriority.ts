@@ -1,5 +1,4 @@
-import type { CallDetailsFilterConfig, CustomPathDefinition } from '../types';
-import { getClientMsisdnListArray } from './clientProcessor';
+import type { CallDetailsFilterConfig } from '../types';
 
 export interface DndPriorityResult {
   systemDnd: {
@@ -73,12 +72,10 @@ function appendFilteredUnique(
   }
 }
 
-export function computeDndPriority(
-  filters: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
+export function computeDndPriorityWithGetter(
+  getList: (id: string) => string[],
+  filters?: CallDetailsFilterConfig
 ): DndPriorityResult {
-  const getList = (id: string) => getClientMsisdnListArray(id, filters, customPaths);
-
   const kamArr = getList('kam');
   const metabaseArr = getList('metabase_dnd');
   const manualGsheetRaw = getList('manual_exclude_gsheet');
@@ -97,10 +94,10 @@ export function computeDndPriority(
   const outOfAreaArr = getList('out_of_area');
   const neverAnsArr = getList('never_ans_list');
 
-  const acqAnsDays = filters.acquisition.acquisition_ans.days;
-  const acqDialDays = filters.acquisition.acquisition_dial.days;
-  const retAnsDays = filters.retention.answer.days;
-  const retDialDays = filters.retention.dial.days;
+  const acqAnsDays = filters?.acquisition.acquisition_ans.days ?? 30;
+  const acqDialDays = filters?.acquisition.acquisition_dial.days ?? 14;
+  const retAnsDays = filters?.retention.answer.days ?? 45;
+  const retDialDays = filters?.retention.dial.days ?? 7;
 
   const acqAnsStatus = `acquisition_ans(${acqAnsDays} days)`;
   const acqDialStatus = `acquisition_dial(${acqDialDays} days)`;
@@ -302,12 +299,7 @@ function escapeCsvField(val: string): string {
   return val;
 }
 
-export function exportDndPriorityToCsv(
-  filters: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): void {
-  const data = computeDndPriority(filters, customPaths);
-
+export function exportDndPriorityDataToCsv(data: DndPriorityResult): void {
   const colA = data.systemDnd.allUnique;
   const colB = data.acquisitionDnd.allUnique;
   const colC = data.retentionDnd.allUnique;

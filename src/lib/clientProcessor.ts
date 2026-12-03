@@ -67,6 +67,10 @@ import {
   parseCellDateToIso,
   parseLastServedYear,
 } from './msisdnUtils';
+import {
+  computeDndPriorityWithGetter,
+  type DndPriorityResult,
+} from './dndPriority';
 
 export type ProgressCallback = (
   pct: number,
@@ -4063,70 +4067,6 @@ function hasSbuLeadValue(val: string): boolean {
   );
 }
 
-function classifyLeadForClmSummary(clmMapping: string, mainSbu: string): string {
-  const clm = (clmMapping || '').toLowerCase().trim();
-  const sbu = (mainSbu || '').toLowerCase().trim().replace(/\s+/g, ' ');
-
-  if (
-    clm.startsWith('ac_') ||
-    clm === 'ac' ||
-    clm.includes('ac care') ||
-    sbu.includes('ac care') ||
-    sbu === 'ac'
-  ) {
-    return 'ac_lead';
-  }
-
-  if (
-    clm.startsWith('appliance_') ||
-    clm === 'appliance' ||
-    clm.includes('appliance') ||
-    sbu.includes('appliance')
-  ) {
-    return 'appliance_lead';
-  }
-
-  if (
-    clm.startsWith('cleaning_') ||
-    clm === 'cleaning' ||
-    clm.includes('cleaning') ||
-    sbu.includes('cleaning')
-  ) {
-    return 'cleaning_lead';
-  }
-
-  if (
-    clm.startsWith('beauty_') ||
-    clm.includes('glow') ||
-    clm.includes('beauty') ||
-    sbu.includes('glow by sheba') ||
-    sbu.includes('beauty')
-  ) {
-    return 'glow_by_sheba_lead';
-  }
-
-  if (
-    clm.startsWith('shifting_renovation') ||
-    clm.includes('shifting') ||
-    clm.includes('renovation') ||
-    clm.includes('vehicle') ||
-    clm.includes('healthcare') ||
-    sbu.includes('renovation') ||
-    sbu.includes('vehicle') ||
-    sbu.includes('shifting') ||
-    sbu.includes('health and care') ||
-    sbu.includes('health & care')
-  ) {
-    return 'shifting_renovation_vehicle_healthcare';
-  }
-
-  if (clm.startsWith('other_sbu') || clm.includes('other') || sbu.includes('other')) {
-    return 'other_sbu_lead';
-  }
-
-  return 'other_sbu_lead';
-}
-
 export async function exportFinalLeadToXlsx(
   listName: ReadyLeadListId | 'all',
   dndMappings: Partial<LeadDndMappingMap>,
@@ -4385,7 +4325,6 @@ export async function exportFinalLeadToXlsx(
       c.includes('fourthsbu') ||
       c.includes('fourthmain')
   );
-  const mainSbuIdx = colLower.findIndex((c) => c === 'mainsbu' || c === 'sbu');
   const clmMappingIdx = colLower.findIndex(
     (c) => c === 'clmmapping' || c === 'subleadmapping' || c === 'leadmapping'
   );
@@ -4405,18 +4344,6 @@ export async function exportFinalLeadToXlsx(
     count22_26: number;
   }
   const clmMetricsMap = new Map<string, ClmMetrics>();
-
-  const STANDARD_CLM_KEYS = [
-    'ac_lead',
-    'appliance_lead',
-    'cleaning_lead',
-    'glow_by_sheba_lead',
-    'other_sbu_lead',
-    'shifting_renovation_vehicle_healthcare',
-  ];
-  for (const k of STANDARD_CLM_KEYS) {
-    clmMetricsMap.set(k, { count17_21: 0, count22_26: 0 });
-  }
 
   const ALLOWED_SUMMARY_YEARS = new Set<number>([
     2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017,
@@ -4456,14 +4383,13 @@ export async function exportFinalLeadToXlsx(
       yMet.fourthSbu++;
     }
 
-    const clmVal = clmMappingIdx >= 0 ? tuple[clmMappingIdx] ?? '' : '';
-    const sbuVal = mainSbuIdx >= 0 ? tuple[mainSbuIdx] ?? '' : '';
-    const category = classifyLeadForClmSummary(clmVal, sbuVal);
+    const rawClm = (clmMappingIdx >= 0 ? tuple[clmMappingIdx] ?? '' : '').trim();
+    const clmCategory = rawClm || '(Blank)';
 
-    let cMet = clmMetricsMap.get(category);
+    let cMet = clmMetricsMap.get(clmCategory);
     if (!cMet) {
       cMet = { count17_21: 0, count22_26: 0 };
-      clmMetricsMap.set(category, cMet);
+      clmMetricsMap.set(clmCategory, cMet);
     }
 
     if (yr >= 2022 && yr <= 2026) {
@@ -4723,12 +4649,11 @@ export async function exportFinalLeadToXlsx(
     cell.border = summaryBorder;
   }
 
-  const allClmKeys = [...STANDARD_CLM_KEYS];
-  for (const k of clmMetricsMap.keys()) {
-    if (!allClmKeys.includes(k)) {
-      allClmKeys.push(k);
-    }
-  }
+  const allClmKeys = Array.from(clmMetricsMap.keys()).sort((a, b) =>
+    a.localeCompare(b)
+  );
+  const maxClmLen = allClmKeys.reduce((max, k) => Math.max(max, k.length), 16);
+  wsSummary.getColumn(1).width = Math.min(55, Math.max(28, maxClmLen + 4));
 
   let t2Sum17_21 = 0;
   let t2Sum22_26 = 0;
@@ -4787,8 +4712,89 @@ export async function exportFinalLeadToXlsx(
     }
   }
 
-  // 3. DND worksheet
-  wb.addWorksheet('DND');
+  // 3. DND worksheet (4 columns from DND Priority)
+  const wsDnd = wb.addWorksheet('DND');
+  wsDnd.views = [{ state: 'frozen', ySplit: 1, topLeftCell: 'A2', activeCell: 'A2' }];
+  wsDnd.properties.defaultRowHeight = 14.4;
+
+  const dndColWidths = [22, 22, 22, 24];
+  for (let c = 1; c <= 4; c++) {
+    const col = wsDnd.getColumn(c);
+    col.width = dndColWidths[c - 1];
+    col.font = { name: 'Calibri', size: 10.5 };
+    col.alignment = {
+      vertical: 'middle',
+      horizontal: 'left',
+      wrapText: false,
+    };
+    col.numFmt = '0';
+  }
+
+  const dndHeaders = [
+    'system_dnd',
+    'acquisition_dnd',
+    'retention_dnd',
+    'acquisition_extra_dnd',
+  ];
+  const dndHeaderRow = wsDnd.addRow(dndHeaders);
+  dndHeaderRow.height = 14.6;
+  for (let c = 1; c <= 4; c++) {
+    const cell = dndHeaderRow.getCell(c);
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF26105B' },
+    };
+    cell.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: 'FFFFFFFF' },
+    };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'left',
+      wrapText: false,
+    };
+    cell.border = summaryBorder;
+  }
+
+  const dndPriority = computeDndPriority(filters, customPaths);
+  const dndColA = dndPriority.systemDnd.allUnique;
+  const dndColB = dndPriority.acquisitionDnd.allUnique;
+  const dndColC = dndPriority.retentionDnd.allUnique;
+  const dndColD = dndPriority.acquisitionExtraDnd.allUnique;
+  const maxDndRows = Math.max(
+    dndColA.length,
+    dndColB.length,
+    dndColC.length,
+    dndColD.length
+  );
+
+  const toDndCellVal = (val: string | undefined): number | string => {
+    if (!val) return '';
+    if (!val.startsWith('0')) {
+      const n = Number(val);
+      if (Number.isSafeInteger(n)) return n;
+    }
+    return val;
+  };
+
+  const DND_BATCH_SIZE = 5000;
+  for (let start = 0; start < maxDndRows; start += DND_BATCH_SIZE) {
+    const end = Math.min(maxDndRows, start + DND_BATCH_SIZE);
+    const batch: Array<[number | string, number | string, number | string, number | string]> =
+      new Array(end - start);
+    for (let i = start; i < end; i++) {
+      batch[i - start] = [
+        toDndCellVal(dndColA[i]),
+        toDndCellVal(dndColB[i]),
+        toDndCellVal(dndColC[i]),
+        toDndCellVal(dndColD[i]),
+      ];
+    }
+    wsDnd.addRows(batch);
+  }
 
   // Trigger browser download
   const buffer = await wb.xlsx.writeBuffer();
@@ -5203,6 +5209,22 @@ export function getClientMsisdnListArray(
 ): string[] {
   computeClientMsisdnLists(filters, customPaths);
   return cachedMsisdnLists[listId as MsisdnListId] ?? [];
+}
+
+export function computeDndPriority(
+  filters?: CallDetailsFilterConfig,
+  customPaths: CustomPathDefinition[] = []
+): DndPriorityResult {
+  if (filters) {
+    computeClientMsisdnLists(filters, customPaths);
+  }
+  return computeDndPriorityWithGetter(
+    (id: string) =>
+      cachedMsisdnLists[id as MsisdnListId] ??
+      cachedStaticMsisdnLists[id as MsisdnListId] ??
+      [],
+    filters
+  );
 }
 
 export function getClientMsisdnPreview(

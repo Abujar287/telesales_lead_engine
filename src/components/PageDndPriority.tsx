@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { Download, Search, ShieldAlert, Table2 } from 'lucide-react';
-import { computeDndPriority, exportDndPriorityToCsv } from '../lib/dndPriority';
+import { computeDndPriority } from '../lib/clientProcessor';
+import { exportDndPriorityDataToCsv } from '../lib/dndPriority';
 import type { CallDetailsFilterConfig, CustomPathDefinition } from '../types';
 
 interface PageDndPriorityProps {
@@ -117,7 +118,7 @@ export const PageDndPriority = memo(function PageDndPriority({
           <button
             type="button"
             disabled={priorityData.masterRows.length === 0}
-            onClick={() => exportDndPriorityToCsv(filters, customPaths)}
+            onClick={() => exportDndPriorityDataToCsv(priorityData)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition-colors"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
