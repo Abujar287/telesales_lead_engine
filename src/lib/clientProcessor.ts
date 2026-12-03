@@ -4239,6 +4239,12 @@ export async function exportFinalLeadToXlsx(
   for (let c = 1; c <= numCols; c++) {
     const col = wsMainCohort.getColumn(c);
     col.width = 18;
+    const isLeft = colLeftAligned[c - 1];
+    col.alignment = {
+      vertical: 'middle',
+      horizontal: isLeft ? 'left' : 'center',
+      wrapText: false,
+    };
     const dataType = colDataTypes[c - 1];
     const norm = colNormNames[c - 1];
     if (dataType === 'int') {
@@ -4250,7 +4256,7 @@ export async function exportFinalLeadToXlsx(
 
   if (numCols > 0) {
     const headerRow = wsMainCohort.addRow(combined.columns);
-    headerRow.height = 28;
+    headerRow.height = 14.6;
     for (let c = 1; c <= numCols; c++) {
       const cell = headerRow.getCell(c);
       cell.fill = {
@@ -4266,11 +4272,22 @@ export async function exportFinalLeadToXlsx(
       };
       cell.alignment = {
         vertical: 'middle',
-        horizontal: 'center',
+        horizontal: 'left',
         wrapText: false,
       };
       cell.border = borderMainCohort;
     }
+
+    const alignLeft: Partial<ExcelJS.Alignment> = {
+      vertical: 'middle',
+      horizontal: 'left',
+      wrapText: false,
+    };
+    const alignCenter: Partial<ExcelJS.Alignment> = {
+      vertical: 'middle',
+      horizontal: 'center',
+      wrapText: false,
+    };
 
     for (let r = 0; r < combined.rowTuples.length; r++) {
       const tuple = combined.rowTuples[r];
@@ -4311,13 +4328,7 @@ export async function exportFinalLeadToXlsx(
       dataRow.font = dataFont;
       dataRow.border = borderMainCohort;
       for (let c = 1; c <= numCols; c++) {
-        const cell = dataRow.getCell(c);
-        const isLeft = colLeftAligned[c - 1];
-        cell.alignment = {
-          vertical: 'middle',
-          horizontal: isLeft ? 'left' : 'center',
-          wrapText: false,
-        };
+        dataRow.getCell(c).alignment = colLeftAligned[c - 1] ? alignLeft : alignCenter;
       }
     }
   }
@@ -4407,20 +4418,8 @@ export async function exportFinalLeadToXlsx(
   ]);
 
   for (const tuple of combined.rowTuples) {
-    let yr: number | null = null;
-    if (yearIdx >= 0) {
-      yr = parseLastServedYear(tuple[yearIdx]);
-    }
-    if (yr === null) {
-      for (const cell of tuple) {
-        const parsed = parseLastServedYear(cell);
-        if (parsed !== null && ALLOWED_SUMMARY_YEARS.has(parsed)) {
-          yr = parsed;
-          break;
-        }
-      }
-    }
-
+    if (yearIdx < 0) continue;
+    const yr = parseLastServedYear(tuple[yearIdx]);
     if (yr === null || !ALLOWED_SUMMARY_YEARS.has(yr)) {
       continue;
     }
@@ -4532,7 +4531,7 @@ export async function exportFinalLeadToXlsx(
     'Fourth_Main_SBU',
   ];
   const headerRowT1 = wsSummary.addRow(t1Headers);
-  headerRowT1.height = 28;
+  headerRowT1.height = 14.6;
   for (let c = 1; c <= 8; c++) {
     const cell = headerRowT1.getCell(c);
     cell.fill = {
@@ -4548,7 +4547,8 @@ export async function exportFinalLeadToXlsx(
     };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: 'center',
+      horizontal: 'left',
+      wrapText: false,
     };
     cell.border = summaryBorder;
   }
@@ -4696,7 +4696,7 @@ export async function exportFinalLeadToXlsx(
   // Table 2 Headers
   const t2Headers = ['CLM_Mapping', '2017 - 2021', '2022 - 2026', 'Total'];
   const headerRowT2 = wsSummary.addRow(t2Headers);
-  headerRowT2.height = 24;
+  headerRowT2.height = 14.6;
   for (let c = 1; c <= 4; c++) {
     const cell = headerRowT2.getCell(c);
     cell.fill = {
@@ -4712,7 +4712,8 @@ export async function exportFinalLeadToXlsx(
     };
     cell.alignment = {
       vertical: 'middle',
-      horizontal: 'center',
+      horizontal: 'left',
+      wrapText: false,
     };
     cell.border = summaryBorder;
   }
@@ -5188,6 +5189,15 @@ export function computeClientMsisdnLists(
 
   cachedFilterCache = { key: cacheKey, response };
   return response;
+}
+
+export function getClientMsisdnListArray(
+  listId: string,
+  filters: CallDetailsFilterConfig,
+  customPaths: CustomPathDefinition[] = []
+): string[] {
+  computeClientMsisdnLists(filters, customPaths);
+  return cachedMsisdnLists[listId as MsisdnListId] ?? [];
 }
 
 export function getClientMsisdnPreview(

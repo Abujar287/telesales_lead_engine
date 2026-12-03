@@ -8,6 +8,7 @@ import {
   MoreVertical,
   Play,
   Settings,
+  ShieldAlert,
   SlidersHorizontal,
   Upload,
   X,
@@ -58,6 +59,7 @@ export function TopControlBar({
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
     { id: 'ready_leads', label: 'After Exclude' },
     { id: 'final_lead', label: 'Final Lead' },
+    { id: 'dnd_priority', label: 'DND Priority' },
   ];
 
   return (
@@ -90,9 +92,12 @@ export function TopControlBar({
                 aria-label="More path setting and mapping options"
                 aria-expanded={menuOpen}
                 aria-haspopup="menu"
-                title="Settings, column_mapping & limit_set Options"
+                title="Settings, DND Priority, column_mapping & limit_set Options"
                 className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors ${
-                  menuOpen || activePage === 'limit_set' || activePage === 'column_mapping'
+                  menuOpen ||
+                  activePage === 'limit_set' ||
+                  activePage === 'column_mapping' ||
+                  activePage === 'dnd_priority'
                     ? 'border-blue-600 bg-blue-50 text-blue-700'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
@@ -178,6 +183,30 @@ export function TopControlBar({
                       <span className="font-mono text-[11px] font-semibold text-slate-900">limit_set</span>
                     </div>
                     {activePage === 'limit_set' && (
+                      <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Active
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onChangePage('dnd_priority');
+                    }}
+                    className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-xs ${
+                      activePage === 'dnd_priority'
+                        ? 'bg-blue-50 text-blue-700 font-semibold'
+                        : 'font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                      <span className="text-[11px] font-semibold text-slate-900">DND Priority</span>
+                    </div>
+                    {activePage === 'dnd_priority' && (
                       <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                         Active
                       </span>

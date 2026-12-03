@@ -3,6 +3,7 @@ import { LeadDatasetPreviewModal } from './components/LeadDatasetPreviewModal';
 import { Page2DndLists } from './components/Page2DndLists';
 import { Page3ReadyLeads } from './components/Page3ReadyLeads';
 import { Page4FinalLead } from './components/Page4FinalLead';
+import { PageDndPriority } from './components/PageDndPriority';
 import { PageColumnMapping } from './components/PageColumnMapping';
 import { PageLimitSet } from './components/PageLimitSet';
 import { PathConfigDrawer } from './components/PathConfigDrawer';
@@ -1803,6 +1804,16 @@ export default function App() {
               selectedLeadCounts={selectedLeadCounts}
               finalLeadColumns={finalLeadColumns}
               listColumnMappings={listColumnMappings}
+            />
+          </div>
+        )}
+
+        {visitedPages.has('dnd_priority') && (
+          <div className={activePage === 'dnd_priority' ? '' : 'hidden'}>
+            <PageDndPriority
+              filters={callDetailsFilters}
+              customPaths={customPaths}
+              dataVersion={dataVersion}
             />
           </div>
         )}

@@ -160,7 +160,8 @@ export type AppPage =
   | 'ready_leads'
   | 'column_mapping'
   | 'limit_set'
-  | 'final_lead';
+  | 'final_lead'
+  | 'dnd_priority';
 
 export type ClmMappingId =
   | 'appliance_17_to_21'
