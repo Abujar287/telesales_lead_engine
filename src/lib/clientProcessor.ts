@@ -4158,7 +4158,8 @@ export async function exportFinalLeadToXlsx(
 
   // 1. main_cohort worksheet
   const wsMainCohort = wb.addWorksheet('main_cohort');
-  wsMainCohort.views = [{ state: 'frozen', xSplit: 1, ySplit: 1, activeCell: 'B2' }];
+  wsMainCohort.views = [{ state: 'frozen', xSplit: 1, ySplit: 1, topLeftCell: 'B2', activeCell: 'B2' }];
+  wsMainCohort.properties.defaultColWidth = 18;
 
   const numCols = combined.columns.length;
   for (let c = 1; c <= numCols; c++) {
@@ -4166,10 +4167,10 @@ export async function exportFinalLeadToXlsx(
   }
 
   const borderMainCohort: Partial<ExcelJS.Borders> = {
-    top: { style: 'thin', color: { argb: 'FFBFBFBF' } },
-    left: { style: 'thin', color: { argb: 'FFBFBFBF' } },
-    bottom: { style: 'thin', color: { argb: 'FFBFBFBF' } },
-    right: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+    top: { style: 'thin', color: { argb: 'FF000000' } },
+    left: { style: 'thin', color: { argb: 'FF000000' } },
+    bottom: { style: 'thin', color: { argb: 'FF000000' } },
+    right: { style: 'thin', color: { argb: 'FF000000' } },
   };
 
   if (numCols > 0) {
