@@ -116,6 +116,7 @@ export const PATH_DEFINITIONS: BuiltInPathFieldDefinition[] = [
     segment: 'acquisition_raw',
     fileType: 'CSV',
     label: 'Plus 45',
+    ruleNote: 'CLM_Mapping = plus_80_sec_lead',
     defaultPath: 'H:\\My Drive\\Python\\Telesales_Lead\\Extra_File\\plus_45.csv',
   },
   {
@@ -796,7 +797,7 @@ export const READY_LEAD_DEFINITIONS: ReadyLeadDefinition[] = [
     sourceKey: 'plus_45',
     defaultSourceHint: 'plus_45.csv',
     fileType: 'CSV',
-    ruleNote: 'lead_mapping = "plus_80_sec_lead"',
+    ruleNote: 'CLM_Mapping = "plus_80_sec_lead"',
   },
 ];
 

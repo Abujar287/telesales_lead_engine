@@ -171,6 +171,7 @@ interface HeaderMapping {
   keptIndices: number[];
   totalCols: number;
   forcePlus45Idx: number;
+  plus45SourceClmIdx: number;
   statusColIdx: number;
   fixedColPairs: Array<{ idx: number; value: string }>;
 }
@@ -214,15 +215,24 @@ function buildHeaderMapping(
   const keptIndices: number[] = [];
   const columns: string[] = [];
   const seenCounts = new Map<string, number>();
+  let plus45SourceClmIdx = -1;
+  let plus45SourceClmExact = false;
 
   for (let c = 0; c < rawHeader.length; c++) {
     const colName = normalizeCellValue(rawHeader[c]);
     if (!colName) continue;
-    if (
-      options.forcePlus45 &&
-      (colName.toLowerCase() === 'clm_mapping' || colName.toLowerCase() === 'lead_mapping')
-    ) {
-      continue;
+    const lower = colName.toLowerCase();
+    const norm = lower.replace(/[\s_-]+/g, '');
+    if (options.forcePlus45) {
+      if (lower === 'clm_mapping') {
+        plus45SourceClmIdx = c;
+        plus45SourceClmExact = true;
+      } else if (!plus45SourceClmExact && norm === 'clmmapping' && plus45SourceClmIdx < 0) {
+        plus45SourceClmIdx = c;
+      }
+      if (lower === 'clm_mapping' || lower === 'lead_mapping' || norm === 'clmmapping') {
+        continue;
+      }
     }
     if (options.fixedColumns?.some((f) => f.name === colName)) {
       continue;
@@ -258,6 +268,7 @@ function buildHeaderMapping(
     keptIndices,
     totalCols: columns.length,
     forcePlus45Idx,
+    plus45SourceClmIdx,
     statusColIdx,
     fixedColPairs,
   };
@@ -301,6 +312,7 @@ class StreamingBatchEmitter {
   private headerInitialized = false;
   private keptIndices: number[] = [];
   private forcePlus45Idx = -1;
+  private plus45SourceClmIdx = -1;
   private statusColIdx = -1;
   private fixedColPairs: Array<{ idx: number; value: string }> = [];
 
@@ -470,8 +482,16 @@ class StreamingBatchEmitter {
       );
     }
 
+    this.plus45SourceClmIdx = mapping.plus45SourceClmIdx;
     const maxKept = mapping.keptIndices.length > 0 ? mapping.keptIndices[mapping.keptIndices.length - 1] : 0;
-    this.maxSourceColCount = mapping.keptIndices.length > 0 ? maxKept + 1 : 2048;
+    const maxNeeded =
+      this.forcePlus45 && mapping.plus45SourceClmIdx >= 0
+        ? Math.max(maxKept, mapping.plus45SourceClmIdx)
+        : maxKept;
+    this.maxSourceColCount =
+      mapping.keptIndices.length > 0 || (this.forcePlus45 && mapping.plus45SourceClmIdx >= 0)
+        ? maxNeeded + 1
+        : 2048;
     this.headerInitialized = true;
   }
 
@@ -492,6 +512,21 @@ class StreamingBatchEmitter {
       if (!hasHeaderVal) return;
       this.initHeader(rawRow);
       return;
+    }
+
+    if (this.forcePlus45) {
+      if (this.plus45SourceClmIdx < 0) {
+        return;
+      }
+      const rawClmCell = rawRow[this.plus45SourceClmIdx];
+      const rawClmVal = alreadyStrings
+        ? typeof rawClmCell === 'string'
+          ? rawClmCell.trim()
+          : normalizeCellValue(rawClmCell)
+        : normalizeCellValue(rawClmCell);
+      if (rawClmVal.toLowerCase() !== 'plus_80_sec_lead') {
+        return;
+      }
     }
 
     const totalCols = this.columns.length;

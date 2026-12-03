@@ -249,10 +249,31 @@ async function normalizeRecordsToTuplesIncremental(
       if (key && !colSet.has(key)) colSet.add(key);
     }
   }
+  let effectiveRows = rawRows;
   if (forcePlus45) {
+    let sourceClmKey: string | null = null;
     for (const existing of Array.from(colSet)) {
       const lower = existing.trim().toLowerCase();
-      if (lower === 'clm_mapping' || lower === 'lead_mapping') {
+      if (lower === 'clm_mapping') {
+        sourceClmKey = existing;
+        break;
+      }
+      if (!sourceClmKey && lower.replace(/[\s_-]+/g, '') === 'clmmapping') {
+        sourceClmKey = existing;
+      }
+    }
+    if (sourceClmKey) {
+      const keyToCheck = sourceClmKey;
+      effectiveRows = rawRows.filter(
+        (raw) => normalizeCellValue(raw[keyToCheck]).trim().toLowerCase() === 'plus_80_sec_lead'
+      );
+    } else {
+      effectiveRows = [];
+    }
+    for (const existing of Array.from(colSet)) {
+      const lower = existing.trim().toLowerCase();
+      const norm = lower.replace(/[\s_-]+/g, '');
+      if (lower === 'clm_mapping' || lower === 'lead_mapping' || norm === 'clmmapping') {
         colSet.delete(existing);
       }
     }
@@ -265,7 +286,7 @@ async function normalizeRecordsToTuplesIncremental(
   }
 
   const columns = Array.from(colSet);
-  const total = rawRows.length;
+  const total = effectiveRows.length;
   if (total === 0) {
     onProgress?.(roundDecimalPct(endPct), stageLabel);
     return { columns, rowTuples: [] };
@@ -284,7 +305,7 @@ async function normalizeRecordsToTuplesIncremental(
   for (let startIdx = 0; startIdx < total; startIdx += batchSize) {
     const endIdx = Math.min(total, startIdx + batchSize);
     for (let i = startIdx; i < endIdx; i++) {
-      const raw = rawRows[i];
+      const raw = effectiveRows[i];
       const tuple = new Array<string>(columns.length);
       for (let c = 0; c < columns.length; c++) {
         tuple[c] = normalizeCellValue(raw[columns[c]]);
@@ -368,22 +389,38 @@ function parseCsvRawWithPapa(
 function canonicalizePlus45Dataset(dataset: CachedSourceDataset): CachedSourceDataset {
   const keepIndices: number[] = [];
   const filteredCols: string[] = [];
+  let sourceClmIdx = -1;
+  let sourceClmExact = false;
+
   for (let c = 0; c < dataset.columns.length; c++) {
     const lower = dataset.columns[c].trim().toLowerCase();
-    if (lower !== 'clm_mapping' && lower !== 'lead_mapping') {
+    const norm = lower.replace(/[\s_-]+/g, '');
+    if (lower === 'clm_mapping') {
+      sourceClmIdx = c;
+      sourceClmExact = true;
+    } else if (!sourceClmExact && norm === 'clmmapping' && sourceClmIdx < 0) {
+      sourceClmIdx = c;
+    }
+    if (lower !== 'clm_mapping' && lower !== 'lead_mapping' && norm !== 'clmmapping') {
       keepIndices.push(c);
       filteredCols.push(dataset.columns[c]);
     }
   }
   const columns = [...filteredCols, 'lead_mapping'];
-  const rowTuples = dataset.rowTuples.map((src) => {
-    const next = new Array<string>(columns.length);
-    for (let k = 0; k < keepIndices.length; k++) {
-      next[k] = src[keepIndices[k]] ?? '';
+  const rowTuples: string[][] = [];
+  if (sourceClmIdx >= 0) {
+    for (let r = 0; r < dataset.rowTuples.length; r++) {
+      const src = dataset.rowTuples[r];
+      const clmVal = (src[sourceClmIdx] || '').trim().toLowerCase();
+      if (clmVal !== 'plus_80_sec_lead') continue;
+      const next = new Array<string>(columns.length);
+      for (let k = 0; k < keepIndices.length; k++) {
+        next[k] = src[keepIndices[k]] ?? '';
+      }
+      next[columns.length - 1] = 'plus_80_sec_lead';
+      rowTuples.push(next);
     }
-    next[columns.length - 1] = 'plus_80_sec_lead';
-    return next;
-  });
+  }
 
   return {
     ...dataset,
@@ -1878,7 +1915,12 @@ export async function processGoogleSheetClient(
     if (typeof Worker !== 'undefined') {
       const computeFlags = getWorkerComputeFlags(def.key, def.segment, def.isCustom);
       const workerOut = await runParseWorkerTask(
-        { kind: 'csv_standard', file: csvFile, ...computeFlags },
+        {
+          kind: 'csv_standard',
+          file: csvFile,
+          forcePlus45: def.key === 'plus_45',
+          ...computeFlags,
+        },
         52.0,
         'Streaming CSV',
         (pct, stage) => {
@@ -1898,12 +1940,15 @@ export async function processGoogleSheetClient(
       detectedSeparator = parsedRaw.detectedSeparator;
       onProgress?.(60.0, 'Normalizing rows', 2);
 
+      const isPlus45 = def.key === 'plus_45';
       const normalized = await normalizeRecordsToTuplesIncremental(
         parsedRaw.rawRows,
         60.0,
         99.2,
         (pct, stage) => onProgress?.(pct, stage, 2),
-        'Normalizing rows'
+        'Normalizing rows',
+        undefined,
+        isPlus45
       );
       columns = normalized.columns;
       rowTuples = filterRowTuplesByValidMsisdn(normalized.columns, normalized.rowTuples).rowTuples;
@@ -1919,7 +1964,11 @@ export async function processGoogleSheetClient(
       columns,
       rowTuples,
     };
-    applyPostProcessingRules(def, dataset, { uniqueMsisdns, neverAnsMsisdns });
+    const finalDataset = applyPostProcessingRules(def, dataset, {
+      uniqueMsisdns,
+      neverAnsMsisdns,
+      plus45Canonicalized: def.key === 'plus_45',
+    });
     onProgress?.(100, 'Done', totalSteps);
 
     return {
@@ -1928,9 +1977,9 @@ export async function processGoogleSheetClient(
       fileType: def.fileType,
       path: trimmedUrl,
       status: 'success',
-      rowCount: rowTuples.length,
+      rowCount: finalDataset.rowTuples.length,
       loadTimeMs: Math.round(performance.now() - start),
-      columns,
+      columns: finalDataset.columns,
       detectedSeparator,
       sourceMode: 'url',
     };
@@ -2001,7 +2050,7 @@ const READY_LEAD_SPECS: Array<{
   {
     id: 'plus_80_sec_lead',
     sourceLabel: 'plus_45.csv',
-    ruleNote: 'lead_mapping = "plus_80_sec_lead"',
+    ruleNote: 'CLM_Mapping = "plus_80_sec_lead"',
   },
 ];
 
