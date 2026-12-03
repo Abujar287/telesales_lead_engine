@@ -1,9 +1,10 @@
 import { memo, useMemo, useRef, useState } from 'react';
-import { Calendar, Eye, FileSpreadsheet, Loader2 } from 'lucide-react';
+import { Calendar, Check, Eye, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { LeadDatasetPreviewModal } from './LeadDatasetPreviewModal';
 import {
   exportFinalLeadToXlsx,
   formatTargetDateForFilename,
+  getFinalLeadMainCohortSummary,
   getFinalLeadSummaries,
   type DatasetPreviewTarget,
 } from '../lib/clientProcessor';
@@ -13,6 +14,7 @@ import type {
   FinalLeadColumnRule,
   LeadDndMappingMap,
   ListColumnMappingMap,
+  ReadyLeadListId,
   SelectedLeadCountMap,
 } from '../types';
 
@@ -48,9 +50,16 @@ export const Page4FinalLead = memo(function Page4FinalLead({
 }: Page4FinalLeadProps) {
   const [previewTarget, setPreviewTarget] = useState<DatasetPreviewTarget | null>(null);
   const [targetDateIso, setTargetDateIso] = useState<string>(getDefaultTargetDateIso);
+  const [isFridayMode, setIsFridayMode] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
+
+  const excludedLists = useMemo<ReadyLeadListId[] | undefined>(
+    () => (isFridayMode ? ['retention_lead'] : undefined),
+    [isFridayMode]
+  );
+
   const formattedTargetDate = useMemo(
     () => formatTargetDateForFilename(targetDateIso),
     [targetDateIso]
@@ -63,7 +72,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
       filters,
       selectedLeadCounts,
       finalLeadColumns,
-      customPaths
+      customPaths,
+      excludedLists
     );
   }, [
     dataVersion,
@@ -72,6 +82,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     selectedLeadCounts,
     finalLeadColumns,
     customPaths,
+    excludedLists,
   ]);
 
   const totals = useMemo(() => {
@@ -88,10 +99,47 @@ export const Page4FinalLead = memo(function Page4FinalLead({
     return { afterExclude, leadLimit, selected, activeListCount };
   }, [summaries]);
 
+  const summaryPreview = useMemo(() => {
+    void dataVersion;
+    return getFinalLeadMainCohortSummary(
+      dndMappings,
+      filters,
+      selectedLeadCounts,
+      finalLeadColumns,
+      listColumnMappings,
+      customPaths,
+      excludedLists
+    );
+  }, [
+    dataVersion,
+    dndMappings,
+    filters,
+    selectedLeadCounts,
+    finalLeadColumns,
+    listColumnMappings,
+    customPaths,
+    excludedLists,
+  ]);
+
   return (
-    <div>
+    <div className="space-y-5">
       <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-end gap-2 border-b border-slate-200 bg-slate-50/80 px-5 py-3">
+          <button
+            type="button"
+            aria-pressed={isFridayMode}
+            onClick={() => setIsFridayMode((prev) => !prev)}
+            title="Friday mode excludes retention_lead from Final Lead & export"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              isFridayMode
+                ? 'border-blue-600 bg-blue-600 text-white shadow-xs hover:bg-blue-700'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {isFridayMode && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+            <span>Friday</span>
+          </button>
+
           <button
             type="button"
             disabled={isProcessing || totals.selected === 0}
@@ -99,13 +147,14 @@ export const Page4FinalLead = memo(function Page4FinalLead({
               setPreviewTarget({
                 kind: 'final_lead',
                 listName: 'all',
-                title: 'Final Lead — All Combined',
+                title: isFridayMode ? 'Final Lead — Friday (Without retention_lead)' : 'Final Lead — All Combined',
                 subtitle: `${totals.selected.toLocaleString()} rows across ${totals.activeListCount} lists`,
                 dndMappings,
                 filters,
                 selectedLeadCounts,
                 columnRules: finalLeadColumns,
                 listColumnMappings,
+                excludedLists,
               })
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45"
@@ -166,7 +215,8 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                   finalLeadColumns,
                   listColumnMappings,
                   targetDateIso,
-                  customPaths
+                  customPaths,
+                  excludedLists
                 );
               } catch (err) {
                 console.error('Export failed:', err);
@@ -175,7 +225,11 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                 setIsExporting(false);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45"
+            className={`inline-flex items-center justify-center gap-1.5 min-w-[106px] rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors ${
+              isExporting
+                ? 'bg-emerald-700 ring-2 ring-emerald-300 cursor-wait'
+                : 'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45'
+            }`}
           >
             {isExporting ? (
               <>
@@ -259,6 +313,7 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                             selectedLeadCounts,
                             columnRules: finalLeadColumns,
                             listColumnMappings,
+                            excludedLists,
                           })
                         }
                         className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
@@ -284,6 +339,225 @@ export const Page4FinalLead = memo(function Page4FinalLead({
                   {totals.selected.toLocaleString()}
                 </td>
                 <td className="py-2.5 px-4" />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      {/* Main Cohort Summary Preview (matches Export Summary tab) */}
+      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white p-5 space-y-5">
+        <div className="text-center text-sm font-bold text-[#26105B]">
+          Report Date: {formattedTargetDate}
+        </div>
+
+        {/* Table 1: Last_Served_Year Summary */}
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-xs text-slate-900">
+            <thead>
+              <tr className="bg-[#26105B] text-white font-semibold">
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Last_Served_Year
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Cohort
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Ratio
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Subtotal
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Female
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Second_Main_SBU
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Third_Main_SBU
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  Fourth_Main_SBU
+                </th>
+              </tr>
+            </thead>
+            <tbody className="tabular-nums">
+              {summaryPreview.group1Years.map((m, idx) => (
+                <tr key={m.year} className="hover:bg-slate-50/70">
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">{m.year}</td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.cohort.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {Math.round(m.ratio * 100)}%
+                  </td>
+                  {idx === 0 && (
+                    <td
+                      rowSpan={summaryPreview.group1Years.length}
+                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                    >
+                      {`${summaryPreview.group1Sum.toLocaleString()}\n(${summaryPreview.group1Ratio}%)`}
+                    </td>
+                  )}
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.female.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.secondSbu.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.thirdSbu.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.fourthSbu.toLocaleString()}
+                  </td>
+                </tr>
+              ))}
+              {summaryPreview.group2Years.map((m, idx) => (
+                <tr key={m.year} className="hover:bg-slate-50/70">
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">{m.year}</td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.cohort.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {Math.round(m.ratio * 100)}%
+                  </td>
+                  {idx === 0 && (
+                    <td
+                      rowSpan={summaryPreview.group2Years.length}
+                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                    >
+                      {`${summaryPreview.group2Sum.toLocaleString()}\n(${summaryPreview.group2Ratio}%)`}
+                    </td>
+                  )}
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.female.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.secondSbu.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.thirdSbu.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {m.fourthSbu.toLocaleString()}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot className="tabular-nums">
+              <tr className="bg-[#D9E1F2] font-bold text-slate-950">
+                <td className="border border-slate-900 px-3 py-1.5 text-center">Total</td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.grandTotal.toLocaleString()}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.grandTotal > 0 ? '100%' : '0%'}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.totalFemale.toLocaleString()}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.totalSecondSbu.toLocaleString()}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.totalThirdSbu.toLocaleString()}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.totalFourthSbu.toLocaleString()}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        {/* Table 2: CLM_Mapping Summary */}
+        <div className="overflow-x-auto">
+          <table className="w-auto min-w-[640px] border-collapse text-xs text-slate-900">
+            <thead>
+              <tr className="bg-[#C4D79B] text-slate-950 font-bold">
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap">
+                  CLM_Mapping
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                  2017 - 2021
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                  2022 - 2026
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                  Subtotal
+                </th>
+                <th className="border border-slate-900 px-3 py-1.5 text-left whitespace-nowrap w-28">
+                  Total
+                </th>
+              </tr>
+            </thead>
+            <tbody className="tabular-nums">
+              {summaryPreview.clmGroup1Rows.map((r, idx) => (
+                <tr key={r.clmMapping} className="hover:bg-slate-50/70">
+                  <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
+                    {r.clmMapping}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {r.count17_21.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {r.count22_26.toLocaleString()}
+                  </td>
+                  {idx === 0 && (
+                    <td
+                      rowSpan={summaryPreview.clmGroup1Rows.length}
+                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                    >
+                      {`${summaryPreview.clmGroup1Sum.toLocaleString()}\n(${summaryPreview.clmGroup1Ratio}%)`}
+                    </td>
+                  )}
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {r.total.toLocaleString()}
+                  </td>
+                </tr>
+              ))}
+              {summaryPreview.clmGroup2Rows.map((r, idx) => (
+                <tr key={r.clmMapping} className="hover:bg-slate-50/70">
+                  <td className="border border-slate-900 px-3 py-1.5 text-left font-mono">
+                    {r.clmMapping}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {r.count17_21.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {r.count22_26.toLocaleString()}
+                  </td>
+                  {idx === 0 && (
+                    <td
+                      rowSpan={summaryPreview.clmGroup2Rows.length}
+                      className="border border-slate-900 px-3 py-1.5 text-center font-bold align-middle whitespace-pre-line"
+                    >
+                      {`${summaryPreview.clmGroup2Sum.toLocaleString()}\n(${summaryPreview.clmGroup2Ratio}%)`}
+                    </td>
+                  )}
+                  <td className="border border-slate-900 px-3 py-1.5 text-center">
+                    {r.total.toLocaleString()}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot className="tabular-nums">
+              <tr className="bg-[#D9E1F2] font-bold text-slate-950">
+                <td className="border border-slate-900 px-3 py-1.5 text-center">Total</td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.clmTotal17_21.toLocaleString()}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.clmTotal22_26.toLocaleString()}
+                </td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center"></td>
+                <td className="border border-slate-900 px-3 py-1.5 text-center">
+                  {summaryPreview.clmGrandTotal.toLocaleString()}
+                </td>
               </tr>
             </tfoot>
           </table>

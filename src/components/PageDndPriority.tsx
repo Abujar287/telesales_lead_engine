@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { Download, Search, ShieldAlert, Table2 } from 'lucide-react';
+import { Download, Loader2, ShieldAlert } from 'lucide-react';
 import { computeDndPriority } from '../lib/clientProcessor';
 import { exportDndPriorityDataToCsv } from '../lib/dndPriority';
 import type { CallDetailsFilterConfig, CustomPathDefinition } from '../types';
@@ -10,35 +10,19 @@ interface PageDndPriorityProps {
   dataVersion: number;
 }
 
-type ViewMode = 'master' | 'columns';
-
 export const PageDndPriority = memo(function PageDndPriority({
   filters,
   customPaths = [],
   dataVersion,
 }: PageDndPriorityProps) {
-  const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
-  const [viewMode, setViewMode] = useState<ViewMode>('master');
+  const [isExporting, setIsExporting] = useState(false);
   const pageSize = 50;
 
   const priorityData = useMemo(() => {
     void dataVersion;
     return computeDndPriority(filters, customPaths);
   }, [filters, customPaths, dataVersion]);
-
-  const filteredMasterRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return priorityData.masterRows;
-    const digitsQ = q.replace(/\D/g, '');
-    const strippedZeroQ = digitsQ.startsWith('0') ? digitsQ.replace(/^0+/, '') : digitsQ;
-    return priorityData.masterRows.filter(
-      (r) =>
-        r.msisdn.toLowerCase().includes(q) ||
-        (strippedZeroQ.length > 0 && r.msisdn.includes(strippedZeroQ)) ||
-        r.dndStatus.toLowerCase().includes(q)
-    );
-  }, [priorityData.masterRows, searchQuery]);
 
   const maxColumnRows = useMemo(
     () =>
@@ -52,14 +36,8 @@ export const PageDndPriority = memo(function PageDndPriority({
     [priorityData]
   );
 
-  const activeTotalCount = viewMode === 'master' ? filteredMasterRows.length : maxColumnRows;
-  const totalPages = Math.max(1, Math.ceil(activeTotalCount / pageSize));
+  const totalPages = Math.max(1, Math.ceil(maxColumnRows / pageSize));
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
-
-  const paginatedMasterRows = useMemo(() => {
-    const start = (safePage - 1) * pageSize;
-    return filteredMasterRows.slice(start, start + pageSize);
-  }, [filteredMasterRows, safePage, pageSize]);
 
   const paginatedColumnIndices = useMemo(() => {
     const start = (safePage - 1) * pageSize;
@@ -68,6 +46,23 @@ export const PageDndPriority = memo(function PageDndPriority({
     for (let i = start; i < end; i++) out.push(i);
     return out;
   }, [maxColumnRows, safePage, pageSize]);
+
+  const handleExportCsv = async () => {
+    if (isExporting || priorityData.masterRows.length === 0) return;
+    setIsExporting(true);
+    try {
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => setTimeout(resolve, 25));
+        } else {
+          setTimeout(resolve, 25);
+        }
+      });
+      exportDndPriorityDataToCsv(priorityData);
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -82,49 +77,28 @@ export const PageDndPriority = memo(function PageDndPriority({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('master');
-                setCurrentPage(1);
-              }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                viewMode === 'master'
-                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Combined Master
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('columns');
-                setCurrentPage(1);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                viewMode === 'columns'
-                  ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Column Layout</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={priorityData.masterRows.length === 0}
-            onClick={() => exportDndPriorityDataToCsv(priorityData)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition-colors"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export CSV</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={isExporting || priorityData.masterRows.length === 0}
+          onClick={() => void handleExportCsv()}
+          className={`inline-flex items-center justify-center gap-1.5 min-w-[116px] rounded-lg border px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors ${
+            isExporting
+              ? 'border-emerald-700 bg-emerald-700 ring-2 ring-emerald-300 cursor-wait'
+              : 'border-emerald-300 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50'
+          }`}
+        >
+          {isExporting ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>Exporting...</span>
+            </>
+          ) : (
+            <>
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Export CSV</span>
+            </>
+          )}
+        </button>
       </div>
 
       {/* Category Breakdown Cards */}
@@ -138,31 +112,31 @@ export const PageDndPriority = memo(function PageDndPriority({
           </div>
           <div className="space-y-1.5 text-xs text-slate-600 font-mono">
             <div className="flex justify-between">
-              <span>P1 · kam:</span>
+              <span>P1 · kam</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.systemDnd.priority1Kam.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>P2 · metabase_dnd:</span>
+              <span>P2 · metabase_dnd</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.systemDnd.priority2Metabase.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>P3 · manual_gsheet:</span>
+              <span>P3 · manual_gsheet</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.systemDnd.priority3ManualGsheet.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>P3 · manual_xlsx:</span>
+              <span>P3 · manual_xlsx</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.systemDnd.priority3ManualXlsx.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>P4 · recent_ordered:</span>
+              <span>P4 · recent_ordered</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.systemDnd.priority4RecentOrdered.length.toLocaleString()}
               </span>
@@ -179,13 +153,13 @@ export const PageDndPriority = memo(function PageDndPriority({
           </div>
           <div className="space-y-1.5 text-xs text-slate-600 font-mono">
             <div className="flex justify-between">
-              <span>acquisition_ans ({priorityData.dayLabels.acquisitionAnsDays}d):</span>
+              <span>acquisition_ans ({priorityData.dayLabels.acquisitionAnsDays}d)</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.acquisitionDnd.acquisitionAns.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>acquisition_dial ({priorityData.dayLabels.acquisitionDialDays}d):</span>
+              <span>acquisition_dial ({priorityData.dayLabels.acquisitionDialDays}d)</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.acquisitionDnd.acquisitionDial.length.toLocaleString()}
               </span>
@@ -202,13 +176,13 @@ export const PageDndPriority = memo(function PageDndPriority({
           </div>
           <div className="space-y-1.5 text-xs text-slate-600 font-mono">
             <div className="flex justify-between">
-              <span>retention_ans ({priorityData.dayLabels.retentionAnsDays}d):</span>
+              <span>retention_ans ({priorityData.dayLabels.retentionAnsDays}d)</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.retentionDnd.retentionAns.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>retention_dial ({priorityData.dayLabels.retentionDialDays}d):</span>
+              <span>retention_dial ({priorityData.dayLabels.retentionDialDays}d)</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.retentionDnd.retentionDial.length.toLocaleString()}
               </span>
@@ -225,25 +199,25 @@ export const PageDndPriority = memo(function PageDndPriority({
           </div>
           <div className="space-y-1.5 text-xs text-slate-600 font-mono">
             <div className="flex justify-between">
-              <span>ordered_customer:</span>
+              <span>ordered_customer</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.acquisitionExtraDnd.orderedCustomer.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>extra_dnd_list_lead:</span>
+              <span>extra_dnd_list_lead</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.acquisitionExtraDnd.extraDndListLead.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>out_of_area:</span>
+              <span>out_of_area</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.acquisitionExtraDnd.outOfArea.length.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>never_ans_list:</span>
+              <span>never_ans_list</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 {priorityData.acquisitionExtraDnd.neverAnsList.length.toLocaleString()}
               </span>
@@ -252,129 +226,69 @@ export const PageDndPriority = memo(function PageDndPriority({
         </div>
       </div>
 
-      {/* Data Table */}
+      {/* Column Layout Table */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-slate-950">
-              {viewMode === 'master' ? 'Combined Master Table' : 'DND Priority Sheet Layout'}
+              DND Priority Sheet Layout
             </span>
             <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs font-semibold text-slate-700 tabular-nums">
-              {activeTotalCount.toLocaleString()} rows
+              {maxColumnRows.toLocaleString()} rows
             </span>
           </div>
-
-          {viewMode === 'master' && (
-            <div className="relative w-full sm:w-72">
-              <Search
-                className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentPage(1);
-                }}
-                placeholder="Search MSISDN or status..."
-                aria-label="Search MSISDN or status"
-                className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          )}
         </div>
 
         <div className="overflow-x-auto">
-          {viewMode === 'master' ? (
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-100/70 text-slate-700 font-semibold font-mono">
-                  <th className="py-2.5 px-4 w-16">#</th>
-                  <th className="py-2.5 px-4">MSISDN</th>
-                  <th className="py-2.5 px-4">dnd_status</th>
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-[#26105B] text-white font-semibold font-mono">
+                <th className="py-2 px-3 border-r border-white/15">system_dnd</th>
+                <th className="py-2 px-3 border-r border-white/15">acquisition_dnd</th>
+                <th className="py-2 px-3 border-r border-white/15">retention_dnd</th>
+                <th className="py-2 px-3 border-r border-white/15">acquisition_extra_dnd</th>
+                <th className="py-2 px-3 border-r border-white/15 bg-slate-100 text-slate-400 w-4"></th>
+                <th className="py-2 px-3 border-r border-white/15">MSISDN</th>
+                <th className="py-2 px-3">dnd_status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 font-mono">
+              {paginatedColumnIndices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-400 font-sans text-xs">
+                    No DND data loaded yet. Load files in Import Data and click Process.
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {paginatedMasterRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-8 text-center text-slate-400 font-sans text-xs">
-                      {priorityData.masterRows.length === 0
-                        ? 'No DND data loaded yet. Load files in Import Data and click Process.'
-                        : 'No records found matching your search.'}
-                    </td>
-                  </tr>
-                ) : (
-                  paginatedMasterRows.map((row, idx) => {
-                    const absoluteIdx = (safePage - 1) * pageSize + idx + 1;
-                    return (
-                      <tr key={`${row.msisdn}_${row.dndStatus}_${idx}`} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-4 text-slate-400 text-[11px] tabular-nums">
-                          {absoluteIdx}
-                        </td>
-                        <td className="py-2 px-4 font-bold text-slate-900">{row.msisdn}</td>
-                        <td className="py-2 px-4">
-                          <span className="rounded bg-blue-50 border border-blue-200 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
-                            {row.dndStatus}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          ) : (
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-[#26105B] text-white font-semibold font-mono">
-                  <th className="py-2 px-3 border-r border-white/15">system_dnd</th>
-                  <th className="py-2 px-3 border-r border-white/15">acquisition_dnd</th>
-                  <th className="py-2 px-3 border-r border-white/15">retention_dnd</th>
-                  <th className="py-2 px-3 border-r border-white/15">acquisition_extra_dnd</th>
-                  <th className="py-2 px-3 border-r border-white/15 bg-slate-100 text-slate-400 w-4"></th>
-                  <th className="py-2 px-3 border-r border-white/15">MSISDN</th>
-                  <th className="py-2 px-3">dnd_status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {paginatedColumnIndices.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400 font-sans text-xs">
-                      No DND data loaded yet. Load files in Import Data and click Process.
-                    </td>
-                  </tr>
-                ) : (
-                  paginatedColumnIndices.map((rowIdx) => {
-                    const m = priorityData.masterRows[rowIdx];
-                    return (
-                      <tr key={rowIdx} className="hover:bg-slate-50/70">
-                        <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
-                          {priorityData.systemDnd.allUnique[rowIdx] ?? ''}
-                        </td>
-                        <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
-                          {priorityData.acquisitionDnd.allUnique[rowIdx] ?? ''}
-                        </td>
-                        <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
-                          {priorityData.retentionDnd.allUnique[rowIdx] ?? ''}
-                        </td>
-                        <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
-                          {priorityData.acquisitionExtraDnd.allUnique[rowIdx] ?? ''}
-                        </td>
-                        <td className="py-1.5 px-3 border-r border-slate-100 bg-slate-50"></td>
-                        <td className="py-1.5 px-3 border-r border-slate-100 font-semibold text-slate-900">
-                          {m ? m.msisdn : ''}
-                        </td>
-                        <td className="py-1.5 px-3 text-blue-800">
-                          {m ? m.dndStatus : ''}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          )}
+              ) : (
+                paginatedColumnIndices.map((rowIdx) => {
+                  const m = priorityData.masterRows[rowIdx];
+                  return (
+                    <tr key={rowIdx} className="hover:bg-slate-50/70">
+                      <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
+                        {priorityData.systemDnd.allUnique[rowIdx] ?? ''}
+                      </td>
+                      <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
+                        {priorityData.acquisitionDnd.allUnique[rowIdx] ?? ''}
+                      </td>
+                      <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
+                        {priorityData.retentionDnd.allUnique[rowIdx] ?? ''}
+                      </td>
+                      <td className="py-1.5 px-3 border-r border-slate-100 text-slate-800">
+                        {priorityData.acquisitionExtraDnd.allUnique[rowIdx] ?? ''}
+                      </td>
+                      <td className="py-1.5 px-3 border-r border-slate-100 bg-slate-50"></td>
+                      <td className="py-1.5 px-3 border-r border-slate-100 font-semibold text-slate-900">
+                        {m ? m.msisdn : ''}
+                      </td>
+                      <td className="py-1.5 px-3 text-blue-800">
+                        {m ? m.dndStatus : ''}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
 
         {totalPages > 1 && (
