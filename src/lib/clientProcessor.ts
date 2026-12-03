@@ -4173,18 +4173,46 @@ export async function exportFinalLeadToXlsx(
     right: { style: 'thin', color: { argb: 'FF000000' } },
   };
 
-  const dataFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: 10.5 };
-  const dataAlignment: Partial<ExcelJS.Alignment> = {
-    vertical: 'middle',
-    horizontal: 'center',
-    wrapText: false,
-  };
+  const leftAlignNormSet = new Set<string>([
+    'gender',
+    'mainsbu',
+    'secondmainsbu',
+    '2ndmainsbu',
+    '2ndsbu',
+    'thirdmainsbu',
+    '3rdmainsbu',
+    '3rdsbu',
+    'fourthmainsbu',
+    '4thmainsbu',
+    '4thsbu',
+    'lastservedlocation',
+    'customerstatusdetails',
+    'clmmapping',
+    'subleadmapping',
+    'leadmapping',
+    'preferredservedday',
+    'timeperiod',
+    'mainmedia',
+    'avgordergapdaysmapping',
+    'mainservices',
+    'cleaningavgordergapdays',
+    'beautyavgordergapdays',
+    'team',
+    'logic',
+    'leadstatus',
+    'mastercity',
+  ]);
 
-  type ColDataType = 'int' | 'float' | 'string';
-  const colDataTypes: ColDataType[] = [];
   const colNormNames = combined.columns.map((c) =>
     c.toLowerCase().trim().replace(/[\s_-]+/g, '')
   );
+
+  const colLeftAligned = colNormNames.map((norm: string) => leftAlignNormSet.has(norm));
+
+  const dataFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: 10.5 };
+
+  type ColDataType = 'int' | 'float' | 'string';
+  const colDataTypes: ColDataType[] = [];
 
   for (let c = 0; c < numCols; c++) {
     const norm = colNormNames[c];
@@ -4281,8 +4309,16 @@ export async function exportFinalLeadToXlsx(
       const dataRow = wsMainCohort.addRow(rowValues);
       dataRow.height = 14.4;
       dataRow.font = dataFont;
-      dataRow.alignment = dataAlignment;
       dataRow.border = borderMainCohort;
+      for (let c = 1; c <= numCols; c++) {
+        const cell = dataRow.getCell(c);
+        const isLeft = colLeftAligned[c - 1];
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: isLeft ? 'left' : 'center',
+          wrapText: false,
+        };
+      }
     }
   }
 
