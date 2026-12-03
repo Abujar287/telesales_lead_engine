@@ -497,7 +497,9 @@ export function parseMappingsWorkbook(
         selectedLeadsCount++;
       }
     }
-    nextSelectedLeadCounts = parsedSelected;
+    if (selectedLeadsCount > 0) {
+      nextSelectedLeadCounts = parsedSelected;
+    }
   }
 
   let nextFinalLeadColumns: FinalLeadColumnRule[] | undefined;
@@ -534,7 +536,9 @@ export function parseMappingsWorkbook(
       });
       finalLeadColumnsCount++;
     }
-    nextFinalLeadColumns = parsedCols;
+    if (finalLeadColumnsCount > 0) {
+      nextFinalLeadColumns = parsedCols;
+    }
   }
 
   let nextListColumnMappings: ListColumnMappingMap | undefined;
@@ -563,7 +567,9 @@ export function parseMappingsWorkbook(
         parsedMap[listId] = rowMap;
       }
     }
-    nextListColumnMappings = parsedMap;
+    if (listColumnMappingsCount > 0) {
+      nextListColumnMappings = parsedMap;
+    }
   }
 
   return {

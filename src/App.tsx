@@ -651,6 +651,11 @@ export default function App() {
 
         let loadedPaths = paths;
         let loadedCustomPaths = customPaths;
+        let loadedDndMappings = dndMappings;
+        let loadedCallFilters = callDetailsFilters;
+        let loadedSelectedLeadCounts = selectedLeadCounts;
+        let loadedFinalLeadColumns = finalLeadColumns;
+        let loadedListColumnMappings = listColumnMappings;
         let pathsChanged = false;
         let serverNeedsSync = false;
 
@@ -661,7 +666,7 @@ export default function App() {
           pathsChanged = true;
           setPaths(mergedPaths);
           saveLocalPaths(mergedPaths);
-        } else if (hasLocalPaths) {
+        } else if (hasLocalPaths && !data.paths) {
           serverNeedsSync = true;
         }
 
@@ -683,16 +688,19 @@ export default function App() {
         }
 
         const hasLocalDnd = Boolean(window.localStorage.getItem(LOCAL_STORAGE_DND_MAPPINGS_KEY));
-        if (data.dndMappings && Object.keys(data.dndMappings).length > 0 && !hasLocalDnd) {
+        const serverDndCount = data.dndMappings ? Object.keys(data.dndMappings).length : 0;
+        if (serverDndCount > 0 && !hasLocalDnd && data.dndMappings) {
           const normalizedDnd = normalizeDndMappings(data.dndMappings);
+          loadedDndMappings = normalizedDnd;
           setDndMappings(normalizedDnd);
           saveDndMappings(normalizedDnd);
-        } else if (hasLocalDnd) {
+        } else if (hasLocalDnd && serverDndCount === 0) {
           serverNeedsSync = true;
         }
 
         const hasLocalFilters = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CALL_FILTERS_KEY));
         if (data.callDetailsFilters && !hasLocalFilters) {
+          loadedCallFilters = data.callDetailsFilters;
           setCallDetailsFilters(data.callDetailsFilters);
           saveCallDetailsFilters(data.callDetailsFilters);
         } else if (hasLocalFilters && !data.callDetailsFilters) {
@@ -705,6 +713,7 @@ export default function App() {
           : 0;
         if (localSelectedCount === 0 && serverSelectedCount > 0 && data.selectedLeadCounts) {
           const normalizedSel = normalizeSelectedLeadCounts(data.selectedLeadCounts);
+          loadedSelectedLeadCounts = normalizedSel;
           setSelectedLeadCounts(normalizedSel);
           saveSelectedLeadCounts(normalizedSel);
         } else if (localSelectedCount > 0 && serverSelectedCount === 0) {
@@ -717,6 +726,7 @@ export default function App() {
           : 0;
         if (localFinalColsCount === 0 && serverFinalColsCount > 0 && data.finalLeadColumns) {
           const normalizedCols = normalizeFinalLeadColumns(data.finalLeadColumns);
+          loadedFinalLeadColumns = normalizedCols;
           setFinalLeadColumns(normalizedCols);
           saveFinalLeadColumns(normalizedCols);
         } else if (localFinalColsCount > 0 && serverFinalColsCount === 0) {
@@ -729,6 +739,7 @@ export default function App() {
           : 0;
         if (localListColsCount === 0 && serverListColsCount > 0 && data.listColumnMappings) {
           const normalizedListCols = normalizeListColumnMappings(data.listColumnMappings);
+          loadedListColumnMappings = normalizedListCols;
           setListColumnMappings(normalizedListCols);
           saveListColumnMappings(normalizedListCols);
         } else if (localListColsCount > 0 && serverListColsCount === 0) {
@@ -739,11 +750,11 @@ export default function App() {
           void persistConfigToServer({
             paths: loadedPaths,
             customPaths: loadedCustomPaths,
-            dndMappings,
-            callDetailsFilters,
-            selectedLeadCounts,
-            finalLeadColumns,
-            listColumnMappings,
+            dndMappings: loadedDndMappings,
+            callDetailsFilters: loadedCallFilters,
+            selectedLeadCounts: loadedSelectedLeadCounts,
+            finalLeadColumns: loadedFinalLeadColumns,
+            listColumnMappings: loadedListColumnMappings,
           });
         }
       } catch {
@@ -757,21 +768,27 @@ export default function App() {
   }, []);
 
   const handleChangeSelectedLeadCount = useCallback((clmId: ClmMappingId, count: number) => {
-    setSelectedLeadCounts((prev) => {
-      const next: SelectedLeadCountMap = { ...prev };
-      if (count > 0) {
-        next[clmId] = Math.floor(count);
-      } else {
-        delete next[clmId];
-      }
-      saveSelectedLeadCounts(next);
-      void persistConfigToServer({ selectedLeadCounts: next });
-      return next;
-    });
+    const next: SelectedLeadCountMap = { ...latestMappingSnapshotRef.current.selectedLeadCounts };
+    if (count > 0) {
+      next[clmId] = Math.floor(count);
+    } else {
+      delete next[clmId];
+    }
+    latestMappingSnapshotRef.current = {
+      ...latestMappingSnapshotRef.current,
+      selectedLeadCounts: next,
+    };
+    setSelectedLeadCounts(next);
+    saveSelectedLeadCounts(next);
+    void persistConfigToServer({ selectedLeadCounts: next });
   }, []);
 
   const handleBulkChangeSelectedLeadCounts = useCallback((nextCounts: SelectedLeadCountMap) => {
     const normalized = normalizeSelectedLeadCounts(nextCounts);
+    latestMappingSnapshotRef.current = {
+      ...latestMappingSnapshotRef.current,
+      selectedLeadCounts: normalized,
+    };
     setSelectedLeadCounts(normalized);
     saveSelectedLeadCounts(normalized);
     void persistConfigToServer({ selectedLeadCounts: normalized });
@@ -779,29 +796,36 @@ export default function App() {
 
   const handleChangeListColumnMappingCell = useCallback(
     (listName: ReadyLeadListId, targetCol: string, sourceCol: string) => {
-      setListColumnMappings((prev) => {
-        const prevRow = { ...(prev[listName] ?? {}) };
-        if (sourceCol) {
-          prevRow[targetCol] = sourceCol;
-        } else {
-          delete prevRow[targetCol];
-        }
-        const next: ListColumnMappingMap = { ...prev };
-        if (Object.keys(prevRow).length > 0) {
-          next[listName] = prevRow;
-        } else {
-          delete next[listName];
-        }
-        saveListColumnMappings(next);
-        void persistConfigToServer({ listColumnMappings: next });
-        return next;
-      });
+      const prev = latestMappingSnapshotRef.current.listColumnMappings;
+      const prevRow = { ...(prev[listName] ?? {}) };
+      if (sourceCol) {
+        prevRow[targetCol] = sourceCol;
+      } else {
+        delete prevRow[targetCol];
+      }
+      const next: ListColumnMappingMap = { ...prev };
+      if (Object.keys(prevRow).length > 0) {
+        next[listName] = prevRow;
+      } else {
+        delete next[listName];
+      }
+      latestMappingSnapshotRef.current = {
+        ...latestMappingSnapshotRef.current,
+        listColumnMappings: next,
+      };
+      setListColumnMappings(next);
+      saveListColumnMappings(next);
+      void persistConfigToServer({ listColumnMappings: next });
     },
     []
   );
 
   const handleBulkReplaceListColumnMappings = useCallback((nextMappings: ListColumnMappingMap) => {
     const normalized = normalizeListColumnMappings(nextMappings);
+    latestMappingSnapshotRef.current = {
+      ...latestMappingSnapshotRef.current,
+      listColumnMappings: normalized,
+    };
     setListColumnMappings(normalized);
     saveListColumnMappings(normalized);
     void persistConfigToServer({ listColumnMappings: normalized });

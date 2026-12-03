@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Check,
+  CheckCircle2,
   Columns3,
   Download,
   FolderOpen,
@@ -362,14 +362,14 @@ export function ImportDataToolbar({
             onClick={onProcess}
             className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 ${
               isCompletedForSelection && !isProcessing
-                ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                ? 'border border-emerald-600 bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-200 hover:bg-emerald-700'
                 : 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
             }`}
           >
             {isProcessing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : isCompletedForSelection ? (
-              <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-white" aria-hidden="true" />
             ) : (
               <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             )}
@@ -377,7 +377,7 @@ export function ImportDataToolbar({
               {isProcessing
                 ? 'Processing...'
                 : isCompletedForSelection
-                ? 'Processed'
+                ? 'Process Done'
                 : 'Process'}
             </span>
           </button>

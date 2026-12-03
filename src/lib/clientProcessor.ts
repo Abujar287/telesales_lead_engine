@@ -2854,11 +2854,15 @@ function projectStandardColumnsForResult(
   columnMapping?: Record<string, string>
 ): { columns: string[]; rowTuples: string[][]; indices: Int32Array | null } {
   const outColumns = [...STANDARD_LEAD_COLUMNS];
-  const srcColIndices = outColumns.map((stdCol) => {
+  const literalValues = new Array<string | null>(outColumns.length).fill(null);
+  const srcColIndices = outColumns.map((stdCol, idxPos) => {
     const explicit = columnMapping?.[stdCol]?.trim();
     if (explicit === COLUMN_MAPPING_NONE_SENTINEL) return -1;
     if (explicit) {
-      return resolveColumnIndexByName(res.columns, res.rowTuples, explicit, false);
+      const colIdx = resolveColumnIndexByName(res.columns, res.rowTuples, explicit, false);
+      if (colIdx >= 0) return colIdx;
+      literalValues[idxPos] = explicit;
+      return -1;
     }
     if (stdCol === 'CLM_Mapping') {
       const leadMapIdx = resolveColumnIndexByName(res.columns, res.rowTuples, 'lead_mapping', false);
@@ -2876,7 +2880,8 @@ function projectStandardColumnsForResult(
     const outTuple = new Array<string>(colCount);
     for (let c = 0; c < colCount; c++) {
       const idx = srcColIndices[c];
-      outTuple[c] = idx >= 0 ? srcTuple[idx] ?? '' : '';
+      const lit = literalValues[c];
+      outTuple[c] = idx >= 0 ? srcTuple[idx] ?? '' : lit !== null ? lit : '';
     }
     projectedTuples[i] = outTuple;
   }
@@ -3777,6 +3782,7 @@ export function buildFinalLeadCombinedRows(
     string,
     {
       ruleColIndices: number[];
+      ruleLiteralOverrides: Array<string | null>;
       needsAutoCompute: boolean;
       retYearIdx: number;
       retServedIdx: number;
@@ -3819,7 +3825,8 @@ export function buildFinalLeadCombinedRows(
 
       const listMap = listColumnMappings?.[seg.listName];
       let phoneFallbackIdx: number | null = null;
-      const ruleColIndices = effectiveRules.map((rule) => {
+      const ruleLiteralOverrides = new Array<string | null>(effectiveRules.length).fill(null);
+      const ruleColIndices = effectiveRules.map((rule, rulePos) => {
         const rawSrc = rule.sourceColumn.trim();
         if (!rawSrc) return -1;
         if (rawSrc === FINAL_LEAD_META_COLUMNS.LIST_NAME) return -2;
@@ -3864,6 +3871,10 @@ export function buildFinalLeadCombinedRows(
           }
           if (phoneFallbackIdx >= 0) return phoneFallbackIdx;
         }
+        if (explicitOverride) {
+          ruleLiteralOverrides[rulePos] = explicitOverride;
+          return -9;
+        }
         return -1;
       });
 
@@ -3888,11 +3899,11 @@ export function buildFinalLeadCombinedRows(
             : resolveColumnIndexByName(ds.columns, ds.rowTuples, 'Lifetime_Served', true);
       }
 
-      plan = { ruleColIndices, needsAutoCompute, retYearIdx, retServedIdx };
+      plan = { ruleColIndices, ruleLiteralOverrides, needsAutoCompute, retYearIdx, retServedIdx };
       schemaPlanCache.set(schemaKey, plan);
     }
 
-    const { ruleColIndices, needsAutoCompute, retYearIdx, retServedIdx } = plan;
+    const { ruleColIndices, ruleLiteralOverrides, needsAutoCompute, retYearIdx, retServedIdx } = plan;
 
     const ruleDefaults = effectiveRules.map((rule) =>
       resolveTemplateValue(rule.defaultValue ?? '', {
@@ -3925,6 +3936,8 @@ export function buildFinalLeadCombinedRows(
         if (srcIdx >= 0) {
           const val = srcTuple[srcIdx] ?? '';
           outTuple[c] = val !== '' ? val : ruleDefaults[c];
+        } else if (srcIdx === -9) {
+          outTuple[c] = ruleLiteralOverrides[c] ?? ruleDefaults[c];
         } else if (srcIdx === -1) {
           outTuple[c] = ruleDefaults[c];
         } else if (srcIdx === -2) {
