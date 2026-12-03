@@ -56,6 +56,7 @@ import type {
   CallDetailsFilterConfig,
   ClmMappingId,
   CustomPathDefinition,
+  DateRangeRule,
   FinalLeadColumnRule,
   LeadDndMappingMap,
   ListColumnMappingMap,
@@ -90,47 +91,107 @@ function createDefaultCallFilters(): CallDetailsFilterConfig {
   const today = getTodayIsoLocal();
   return {
     acquisition: {
-      acquisition_dial: { days: 14, startDate: subtractDaysIso(today, 14), endDate: today },
-      acquisition_ans: { days: 30, startDate: subtractDaysIso(today, 30), endDate: today },
+      acquisition_dial: {
+        days: 14,
+        startDate: subtractDaysIso(today, 14),
+        endDate: today,
+        isCustomEndDate: false,
+      },
+      acquisition_ans: {
+        days: 30,
+        startDate: subtractDaysIso(today, 30),
+        endDate: today,
+        isCustomEndDate: false,
+      },
     },
     retention: {
-      dial: { days: 7, startDate: subtractDaysIso(today, 7), endDate: today },
-      answer: { days: 45, startDate: subtractDaysIso(today, 45), endDate: today },
+      retention_dial: {
+        days: 7,
+        startDate: subtractDaysIso(today, 7),
+        endDate: today,
+        isCustomEndDate: false,
+      },
+      retention_ans: {
+        days: 45,
+        startDate: subtractDaysIso(today, 45),
+        endDate: today,
+        isCustomEndDate: false,
+      },
+    },
+  };
+}
+
+function normalizeDateRangeRule(
+  rawRule: unknown,
+  fallbackDays: number,
+  today: string
+): DateRangeRule | null {
+  if (!rawRule || typeof rawRule !== 'object') return null;
+  const obj = rawRule as Record<string, unknown>;
+  const rawDays = Number(obj.days);
+  const days = Number.isFinite(rawDays)
+    ? Math.max(0, Math.min(3650, Math.floor(rawDays)))
+    : fallbackDays;
+  const startDate = typeof obj.startDate === 'string' ? obj.startDate.trim() : '';
+  const endDate = typeof obj.endDate === 'string' ? obj.endDate.trim() : '';
+  const isCustomEndDate = obj.isCustomEndDate === true;
+
+  if (
+    isCustomEndDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(startDate) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(endDate)
+  ) {
+    return {
+      days,
+      startDate,
+      endDate,
+      isCustomEndDate: true,
+    };
+  }
+
+  return {
+    days,
+    startDate: subtractDaysIso(today, days),
+    endDate: today,
+    isCustomEndDate: false,
+  };
+}
+
+function normalizeCallDetailsFilters(raw: unknown): CallDetailsFilterConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const acq = rec.acquisition as Record<string, unknown> | undefined;
+  const ret = rec.retention as Record<string, unknown> | undefined;
+  if (!acq || !ret) return null;
+
+  const today = getTodayIsoLocal();
+  const acqDial = normalizeDateRangeRule(acq.acquisition_dial, 14, today);
+  const acqAns = normalizeDateRangeRule(acq.acquisition_ans, 30, today);
+  const retDial = normalizeDateRangeRule(ret.retention_dial ?? ret.dial, 7, today);
+  const retAns = normalizeDateRangeRule(ret.retention_ans ?? ret.answer, 45, today);
+
+  if (!acqDial || !acqAns || !retDial || !retAns) return null;
+
+  return {
+    acquisition: {
+      acquisition_dial: acqDial,
+      acquisition_ans: acqAns,
+    },
+    retention: {
+      retention_dial: retDial,
+      retention_ans: retAns,
     },
   };
 }
 
 function loadCallDetailsFilters(): CallDetailsFilterConfig {
-  const persisted = DEFAULT_CALL_DETAILS_FILTERS;
   const fallback =
-    persisted?.acquisition?.acquisition_dial?.startDate &&
-    persisted?.acquisition?.acquisition_ans?.startDate &&
-    persisted?.retention?.dial?.startDate &&
-    persisted?.retention?.answer?.startDate
-      ? persisted
-      : createDefaultCallFilters();
+    normalizeCallDetailsFilters(DEFAULT_CALL_DETAILS_FILTERS) ?? createDefaultCallFilters();
   try {
     const raw = window.localStorage.getItem(LOCAL_STORAGE_CALL_FILTERS_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<CallDetailsFilterConfig>;
-    if (
-      parsed?.acquisition?.acquisition_dial?.startDate &&
-      parsed?.acquisition?.acquisition_ans?.startDate &&
-      parsed?.retention?.dial?.startDate &&
-      parsed?.retention?.answer?.startDate
-    ) {
-      return {
-        acquisition: {
-          acquisition_dial: parsed.acquisition.acquisition_dial,
-          acquisition_ans: parsed.acquisition.acquisition_ans,
-        },
-        retention: {
-          dial: parsed.retention.dial,
-          answer: parsed.retention.answer,
-        },
-      };
-    }
-    return fallback;
+    const parsed = JSON.parse(raw);
+    return normalizeCallDetailsFilters(parsed) ?? fallback;
   } catch {
     return fallback;
   }
@@ -708,9 +769,12 @@ export default function App() {
 
         const hasLocalFilters = Boolean(window.localStorage.getItem(LOCAL_STORAGE_CALL_FILTERS_KEY));
         if (data.callDetailsFilters && !hasLocalFilters) {
-          loadedCallFilters = data.callDetailsFilters;
-          setCallDetailsFilters(data.callDetailsFilters);
-          saveCallDetailsFilters(data.callDetailsFilters);
+          const normalizedFilters = normalizeCallDetailsFilters(data.callDetailsFilters);
+          if (normalizedFilters) {
+            loadedCallFilters = normalizedFilters;
+            setCallDetailsFilters(normalizedFilters);
+            saveCallDetailsFilters(normalizedFilters);
+          }
         } else if (hasLocalFilters && !data.callDetailsFilters) {
           serverNeedsSync = true;
         }
@@ -1163,7 +1227,9 @@ export default function App() {
       const nextDndMappings = parsed.dndMappings
         ? { ...dndMappings, ...normalizeDndMappings(parsed.dndMappings) }
         : dndMappings;
-      const nextCallFilters = parsed.callDetailsFilters ?? callDetailsFilters;
+      const nextCallFilters = parsed.callDetailsFilters
+        ? (normalizeCallDetailsFilters(parsed.callDetailsFilters) ?? callDetailsFilters)
+        : callDetailsFilters;
       const nextSelectedLeadCounts = parsed.selectedLeadCounts
         ? normalizeSelectedLeadCounts(parsed.selectedLeadCounts)
         : selectedLeadCounts;

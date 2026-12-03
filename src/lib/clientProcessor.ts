@@ -2177,7 +2177,7 @@ function buildFiltersKey(filters?: CallDetailsFilterConfig): string {
   if (!filters) return 'static';
   const a = filters.acquisition;
   const r = filters.retention;
-  return `${a.acquisition_dial.startDate}:${a.acquisition_dial.endDate}|${a.acquisition_ans.startDate}:${a.acquisition_ans.endDate}|${r.dial.startDate}:${r.dial.endDate}|${r.answer.startDate}:${r.answer.endDate}`;
+  return `${a.acquisition_dial.startDate}:${a.acquisition_dial.endDate}|${a.acquisition_ans.startDate}:${a.acquisition_ans.endDate}|${r.retention_dial.startDate}:${r.retention_dial.endDate}|${r.retention_ans.startDate}:${r.retention_ans.endDate}`;
 }
 
 function getFilteredLeadDatasetInternal(
@@ -5711,10 +5711,10 @@ export function computeClientMsisdnLists(
     const acqDialEnd = filters.acquisition.acquisition_dial.endDate;
     const acqAnsStart = filters.acquisition.acquisition_ans.startDate;
     const acqAnsEnd = filters.acquisition.acquisition_ans.endDate;
-    const retDialStart = filters.retention.dial.startDate;
-    const retDialEnd = filters.retention.dial.endDate;
-    const retAnsStart = filters.retention.answer.startDate;
-    const retAnsEnd = filters.retention.answer.endDate;
+    const retDialStart = filters.retention.retention_dial.startDate;
+    const retDialEnd = filters.retention.retention_dial.endDate;
+    const retAnsStart = filters.retention.retention_ans.startDate;
+    const retAnsEnd = filters.retention.retention_ans.endDate;
     const hasDate = cachedCallHasDateCol;
 
     for (let i = 0; i < cachedCallRecords.length; i++) {
@@ -5756,8 +5756,8 @@ export function computeClientMsisdnLists(
   const callSpecs: Array<{ id: DndListId; label: string }> = [
     { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.acquisition_dial.days}d)` },
     { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.acquisition_ans.days}d)` },
-    { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.dial.days}d)` },
-    { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.answer.days}d)` },
+    { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.retention_dial.days}d)` },
+    { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.retention_ans.days}d)` },
   ];
 
   for (const cs of callSpecs) {

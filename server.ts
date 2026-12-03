@@ -198,16 +198,21 @@ function sanitizeCallDetailsFilters(input: unknown): CallDetailsFilterConfig | u
     if (!Number.isFinite(days) || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
       return null;
     }
-    return { days: Math.max(0, Math.floor(days)), startDate, endDate };
+    return {
+      days: Math.max(0, Math.floor(days)),
+      startDate,
+      endDate,
+      ...(typeof obj.isCustomEndDate === 'boolean' ? { isCustomEndDate: obj.isCustomEndDate } : {}),
+    };
   };
   const acqDial = parseRule(acq?.acquisition_dial);
   const acqAns = parseRule(acq?.acquisition_ans);
-  const retDial = parseRule(ret?.dial);
-  const retAns = parseRule(ret?.answer);
+  const retDial = parseRule(ret?.retention_dial ?? ret?.dial);
+  const retAns = parseRule(ret?.retention_ans ?? ret?.answer);
   if (!acqDial || !acqAns || !retDial || !retAns) return undefined;
   return {
     acquisition: { acquisition_dial: acqDial, acquisition_ans: acqAns },
-    retention: { dial: retDial, answer: retAns },
+    retention: { retention_dial: retDial, retention_ans: retAns },
   };
 }
 
@@ -1142,6 +1147,25 @@ function extractUniqueMsisdns(ds: CachedSourceDataset | undefined): string[] {
   return Array.from(seen);
 }
 
+function extractNeverAnsMsisdns(ds: CachedSourceDataset | undefined): string[] {
+  if (!ds || ds.rows.length === 0) return [];
+  const phoneCol = detectPhoneColumn(ds);
+  const tpCol = ds.columns.find(
+    (c) => c.trim().toLowerCase().replace(/[\s_-]+/g, '') === 'timeperiod'
+  );
+  if (!phoneCol || !tpCol) return [];
+  const seen = new Set<string>();
+  for (const row of ds.rows) {
+    const tp = (row[tpCol] || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (tp !== 'neveranswer' && tp !== 'neverans') continue;
+    const normalized = normalizeMsisdn11(row[phoneCol] || '');
+    if (normalized) {
+      seen.add(normalized);
+    }
+  }
+  return Array.from(seen);
+}
+
 let cachedMsisdnLists: Partial<Record<MsisdnListId, string[]>> = {};
 
 const DND_EXCLUDE_SPECS: Array<{
@@ -1220,8 +1244,8 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
         const inRet =
           !dateCol ||
           !rowDateIso ||
-          (rowDateIso >= filters.retention.dial.startDate &&
-            rowDateIso <= filters.retention.dial.endDate);
+          (rowDateIso >= filters.retention.retention_dial.startDate &&
+            rowDateIso <= filters.retention.retention_dial.endDate);
         if (inRet && (!dateCol || rowDateIso)) {
           retDialSet.add(msisdn);
         }
@@ -1238,8 +1262,8 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
         const inRet =
           !dateCol ||
           !rowDateIso ||
-          (rowDateIso >= filters.retention.answer.startDate &&
-            rowDateIso <= filters.retention.answer.endDate);
+          (rowDateIso >= filters.retention.retention_ans.startDate &&
+            rowDateIso <= filters.retention.retention_ans.endDate);
         if (inRet && (!dateCol || rowDateIso)) {
           retAnsSet.add(msisdn);
         }
@@ -1253,7 +1277,7 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
   nextLists.retention_ans = Array.from(retAnsSet);
 
   const neverAnsDs = cachedDatasets.Shift_Wise_Customer_Status_raw;
-  const neverAnsList = extractUniqueMsisdns(neverAnsDs);
+  const neverAnsList = extractNeverAnsMsisdns(neverAnsDs);
   nextLists.never_ans_list = neverAnsList;
   dndLists.push({
     id: 'never_ans_list',
@@ -1266,8 +1290,8 @@ function computeMsisdnListsPayload(filters: CallDetailsFilterConfig): MsisdnList
   const callSpecs: Array<{ id: MsisdnListId; label: string }> = [
     { id: 'acquisition_dial', label: `Call Details Sheet1 (${filters.acquisition.acquisition_dial.days}d)` },
     { id: 'acquisition_ans', label: `Call Details Sheet2 (${filters.acquisition.acquisition_ans.days}d)` },
-    { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.dial.days}d)` },
-    { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.answer.days}d)` },
+    { id: 'retention_dial', label: `Call Details Sheet1 (${filters.retention.retention_dial.days}d)` },
+    { id: 'retention_ans', label: `Call Details Sheet2 (${filters.retention.retention_ans.days}d)` },
   ];
 
   for (const cs of callSpecs) {
@@ -1780,21 +1804,40 @@ async function startServer() {
   });
 
   app.post('/api/msisdn-lists', (req, res) => {
-    const today = new Date().toISOString().slice(0, 10);
-    const defaultRule = (days: number) => ({
-      days,
-      endDate: today,
-      startDate: today,
-    });
-    const incoming = (req.body?.filters ?? req.body ?? {}) as Partial<CallDetailsFilterConfig>;
-    const filters: CallDetailsFilterConfig = {
+    const now = new Date();
+    const toLocalIso = (dt: Date) =>
+      `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const today = toLocalIso(now);
+    const defaultRule = (days: number) => {
+      const startDt = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - days * 86400000);
+      const startIso = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-${String(startDt.getUTCDate()).padStart(2, '0')}`;
+      return {
+        days,
+        endDate: today,
+        startDate: startIso,
+        isCustomEndDate: false,
+      };
+    };
+    const rawIncoming = (req.body?.filters ?? req.body ?? {}) as Record<string, unknown>;
+    const sanitized = sanitizeCallDetailsFilters(rawIncoming);
+    const acqRaw = (rawIncoming.acquisition ?? {}) as Record<string, unknown>;
+    const retRaw = (rawIncoming.retention ?? {}) as Record<string, unknown>;
+    const filters: CallDetailsFilterConfig = sanitized ?? {
       acquisition: {
-        acquisition_dial: incoming.acquisition?.acquisition_dial ?? defaultRule(14),
-        acquisition_ans: incoming.acquisition?.acquisition_ans ?? defaultRule(30),
+        acquisition_dial:
+          (acqRaw.acquisition_dial as CallDetailsFilterConfig['acquisition']['acquisition_dial']) ??
+          defaultRule(14),
+        acquisition_ans:
+          (acqRaw.acquisition_ans as CallDetailsFilterConfig['acquisition']['acquisition_ans']) ??
+          defaultRule(30),
       },
       retention: {
-        dial: incoming.retention?.dial ?? defaultRule(7),
-        answer: incoming.retention?.answer ?? defaultRule(45),
+        retention_dial:
+          ((retRaw.retention_dial ?? retRaw.dial) as CallDetailsFilterConfig['retention']['retention_dial']) ??
+          defaultRule(7),
+        retention_ans:
+          ((retRaw.retention_ans ?? retRaw.answer) as CallDetailsFilterConfig['retention']['retention_ans']) ??
+          defaultRule(45),
       },
     };
     const payload = computeMsisdnListsPayload(filters);

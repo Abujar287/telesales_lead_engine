@@ -25,6 +25,14 @@ interface AppliedFilterPreset {
   filters: CallDetailsFilterConfig;
 }
 
+function getTodayIsoLocal(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function addDaysIso(isoDate: string, deltaDays: number): string {
   const parts = isoDate.split('-').map(Number);
   if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
@@ -47,10 +55,12 @@ function diffDaysIso(endIso: string, startIso: string): number {
 
 function updateRuleByDays(rule: DateRangeRule, daysRaw: number): DateRangeRule {
   const days = Math.max(0, Math.min(3650, Math.floor(Number.isFinite(daysRaw) ? daysRaw : 0)));
+  const effectiveEnd = rule.isCustomEndDate ? rule.endDate : getTodayIsoLocal();
   return {
     days,
-    endDate: rule.endDate,
-    startDate: addDaysIso(rule.endDate, -days),
+    endDate: effectiveEnd,
+    startDate: addDaysIso(effectiveEnd, -days),
+    isCustomEndDate: Boolean(rule.isCustomEndDate),
   };
 }
 
@@ -60,6 +70,7 @@ function updateRuleByEndDate(rule: DateRangeRule, endDate: string): DateRangeRul
     days: rule.days,
     endDate,
     startDate: addDaysIso(endDate, -rule.days),
+    isCustomEndDate: endDate !== getTodayIsoLocal(),
   };
 }
 
@@ -69,11 +80,17 @@ function updateRuleByStartDate(rule: DateRangeRule, startDate: string): DateRang
     days: diffDaysIso(rule.endDate, startDate),
     startDate,
     endDate: rule.endDate,
+    isCustomEndDate: Boolean(rule.isCustomEndDate),
   };
 }
 
 function rulesEqual(a: DateRangeRule, b: DateRangeRule): boolean {
-  return a.days === b.days && a.startDate === b.startDate && a.endDate === b.endDate;
+  return (
+    a.days === b.days &&
+    a.startDate === b.startDate &&
+    a.endDate === b.endDate &&
+    Boolean(a.isCustomEndDate) === Boolean(b.isCustomEndDate)
+  );
 }
 
 function cloneFilters(f: CallDetailsFilterConfig): CallDetailsFilterConfig {
@@ -83,8 +100,8 @@ function cloneFilters(f: CallDetailsFilterConfig): CallDetailsFilterConfig {
       acquisition_ans: { ...f.acquisition.acquisition_ans },
     },
     retention: {
-      dial: { ...f.retention.dial },
-      answer: { ...f.retention.answer },
+      retention_dial: { ...f.retention.retention_dial },
+      retention_ans: { ...f.retention.retention_ans },
     },
   };
 }
@@ -97,17 +114,17 @@ function buildFilterSignature(f: CallDetailsFilterConfig): string {
     f.acquisition.acquisition_ans.days,
     f.acquisition.acquisition_ans.startDate,
     f.acquisition.acquisition_ans.endDate,
-    f.retention.dial.days,
-    f.retention.dial.startDate,
-    f.retention.dial.endDate,
-    f.retention.answer.days,
-    f.retention.answer.startDate,
-    f.retention.answer.endDate,
+    f.retention.retention_dial.days,
+    f.retention.retention_dial.startDate,
+    f.retention.retention_dial.endDate,
+    f.retention.retention_ans.days,
+    f.retention.retention_ans.startDate,
+    f.retention.retention_ans.endDate,
   ].join('|');
 }
 
 function buildFilterLabel(f: CallDetailsFilterConfig): string {
-  return `Acq ${f.acquisition.acquisition_dial.days}d/${f.acquisition.acquisition_ans.days}d · Ret ${f.retention.dial.days}d/${f.retention.answer.days}d`;
+  return `Acq ${f.acquisition.acquisition_dial.days}d/${f.acquisition.acquisition_ans.days}d · Ret ${f.retention.retention_dial.days}d/${f.retention.retention_ans.days}d`;
 }
 
 interface FilterRowProps {
@@ -285,8 +302,8 @@ export const Page2DndLists = memo(function Page2DndLists({
     !rulesEqual(acqDraft.acquisition_ans, filters.acquisition.acquisition_ans);
 
   const isRetDirty =
-    !rulesEqual(retDraft.dial, filters.retention.dial) ||
-    !rulesEqual(retDraft.answer, filters.retention.answer);
+    !rulesEqual(retDraft.retention_dial, filters.retention.retention_dial) ||
+    !rulesEqual(retDraft.retention_ans, filters.retention.retention_ans);
 
   const isAnyDirty = isAcqDirty || isRetDirty;
 
@@ -359,22 +376,22 @@ export const Page2DndLists = memo(function Page2DndLists({
       },
       {
         id: 'retention_dial' as MsisdnListId,
-        title: 'Retention Dialed',
+        title: 'retention_dial',
         label: 'retention_dial',
         sheet: 'Sheet 1',
         category: 'Retention',
         theme: 'purple',
-        rule: filters.retention.dial,
+        rule: filters.retention.retention_dial,
         count: dndMap.get('retention_dial')?.rowCount ?? 0,
       },
       {
         id: 'retention_ans' as MsisdnListId,
-        title: 'Retention Answered',
+        title: 'retention_ans',
         label: 'retention_ans',
         sheet: 'Sheet 2',
         category: 'Retention',
         theme: 'emerald',
-        rule: filters.retention.answer,
+        rule: filters.retention.retention_ans,
         count: dndMap.get('retention_ans')?.rowCount ?? 0,
       },
     ];
@@ -506,20 +523,18 @@ export const Page2DndLists = memo(function Page2DndLists({
             <div className="divide-y divide-slate-100">
               <FilterRow
                 fieldKey="retention_dial"
-                label="Dial (Sheet1)"
-                subLabel="retention_dial"
-                rule={retDraft.dial}
+                label="retention_dial"
+                rule={retDraft.retention_dial}
                 onChangeRule={(next) =>
-                  setRetDraft((prev) => ({ ...prev, dial: next }))
+                  setRetDraft((prev) => ({ ...prev, retention_dial: next }))
                 }
               />
               <FilterRow
                 fieldKey="retention_ans"
-                label="Answer (Sheet2)"
-                subLabel="retention_ans"
-                rule={retDraft.answer}
+                label="retention_ans"
+                rule={retDraft.retention_ans}
                 onChangeRule={(next) =>
-                  setRetDraft((prev) => ({ ...prev, answer: next }))
+                  setRetDraft((prev) => ({ ...prev, retention_ans: next }))
                 }
               />
             </div>

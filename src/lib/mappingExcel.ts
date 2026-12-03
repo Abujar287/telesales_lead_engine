@@ -164,6 +164,7 @@ function buildMappingsWorkbook(payload: ExportMappingPayload): XLSX.WorkBook {
         days: f.acquisition.acquisition_dial.days,
         startDate: f.acquisition.acquisition_dial.startDate,
         endDate: f.acquisition.acquisition_dial.endDate,
+        customEndDate: f.acquisition.acquisition_dial.isCustomEndDate ? 'TRUE' : 'FALSE',
       },
       {
         group: 'acquisition',
@@ -171,26 +172,36 @@ function buildMappingsWorkbook(payload: ExportMappingPayload): XLSX.WorkBook {
         days: f.acquisition.acquisition_ans.days,
         startDate: f.acquisition.acquisition_ans.startDate,
         endDate: f.acquisition.acquisition_ans.endDate,
+        customEndDate: f.acquisition.acquisition_ans.isCustomEndDate ? 'TRUE' : 'FALSE',
       },
       {
         group: 'retention',
-        key: 'dial',
-        days: f.retention.dial.days,
-        startDate: f.retention.dial.startDate,
-        endDate: f.retention.dial.endDate,
+        key: 'retention_dial',
+        days: f.retention.retention_dial.days,
+        startDate: f.retention.retention_dial.startDate,
+        endDate: f.retention.retention_dial.endDate,
+        customEndDate: f.retention.retention_dial.isCustomEndDate ? 'TRUE' : 'FALSE',
       },
       {
         group: 'retention',
-        key: 'answer',
-        days: f.retention.answer.days,
-        startDate: f.retention.answer.startDate,
-        endDate: f.retention.answer.endDate,
+        key: 'retention_ans',
+        days: f.retention.retention_ans.days,
+        startDate: f.retention.retention_ans.startDate,
+        endDate: f.retention.retention_ans.endDate,
+        customEndDate: f.retention.retention_ans.isCustomEndDate ? 'TRUE' : 'FALSE',
       },
     ];
     const wsFilters = XLSX.utils.json_to_sheet(filterRows, {
-      header: ['group', 'key', 'days', 'startDate', 'endDate'],
+      header: ['group', 'key', 'days', 'startDate', 'endDate', 'customEndDate'],
     });
-    wsFilters['!cols'] = [{ wch: 14 }, { wch: 20 }, { wch: 10 }, { wch: 14 }, { wch: 14 }];
+    wsFilters['!cols'] = [
+      { wch: 14 },
+      { wch: 20 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 14 },
+    ];
     XLSX.utils.book_append_sheet(wb, wsFilters, 'Call_Filters');
   }
 
@@ -444,18 +455,31 @@ function parseMappingsWorkbook(
         acquisition_ans: { ...currentCallFilters.acquisition.acquisition_ans },
       },
       retention: {
-        dial: { ...currentCallFilters.retention.dial },
-        answer: { ...currentCallFilters.retention.answer },
+        retention_dial: { ...currentCallFilters.retention.retention_dial },
+        retention_ans: { ...currentCallFilters.retention.retention_ans },
       },
     };
+    const todayIso = getTodayIsoLocal();
     for (const row of rows) {
       const group = readRowField(row, ['group']).toLowerCase();
       const key = readRowField(row, ['key']).toLowerCase();
       const daysNum = Number(readRowField(row, ['days']));
       const startDate = readRowField(row, ['startDate', 'start_date']);
       const endDate = readRowField(row, ['endDate', 'end_date']);
+      const customEndRaw = readRowField(row, ['customEndDate', 'custom_end_date', 'isCustomEndDate']).toLowerCase();
       if (!Number.isFinite(daysNum) || !startDate || !endDate) continue;
-      const rule = { days: Math.max(0, Math.floor(daysNum)), startDate, endDate };
+      const isCustomEndDate =
+        customEndRaw === 'true' || customEndRaw === '1' || customEndRaw === 'yes'
+          ? true
+          : customEndRaw === 'false' || customEndRaw === '0' || customEndRaw === 'no'
+          ? false
+          : endDate !== todayIso;
+      const rule = {
+        days: Math.max(0, Math.floor(daysNum)),
+        startDate,
+        endDate,
+        isCustomEndDate,
+      };
       if (group === 'acquisition' && key === 'acquisition_dial') {
         cloned.acquisition.acquisition_dial = rule;
         hasCallFilters = true;
@@ -463,13 +487,13 @@ function parseMappingsWorkbook(
         cloned.acquisition.acquisition_ans = rule;
         hasCallFilters = true;
       } else if (group === 'retention' && (key === 'dial' || key === 'retention_dial')) {
-        cloned.retention.dial = rule;
+        cloned.retention.retention_dial = rule;
         hasCallFilters = true;
       } else if (
         group === 'retention' &&
         (key === 'answer' || key === 'ans' || key === 'retention_ans')
       ) {
-        cloned.retention.answer = rule;
+        cloned.retention.retention_ans = rule;
         hasCallFilters = true;
       }
     }

@@ -119,8 +119,8 @@ export function computeDndPriorityWithGetter(
 
   const acqAnsDays = filters?.acquisition.acquisition_ans.days ?? 30;
   const acqDialDays = filters?.acquisition.acquisition_dial.days ?? 14;
-  const retAnsDays = filters?.retention.answer.days ?? 45;
-  const retDialDays = filters?.retention.dial.days ?? 7;
+  const retAnsDays = filters?.retention.retention_ans.days ?? 45;
+  const retDialDays = filters?.retention.retention_dial.days ?? 7;
 
   const acqAnsStatus = `acquisition_ans(${acqAnsDays} days)`;
   const acqDialStatus = `acquisition_dial(${acqDialDays} days)`;

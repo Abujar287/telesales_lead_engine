@@ -284,6 +284,7 @@ export interface DateRangeRule {
   days: number;
   startDate: string;
   endDate: string;
+  isCustomEndDate?: boolean;
 }
 
 export interface CallDetailsFilterConfig {
@@ -292,8 +293,8 @@ export interface CallDetailsFilterConfig {
     acquisition_ans: DateRangeRule;
   };
   retention: {
-    dial: DateRangeRule;
-    answer: DateRangeRule;
+    retention_dial: DateRangeRule;
+    retention_ans: DateRangeRule;
   };
 }
 
