@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react';
-import { Download, Loader2, Search, ShieldAlert, Table2 } from 'lucide-react';
-import { computeDndPriority, exportDndPriorityToXlsx } from '../lib/dndPriority';
+import { Download, Search, ShieldAlert, Table2 } from 'lucide-react';
+import { computeDndPriority, exportDndPriorityToCsv } from '../lib/dndPriority';
 import type { CallDetailsFilterConfig, CustomPathDefinition } from '../types';
 
 interface PageDndPriorityProps {
@@ -19,7 +19,6 @@ export const PageDndPriority = memo(function PageDndPriority({
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>('master');
-  const [isExporting, setIsExporting] = useState(false);
   const pageSize = 50;
 
   const priorityData = useMemo(() => {
@@ -30,8 +29,13 @@ export const PageDndPriority = memo(function PageDndPriority({
   const filteredMasterRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return priorityData.masterRows;
+    const digitsQ = q.replace(/\D/g, '');
+    const strippedZeroQ = digitsQ.startsWith('0') ? digitsQ.replace(/^0+/, '') : digitsQ;
     return priorityData.masterRows.filter(
-      (r) => r.msisdn.toLowerCase().includes(q) || r.dndStatus.toLowerCase().includes(q)
+      (r) =>
+        r.msisdn.toLowerCase().includes(q) ||
+        (strippedZeroQ.length > 0 && r.msisdn.includes(strippedZeroQ)) ||
+        r.dndStatus.toLowerCase().includes(q)
     );
   }, [priorityData.masterRows, searchQuery]);
 
@@ -73,7 +77,7 @@ export const PageDndPriority = memo(function PageDndPriority({
             DND Priority &amp; Waterfall Deduplication
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Strict waterfall deduplication across System DND (1–4), Acquisition, Retention, and Extra DND lists
+            Strict waterfall deduplication across system_dnd (1–4), acquisition_dnd, retention_dnd, and acquisition_extra_dnd
           </p>
         </div>
 
@@ -91,7 +95,7 @@ export const PageDndPriority = memo(function PageDndPriority({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Combined Master (F:G)
+              Combined Master
             </button>
             <button
               type="button"
@@ -106,39 +110,27 @@ export const PageDndPriority = memo(function PageDndPriority({
               }`}
             >
               <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Column Layout (A–G)</span>
+              <span>Column Layout</span>
             </button>
           </div>
 
           <button
             type="button"
-            disabled={isExporting || priorityData.masterRows.length === 0}
-            onClick={async () => {
-              if (isExporting) return;
-              setIsExporting(true);
-              try {
-                await exportDndPriorityToXlsx(filters, customPaths);
-              } finally {
-                setIsExporting(false);
-              }
-            }}
+            disabled={priorityData.masterRows.length === 0}
+            onClick={() => exportDndPriorityToCsv(filters, customPaths)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50 transition-colors"
           >
-            {isExporting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{isExporting ? 'Exporting...' : 'Export DND Priority (.xlsx)'}</span>
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Export CSV</span>
           </button>
         </div>
       </div>
 
-      {/* Column Breakdown Cards (A, B, C, D) */}
+      {/* Category Breakdown Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="font-mono text-xs font-bold text-slate-900">Col A: system_dnd</span>
+            <span className="font-mono text-xs font-bold text-slate-900">system_dnd</span>
             <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-xs font-bold text-blue-700 tabular-nums">
               {priorityData.systemDnd.allUnique.length.toLocaleString()}
             </span>
@@ -179,7 +171,7 @@ export const PageDndPriority = memo(function PageDndPriority({
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="font-mono text-xs font-bold text-slate-900">Col B: acquisition_dnd</span>
+            <span className="font-mono text-xs font-bold text-slate-900">acquisition_dnd</span>
             <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-700 tabular-nums">
               {priorityData.acquisitionDnd.allUnique.length.toLocaleString()}
             </span>
@@ -202,7 +194,7 @@ export const PageDndPriority = memo(function PageDndPriority({
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="font-mono text-xs font-bold text-slate-900">Col C: retention_dnd</span>
+            <span className="font-mono text-xs font-bold text-slate-900">retention_dnd</span>
             <span className="rounded bg-purple-50 px-2 py-0.5 font-mono text-xs font-bold text-purple-700 tabular-nums">
               {priorityData.retentionDnd.allUnique.length.toLocaleString()}
             </span>
@@ -225,7 +217,7 @@ export const PageDndPriority = memo(function PageDndPriority({
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="font-mono text-xs font-bold text-slate-900">Col D: acquisition_extra_dnd</span>
+            <span className="font-mono text-xs font-bold text-slate-900">acquisition_extra_dnd</span>
             <span className="rounded bg-amber-50 px-2 py-0.5 font-mono text-xs font-bold text-amber-700 tabular-nums">
               {priorityData.acquisitionExtraDnd.allUnique.length.toLocaleString()}
             </span>
@@ -264,9 +256,7 @@ export const PageDndPriority = memo(function PageDndPriority({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-slate-950">
-              {viewMode === 'master'
-                ? 'Combined Master Table (Columns F:G)'
-                : 'DND Priority Sheet Layout (Columns A–G)'}
+              {viewMode === 'master' ? 'Combined Master Table' : 'DND Priority Sheet Layout'}
             </span>
             <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs font-semibold text-slate-700 tabular-nums">
               {activeTotalCount.toLocaleString()} rows
@@ -300,8 +290,8 @@ export const PageDndPriority = memo(function PageDndPriority({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-100/70 text-slate-700 font-semibold font-mono">
                   <th className="py-2.5 px-4 w-16">#</th>
-                  <th className="py-2.5 px-4">MSISDN (Column F)</th>
-                  <th className="py-2.5 px-4">dnd_status (Column G)</th>
+                  <th className="py-2.5 px-4">MSISDN</th>
+                  <th className="py-2.5 px-4">dnd_status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
@@ -337,13 +327,13 @@ export const PageDndPriority = memo(function PageDndPriority({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-[#26105B] text-white font-semibold font-mono">
-                  <th className="py-2 px-3 border-r border-white/15">system_dnd (A)</th>
-                  <th className="py-2 px-3 border-r border-white/15">acquisition_dnd (B)</th>
-                  <th className="py-2 px-3 border-r border-white/15">retention_dnd (C)</th>
-                  <th className="py-2 px-3 border-r border-white/15">acquisition_extra_dnd (D)</th>
+                  <th className="py-2 px-3 border-r border-white/15">system_dnd</th>
+                  <th className="py-2 px-3 border-r border-white/15">acquisition_dnd</th>
+                  <th className="py-2 px-3 border-r border-white/15">retention_dnd</th>
+                  <th className="py-2 px-3 border-r border-white/15">acquisition_extra_dnd</th>
                   <th className="py-2 px-3 border-r border-white/15 bg-slate-100 text-slate-400 w-4"></th>
-                  <th className="py-2 px-3 border-r border-white/15">MSISDN (F)</th>
-                  <th className="py-2 px-3">dnd_status (G)</th>
+                  <th className="py-2 px-3 border-r border-white/15">MSISDN</th>
+                  <th className="py-2 px-3">dnd_status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">

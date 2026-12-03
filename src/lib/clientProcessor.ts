@@ -4246,9 +4246,8 @@ export async function exportFinalLeadToXlsx(
       wrapText: false,
     };
     const dataType = colDataTypes[c - 1];
-    const norm = colNormNames[c - 1];
     if (dataType === 'int') {
-      col.numFmt = norm === 'msisdn' ? '00000000000' : '0';
+      col.numFmt = '0';
     } else if (dataType === 'float') {
       col.numFmt = '0.00';
     }
@@ -4303,7 +4302,13 @@ export async function exportFinalLeadToXlsx(
         }
 
         if (dataType === 'int') {
-          const cleanStr = String(rawVal).replace(/\.0+$/, '').trim();
+          let cleanStr = String(rawVal).replace(/\.0+$/, '').trim();
+          if (colNormNames[c] === 'msisdn') {
+            const digits = cleanStr.replace(/\D/g, '');
+            if (digits.length >= 10) {
+              cleanStr = digits.slice(-10);
+            }
+          }
           const parsedInt = parseInt(cleanStr, 10);
           rowValues[c] = Number.isFinite(parsedInt) ? parsedInt : rawVal;
         } else if (dataType === 'float') {

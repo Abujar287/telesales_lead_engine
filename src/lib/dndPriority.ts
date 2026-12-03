@@ -1,4 +1,3 @@
-import ExcelJS from 'exceljs';
 import type { CallDetailsFilterConfig, CustomPathDefinition } from '../types';
 import { getClientMsisdnListArray } from './clientProcessor';
 
@@ -41,6 +40,14 @@ export interface DndPriorityResult {
   }>;
 }
 
+export function formatMsisdnRight10(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
 function appendFilteredUnique(
   source: string[],
   excludeSets: ReadonlyArray<Set<string>>,
@@ -50,19 +57,19 @@ function appendFilteredUnique(
   masterRows: Array<{ msisdn: string; dndStatus: string }>
 ): void {
   for (let i = 0; i < source.length; i++) {
-    const norm = source[i].trim();
-    if (!norm || ownSet.has(norm)) continue;
+    const msisdn10 = formatMsisdnRight10(source[i]);
+    if (!msisdn10 || ownSet.has(msisdn10)) continue;
     let excluded = false;
     for (let s = 0; s < excludeSets.length; s++) {
-      if (excludeSets[s].has(norm)) {
+      if (excludeSets[s].has(msisdn10)) {
         excluded = true;
         break;
       }
     }
     if (excluded) continue;
-    ownSet.add(norm);
-    targetBucket.push(norm);
-    masterRows.push({ msisdn: norm, dndStatus: status });
+    ownSet.add(msisdn10);
+    targetBucket.push(msisdn10);
+    masterRows.push({ msisdn: msisdn10, dndStatus: status });
   }
 }
 
@@ -102,7 +109,7 @@ export function computeDndPriority(
 
   const masterRows: Array<{ msisdn: string; dndStatus: string }> = [];
 
-  // 1. Column A: system_dnd (Priorities 1 to 4)
+  // 1. system_dnd (Priorities 1 to 4)
   const systemSet = new Set<string>();
 
   const priority1Kam: string[] = [];
@@ -150,7 +157,7 @@ export function computeDndPriority(
     ...priority4RecentOrdered,
   ];
 
-  // 2. Column B: acquisition_dnd (excludes system_dnd 1-4; acquisition_dial also excludes acquisition_ans)
+  // 2. acquisition_dnd (excludes system_dnd 1-4; acquisition_dial also excludes acquisition_ans)
   const acquisitionSet = new Set<string>();
 
   const acquisitionAns: string[] = [];
@@ -175,7 +182,7 @@ export function computeDndPriority(
 
   const acquisitionAllUnique = [...acquisitionAns, ...acquisitionDial];
 
-  // 3. Column C: retention_dnd (excludes system_dnd 1-4; retention_dial also excludes retention_ans)
+  // 3. retention_dnd (excludes system_dnd 1-4; retention_dial also excludes retention_ans)
   const retentionSet = new Set<string>();
 
   const retentionAns: string[] = [];
@@ -200,7 +207,7 @@ export function computeDndPriority(
 
   const retentionAllUnique = [...retentionAns, ...retentionDial];
 
-  // 4. Column D: acquisition_extra_dnd (excludes system_dnd 1-4 and acquisition_dnd, plus prior items in Column D)
+  // 4. acquisition_extra_dnd (excludes system_dnd 1-4 and acquisition_dnd, plus prior items in acquisition_extra_dnd)
   const extraSet = new Set<string>();
 
   const orderedCustomer: string[] = [];
@@ -287,59 +294,19 @@ export function computeDndPriority(
   };
 }
 
-export function populateDndPriorityWorksheet(
-  ws: ExcelJS.Worksheet,
+function escapeCsvField(val: string): string {
+  if (!val) return '';
+  if (val.includes(',') || val.includes('"') || val.includes('\n') || val.includes('\r')) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+export function exportDndPriorityToCsv(
   filters: CallDetailsFilterConfig,
   customPaths: CustomPathDefinition[] = []
 ): void {
   const data = computeDndPriority(filters, customPaths);
-
-  ws.views = [{ state: 'frozen', xSplit: 0, ySplit: 1, topLeftCell: 'A2', activeCell: 'A2' }];
-  ws.properties.defaultRowHeight = 14.4;
-
-  const colWidths = [22, 22, 22, 24, 4, 18, 28];
-  const dataFont: Partial<ExcelJS.Font> = { name: 'Calibri', size: 10.5 };
-  const dataAlign: Partial<ExcelJS.Alignment> = {
-    horizontal: 'left',
-    vertical: 'middle',
-    wrapText: false,
-  };
-
-  for (let c = 1; c <= 7; c++) {
-    const col = ws.getColumn(c);
-    col.width = colWidths[c - 1];
-    if (c !== 5) {
-      col.font = dataFont;
-      col.alignment = dataAlign;
-    }
-  }
-
-  const thinBorder: Partial<ExcelJS.Borders> = {
-    top: { style: 'thin', color: { argb: 'FF000000' } },
-    left: { style: 'thin', color: { argb: 'FF000000' } },
-    bottom: { style: 'thin', color: { argb: 'FF000000' } },
-    right: { style: 'thin', color: { argb: 'FF000000' } },
-  };
-
-  const headerRow = ws.addRow([
-    'system_dnd',
-    'acquisition_dnd',
-    'retention_dnd',
-    'acquisition_extra_dnd',
-    '',
-    'MSISDN',
-    'dnd_status',
-  ]);
-  headerRow.height = 14.6;
-
-  for (let c = 1; c <= 7; c++) {
-    if (c === 5) continue;
-    const cell = headerRow.getCell(c);
-    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF26105B' } };
-    cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false };
-    cell.border = thinBorder;
-  }
 
   const colA = data.systemDnd.allUnique;
   const colB = data.acquisitionDnd.allUnique;
@@ -348,50 +315,43 @@ export function populateDndPriorityWorksheet(
   const master = data.masterRows;
 
   const maxRows = Math.max(colA.length, colB.length, colC.length, colD.length, master.length);
+  const chunks: string[] = [
+    'system_dnd,acquisition_dnd,retention_dnd,acquisition_extra_dnd,,MSISDN,dnd_status\r\n',
+  ];
 
+  const CHUNK_SIZE = 10000;
+  let lines: string[] = [];
   for (let i = 0; i < maxRows; i++) {
+    const a = colA[i] ?? '';
+    const b = colB[i] ?? '';
+    const c = colC[i] ?? '';
+    const d = colD[i] ?? '';
     const m = master[i];
-    const row = ws.addRow([
-      colA[i] ?? '',
-      colB[i] ?? '',
-      colC[i] ?? '',
-      colD[i] ?? '',
-      '',
-      m ? m.msisdn : '',
-      m ? m.dndStatus : '',
-    ]);
-    row.height = 14.4;
-    for (let c = 1; c <= 7; c++) {
-      if (c === 5) continue;
-      const cell = row.getCell(c);
-      if (cell.value !== '' && cell.value !== null && cell.value !== undefined) {
-        cell.border = thinBorder;
-      }
+    const f = m ? m.msisdn : '';
+    const g = m ? escapeCsvField(m.dndStatus) : '';
+    lines.push(`${a},${b},${c},${d},,${f},${g}`);
+    if (lines.length >= CHUNK_SIZE) {
+      chunks.push(lines.join('\r\n') + '\r\n');
+      lines = [];
     }
   }
-}
+  if (lines.length > 0) {
+    chunks.push(lines.join('\r\n') + '\r\n');
+  }
 
-export async function exportDndPriorityToXlsx(
-  filters: CallDetailsFilterConfig,
-  customPaths: CustomPathDefinition[] = []
-): Promise<void> {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Telesales Lead Engine';
-  workbook.created = new Date();
-
-  const ws = workbook.addWorksheet('DND Priority');
-  populateDndPriorityWorksheet(ws, filters, customPaths);
-
-  const buffer = await workbook.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
+  const blob = new Blob(chunks, { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `DND_Priority_Report_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  a.download = `DND_Priority_${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    try {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }, 5000);
 }
