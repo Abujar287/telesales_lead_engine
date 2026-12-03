@@ -2949,7 +2949,8 @@ function projectStandardColumnsForResult(
     for (let c = 0; c < colCount; c++) {
       const idx = srcColIndices[c];
       const lit = literalValues[c];
-      outTuple[c] = idx >= 0 ? srcTuple[idx] ?? '' : lit !== null ? lit : '';
+      const rawVal = idx >= 0 ? srcTuple[idx] ?? '' : lit !== null ? lit : '';
+      outTuple[c] = rawVal.trim() !== '' ? rawVal : '-';
     }
     projectedTuples[i] = outTuple;
   }
@@ -3095,26 +3096,28 @@ function appendAutoLeadMetaColumns(
     const srcTuple = res.rowTuples[res.indices ? res.indices[i] : i];
     const outTuple = new Array<string>(outColCount);
     for (let c = 0; c < baseColCount; c++) {
-      outTuple[c] = srcTuple[c] ?? '';
+      const val = srcTuple[c] ?? '';
+      outTuple[c] = val.trim() !== '' ? val : '-';
     }
     for (let c = baseColCount; c < outColCount; c++) {
-      outTuple[c] = '';
+      outTuple[c] = '-';
     }
 
     if (!skipClmMapping && clmMappingOutIdx >= 0) {
       if (fixedClmMappingVal !== null) {
-        outTuple[clmMappingOutIdx] = fixedClmMappingVal;
+        outTuple[clmMappingOutIdx] = fixedClmMappingVal.trim() !== '' ? fixedClmMappingVal : '-';
       } else if (leadMappingSrcIdx >= 0) {
-        outTuple[clmMappingOutIdx] = srcTuple[leadMappingSrcIdx] ?? '';
+        const val = srcTuple[leadMappingSrcIdx] ?? '';
+        outTuple[clmMappingOutIdx] = val.trim() !== '' ? val : '-';
       }
     }
 
     const yearVal = yearColIdx >= 0 ? srcTuple[yearColIdx] ?? '' : '';
     const servedVal = servedColIdx >= 0 ? srcTuple[servedColIdx] ?? '' : '';
     const computed = computeAutoLeadColumnsForRow(listName, yearVal, servedVal);
-    if (!skipTeam) outTuple[teamOutIdx] = computed.Team;
-    if (!skipLogic) outTuple[logicOutIdx] = computed.Logic;
-    if (!skipStatus) outTuple[statusOutIdx] = computed.Lead_Status;
+    if (!skipTeam) outTuple[teamOutIdx] = computed.Team || '-';
+    if (!skipLogic) outTuple[logicOutIdx] = computed.Logic || '-';
+    if (!skipStatus) outTuple[statusOutIdx] = computed.Lead_Status || '-';
     outTuples[i] = outTuple;
   }
 
@@ -3820,6 +3823,10 @@ export function buildFinalLeadCombinedRows(
   }
 
   const rowTuples: string[][] = [];
+  const seenMsisdns = new Set<string>();
+  const msisdnOutColIdx = outputColumns.findIndex(
+    (col) => col.toLowerCase().replace(/[\s_-]+/g, '') === 'msisdn'
+  );
 
   const schemaPlanCache = new Map<
     string,
@@ -3829,6 +3836,7 @@ export function buildFinalLeadCombinedRows(
       needsAutoCompute: boolean;
       retYearIdx: number;
       retServedIdx: number;
+      msisdnFallbackSrcIdx: number;
     }
   >();
 
@@ -3948,28 +3956,84 @@ export function buildFinalLeadCombinedRows(
             : resolveColumnIndexFromLookup(retLookup, ds.rowTuples, 'Lifetime_Served', true);
       }
 
-      plan = { ruleColIndices, ruleLiteralOverrides, needsAutoCompute, retYearIdx, retServedIdx };
+      const msisdnFallbackSrcIdx =
+        lowerIndexMap.get('msisdn') ??
+        normIndexMap.get('msisdn') ??
+        detectPhoneColumnFromTuples(ds.columns, ds.rowTuples);
+
+      plan = {
+        ruleColIndices,
+        ruleLiteralOverrides,
+        needsAutoCompute,
+        retYearIdx,
+        retServedIdx,
+        msisdnFallbackSrcIdx,
+      };
       schemaPlanCache.set(schemaKey, plan);
     }
 
-    const { ruleColIndices, ruleLiteralOverrides, needsAutoCompute, retYearIdx, retServedIdx } = plan;
+    const {
+      ruleColIndices,
+      ruleLiteralOverrides,
+      needsAutoCompute,
+      retYearIdx,
+      retServedIdx,
+      msisdnFallbackSrcIdx,
+    } = plan;
 
-    const ruleDefaults = effectiveRules.map((rule) =>
-      resolveTemplateValue(rule.defaultValue ?? '', {
+    const ruleDefaults = effectiveRules.map((rule) => {
+      const resolved = resolveTemplateValue(rule.defaultValue ?? '', {
         listName: seg.listName,
         mainLeadMapping: seg.mainLeadMapping,
         subLeadMapping: seg.clmId,
-      })
-    );
+      });
+      return resolved.trim() !== '' ? resolved : '-';
+    });
 
-    const clmMappedVal = getClmMappingForSubLead(seg.clmId);
+    const clmMappedVal = getClmMappingForSubLead(seg.clmId) || '-';
     const outColCount = effectiveRules.length;
     const indices = ds.indices;
     const tuples = ds.rowTuples;
 
+    const msisdnRuleSrcIdx = msisdnOutColIdx >= 0 ? ruleColIndices[msisdnOutColIdx] : -1;
+    const msisdnSrcIdx =
+      msisdnRuleSrcIdx >= 0
+        ? msisdnRuleSrcIdx
+        : msisdnRuleSrcIdx === -9
+        ? -9
+        : msisdnFallbackSrcIdx;
+    const msisdnLiteralVal = msisdnRuleSrcIdx === -9 ? ruleLiteralOverrides[msisdnOutColIdx] ?? '' : '';
+
     for (let i = 0; i < srcCount; i++) {
       if (rowTuples.length >= capTotal) break;
       const srcTuple = tuples[indices ? indices[i] : i];
+
+      const rawMsisdn =
+        msisdnSrcIdx >= 0
+          ? srcTuple[msisdnSrcIdx] ?? ''
+          : msisdnSrcIdx === -9
+          ? msisdnLiteralVal
+          : '';
+      if (rawMsisdn && rawMsisdn !== '-') {
+        const norm11 = normalizeMsisdn11(rawMsisdn);
+        let msisdnKey = '';
+        if (norm11) {
+          msisdnKey = norm11.slice(-10);
+        } else {
+          const trimmedM = rawMsisdn.trim();
+          if (trimmedM && trimmedM !== '-') {
+            const digits = trimmedM.replace(/\D/g, '');
+            msisdnKey = digits.length >= 10 ? digits.slice(-10) : trimmedM.toLowerCase();
+          }
+        }
+        if (msisdnKey) {
+          if (seenMsisdns.has(msisdnKey)) {
+            continue;
+          }
+          seenMsisdns.add(msisdnKey);
+        }
+      }
+
       const outTuple = new Array<string>(outColCount);
 
       const autoComputed = needsAutoCompute
@@ -3984,25 +4048,29 @@ export function buildFinalLeadCombinedRows(
         const srcIdx = ruleColIndices[c];
         if (srcIdx >= 0) {
           const val = srcTuple[srcIdx] ?? '';
-          outTuple[c] = val !== '' ? val : ruleDefaults[c];
+          outTuple[c] = val.trim() !== '' ? val : ruleDefaults[c];
         } else if (srcIdx === -9) {
-          outTuple[c] = ruleLiteralOverrides[c] ?? ruleDefaults[c];
+          const litVal = ruleLiteralOverrides[c] ?? '';
+          outTuple[c] = litVal.trim() !== '' ? litVal : ruleDefaults[c];
         } else if (srcIdx === -1) {
           outTuple[c] = ruleDefaults[c];
         } else if (srcIdx === -2) {
-          outTuple[c] = seg.listName;
+          outTuple[c] = seg.listName || ruleDefaults[c];
         } else if (srcIdx === -3) {
-          outTuple[c] = seg.mainLeadMapping;
+          outTuple[c] = seg.mainLeadMapping || ruleDefaults[c];
         } else if (srcIdx === -4) {
-          outTuple[c] = seg.clmId;
+          outTuple[c] = seg.clmId || ruleDefaults[c];
         } else if (srcIdx === -5) {
-          outTuple[c] = autoComputed ? autoComputed.Team : ruleDefaults[c];
+          const v = autoComputed ? autoComputed.Team : '';
+          outTuple[c] = v.trim() !== '' ? v : ruleDefaults[c];
         } else if (srcIdx === -6) {
-          outTuple[c] = autoComputed ? autoComputed.Logic : ruleDefaults[c];
+          const v = autoComputed ? autoComputed.Logic : '';
+          outTuple[c] = v.trim() !== '' ? v : ruleDefaults[c];
         } else if (srcIdx === -7) {
-          outTuple[c] = autoComputed ? autoComputed.Lead_Status : ruleDefaults[c];
+          const v = autoComputed ? autoComputed.Lead_Status : '';
+          outTuple[c] = v.trim() !== '' ? v : ruleDefaults[c];
         } else {
-          outTuple[c] = clmMappedVal;
+          outTuple[c] = clmMappedVal || ruleDefaults[c];
         }
       }
       rowTuples.push(outTuple);
@@ -4012,7 +4080,7 @@ export function buildFinalLeadCombinedRows(
   const result: FinalLeadCombinedResult = {
     columns: outputColumns,
     rowTuples,
-    totalSelected,
+    totalSelected: capTotal === Infinity ? rowTuples.length : totalSelected,
     segments,
   };
   if (cachedFinalLeadCombinedMap.size >= 6) {
@@ -4731,8 +4799,13 @@ export async function exportFinalLeadToXlsx(
         const rawVal = tuple[c] ?? '';
         const dataType = colDataTypes[c];
 
-        if (rawVal === '' || rawVal === null || rawVal === undefined) {
-          rowValues[c] = '';
+        if (
+          rawVal === '' ||
+          rawVal === null ||
+          rawVal === undefined ||
+          (typeof rawVal === 'string' && rawVal.trim() === '')
+        ) {
+          rowValues[c] = '-';
           continue;
         }
 

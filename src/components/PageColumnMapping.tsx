@@ -158,9 +158,9 @@ const ColumnMappingRow = memo(function ColumnMappingRow({
                       ? 'Auto (Rule)'
                       : autoMatched
                       ? `Auto (${autoMatched})`
-                      : '— Select —'}
+                      : 'Default (-)'}
                   </option>
-                  <option value={COLUMN_MAPPING_NONE_SENTINEL}>— Blank —</option>
+                  <option value={COLUMN_MAPPING_NONE_SENTINEL}>Blank (-)</option>
                   <option value="-">-</option>
                   <option value={MANUAL_INPUT_TRIGGER}>✎ Manual Input...</option>
                   {isManualCustom && <option value={explicit}>{explicit} (manual)</option>}

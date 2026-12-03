@@ -57,7 +57,6 @@ export function TopControlBar({
   const tabs: Array<{ id: AppPage; label: string }> = [
     { id: 'loader', label: 'Import Data' },
     { id: 'dnd_lists', label: 'DND & Exclude Call Details' },
-    { id: 'dnd_priority', label: 'DND Priority' },
     { id: 'ready_leads', label: 'After Exclude' },
     { id: 'final_lead', label: 'Final Lead' },
     { id: 'ordered_customer_summary', label: 'orderd_customer base summary' },
@@ -282,6 +281,12 @@ export function TopControlBar({
             <div className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs whitespace-nowrap">
               <SlidersHorizontal className="h-3 w-3 text-white" aria-hidden="true" />
               <span className="font-mono">limit_set</span>
+            </div>
+          )}
+          {activePage === 'dnd_priority' && (
+            <div className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs whitespace-nowrap">
+              <ShieldAlert className="h-3 w-3 text-white" aria-hidden="true" />
+              <span>DND Priority</span>
             </div>
           )}
         </div>
