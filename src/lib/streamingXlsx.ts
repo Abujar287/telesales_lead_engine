@@ -555,7 +555,7 @@ export async function loadSharedStringsStreaming(
       // Find <si> or <x:si> or <si ...>
       const ltIdx = buf.indexOf('<', cursor);
       if (ltIdx === -1) {
-        if (!isFinal && buf.length > cursor) {
+        if (!isFinal) {
           buf = '';
         }
         return;

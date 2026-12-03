@@ -5752,11 +5752,12 @@ export function getClientMsisdnExportText(
 }
 
 function isZeroServedStatusLabel(label: string): boolean {
-  const norm = label.trim().toLowerCase().replace(/\s+/g, ' ');
+  const norm = label.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
   return (
     norm === '0 served cold' ||
     norm === '0 served' ||
-    /^0\s*served\b/.test(norm) ||
+    /(?:^|\b)0\s*served\b/.test(norm) ||
+    /\bzero\s*served\b/.test(norm) ||
     norm === '0'
   );
 }
